@@ -31,7 +31,7 @@ export default function HorseHelp({ horseId, className = "" }) {
       {open && (
         <section id={listId} className="rounded-xl border border-equine-hairline bg-equine-card p-4 mt-2 space-y-2"
                  aria-label="Who to turn to for this horse" data-testid="horse-help-list">
-          <h2 className="font-display text-xl">Who to turn to for {text(data.horse_name) || "this horse"}</h2>
+          <h2 className="font-display text-xl">Who to Turn to for {text(data.horse_name) || "This Horse"}</h2>
           {text(data.owner_note) && <p className="text-sm" data-testid="horse-help-owner-note">{text(data.owner_note)}</p>}
           {empty
             ? <p className="text-sm text-equine-inkMuted" role="status">No care providers are recorded for this horse yet.</p>

@@ -1,0 +1,295 @@
+name: Draft and on-demand checks
+
+# Tests for work that CI does not test yet, on GitHub's standard Linux runners.
+#
+# ci.yml skips the backend shards, the gate and the component tests while a pull request is a draft, so a
+# draft's tests otherwise run only on its author's machine. This workflow runs chosen tests here instead. It
+# changes nothing that ci.yml runs, and none of its jobs is a required check: the ready run is still the gate.
+#
+# It starts in two ways:
+#
+#   A push to a draft pull request   runs the source scans, with nothing to ask for: the backend test files
+#                                    that read files they do not own (backend/scripts/ci_on_demand.py says
+#                                    which, and why). They are the tests a run of the files near a change
+#                                    does not reach. A pull request that is not a draft gets nothing here,
+#                                    and marking a draft ready stops its scans (see `on:` below). A draft
+#                                    that conflicts with main gets no run at all: GitHub starts no
+#                                    pull-request run until the conflict is gone.
+#
+#   By hand (workflow_dispatch)      runs what the inputs name, on the branch the run is started on:
+#                                      gh workflow run on-demand-checks.yml --ref <branch> \
+#                                        -f backend=files -f backend_files="backend/tests/test_a.py backend/tests/test_b.py"
+#                                    backend:  none | files | scans | full (the whole non-live suite, in CI's shards)
+#                                    frontend: none | files | all
+#                                    The branch must hold this file, so one cut before it landed needs main
+#                                    brought in first. The first job's summary names the commit tested.
+#
+# Jobs:
+#   plan      checks the request against the commit under test and splits the backend files across runners.
+#   backend   one job a runner, each with its own MongoDB replica set, as a CI shard has. A red job is a
+#             failed test: the known-failure baseline lists none. `full` does not run the gate's inventory
+#             checks (collection counts, skips, the live allowlist); only the ready run does.
+#   frontend  the component tests, as ci.yml runs them.
+#
+# It reads the repository only and uses no secrets. No input becomes part of a command: each reaches a step
+# through the environment and is checked by ci_on_demand.py against the files at the commit under test.
+# There is no input that names another ref to check out. A run started by hand tests the branch it is started
+# on, so the run, and every cache entry its code could write, stays in that branch's own scope: a run started
+# on main never executes another branch's code.
+run-name: >-
+  ${{ github.event_name == 'pull_request'
+      && format('Draft scans: pull request {0}', github.event.pull_request.number)
+      || format('On demand: {0} (backend {1}, frontend {2})', github.ref_name, inputs.backend, inputs.frontend) }}
+
+on:
+  # ready_for_review starts a run whose jobs are all skipped (plan runs for drafts only). It is in the same
+  # concurrency group as the draft's scans, so it cancels any still running when CI's full run takes over.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      backend:
+        description: 'Backend tests: none, files (named below), scans (the source scans) or full (the whole non-live suite).'
+        type: choice
+        options: [none, files, scans, full]
+        default: none
+      backend_files:
+        description: 'For backend=files: test files under backend/tests, separated by spaces.'
+        type: string
+        default: ''
+      frontend:
+        description: 'Component tests: none, files (named below) or all.'
+        type: choice
+        options: [none, files, all]
+        default: none
+      frontend_files:
+        description: 'For frontend=files: test files under frontend/src, separated by spaces.'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+# A new push to a draft supersedes its scans, and a repeated whole-suite or scans request for the same ref
+# supersedes the earlier one. Requests that name files never share a group, so two lists for one ref both run.
+concurrency:
+  group: >-
+    on-demand-${{ github.event_name }}-${{ github.ref }}-${{ inputs.backend }}-${{ inputs.frontend }}-${{ (inputs.backend == 'files' || inputs.frontend == 'files') && github.run_id || 'whole' }}
+  cancel-in-progress: true
+
+# As ci.yml sets them; backend/tests/test_ci_on_demand.py keeps the two in step.
+env:
+  PYTHON_VERSION: '3.11'
+  NODE_VERSION: '24'
+  APP_ENV: test
+  RATE_LIMIT_ENABLED: 'false'
+
+jobs:
+  plan:
+    name: What runs
+    # Every push to a draft; never a pull request that is ready, which CI tests in full.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.plan.outputs.backend }}
+      backend_matrix: ${{ steps.plan.outputs.backend_matrix }}
+      backend_files: ${{ steps.plan.outputs.backend_files }}
+      frontend: ${{ steps.plan.outputs.frontend }}
+      frontend_files: ${{ steps.plan.outputs.frontend_files }}
+      frontend_changed: ${{ steps.plan.outputs.frontend_changed }}
+    steps:
+      # Depth 2: a pull request's merge commit and its parents, so the change is the diff to the first one.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Decide what runs
+        id: plan
+        shell: bash
+        env:
+          ON_DEMAND_EVENT: ${{ github.event_name }}
+          ON_DEMAND_BACKEND: ${{ inputs.backend }}
+          ON_DEMAND_BACKEND_FILES: ${{ inputs.backend_files }}
+          ON_DEMAND_FRONTEND: ${{ inputs.frontend }}
+          ON_DEMAND_FRONTEND_FILES: ${{ inputs.frontend_files }}
+        run: |
+          {
+            echo "## Draft and on-demand checks"
+            echo
+            echo "Commit tested: \`$(git rev-parse HEAD)\`"
+            echo
+            echo "Its parents (for a pull request's merge commit: main, then the head): \`$(git log -1 --format=%P)\`"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Fail open: without the list of changed files, nothing is left out of the scans.
+          changed="$RUNNER_TEMP/changed-files.txt"
+          if [ "$ON_DEMAND_EVENT" = "pull_request" ]; then
+            git diff --name-only HEAD^1 HEAD > "$changed" || rm -f "$changed"
+          fi
+          if ! python3 backend/scripts/ci_on_demand.py plan \
+              --changed-files "$changed" \
+              --github-output "$GITHUB_OUTPUT" > "$RUNNER_TEMP/plan.txt" 2> "$RUNNER_TEMP/plan-error.txt"; then
+            cat "$RUNNER_TEMP/plan-error.txt"
+            echo "::error::$(tail -n 1 "$RUNNER_TEMP/plan-error.txt")"
+            { echo "Nothing ran:"; echo; echo '```'; tail -n 1 "$RUNNER_TEMP/plan-error.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/plan.txt"
+
+  # ---------------------------------------------------------------------------
+  # Backend tests: the steps of a CI shard (ci.yml, job backend-shards), for the
+  # files ci_on_demand.py gives this runner.
+  # ---------------------------------------------------------------------------
+  backend:
+    name: Backend ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.backend != '' && needs.plan.outputs.backend != 'none'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.backend_matrix) }}
+
+    env:
+      MONGO_URL: mongodb://localhost:27017
+      DB_NAME: equinesync_ci
+      INPUT_RECOVERY_TEST_MONGO_URL: mongodb://localhost:27017
+      INVOICE_RECEIPTS_TEST_MONGO_URL: mongodb://localhost:27017
+      PAYER_TEST_MONGO_URL: mongodb://localhost:27017
+      OWNER_REQUEST_RECEIPTS_TEST_MONGO_URL: mongodb://localhost:27017
+      OWN_LESSONS_TEST_MONGO_URL: mongodb://localhost:27017
+      AUTOMATION_VISIBILITY_TEST_MONGO_URL: mongodb://localhost:27017
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Start isolated MongoDB replica set
+        run: |
+          docker run --detach --name equinesync-ci-mongo \
+            --publish 127.0.0.1:27017:27017 mongo:7 \
+            --replSet equinesyncCI --bind_ip_all
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements-dev.txt
+
+      - name: Choose this runner's test files
+        id: split
+        env:
+          ON_DEMAND_BACKEND_FILES: ${{ needs.plan.outputs.backend_files }}
+          ON_DEMAND_FRONTEND_CHANGED: ${{ needs.plan.outputs.frontend_changed }}
+          KIND: ${{ matrix.kind }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ matrix.parts }}
+        run: |
+          python backend/scripts/ci_on_demand.py files --kind "$KIND" --part "$PART" --parts "$PARTS" \
+            --out "$RUNNER_TEMP/run-files.txt" --github-output "$GITHUB_OUTPUT"
+
+      # As in a CI shard: the files that grade the frontend production build need the bundle.
+      - uses: actions/setup-node@v7
+        if: steps.split.outputs.needs_frontend_build == 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build the frontend for the RF16 build rows
+        if: steps.split.outputs.needs_frontend_build == 'true'
+        working-directory: frontend
+        run: |
+          npm ci --legacy-peer-deps
+          npm run build
+
+      - name: Verify MongoDB primary and a committed transaction
+        run: python backend/scripts/ci_mongo_replica.py
+
+      # CI's command for a shard. Here pytest's own exit code decides the job: there is no gate behind it.
+      - name: Run these test files
+        shell: bash
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          set +e
+          mapfile -t files < "$RUNNER_TEMP/run-files.txt"
+          python -m pytest "${files[@]}" \
+            -m "not live" \
+            --junitxml="$RUNNER_TEMP/junit-on-demand.xml" \
+            -rf -q 2>&1 | tee "$RUNNER_TEMP/pytest-output.txt"
+          pytest_exit=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### Backend ${NAME}: ${#files[@]} files"
+            echo
+            echo '```'
+            grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/pytest-output.txt" | head -40 || true
+            tail -n 1 "$RUNNER_TEMP/pytest-output.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$pytest_exit" = "5" ]; then
+            echo "::error::No test ran: every test in these files is on the live allowlist, which CI does not run."
+          fi
+          exit "$pytest_exit"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: on-demand-backend-${{ matrix.kind }}-${{ matrix.part }}
+          path: |
+            ${{ runner.temp }}/run-files.txt
+            ${{ runner.temp }}/junit-on-demand.xml
+            ${{ runner.temp }}/pytest-output.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Component tests, as ci.yml's frontend-tests job runs them.
+  # ---------------------------------------------------------------------------
+  frontend:
+    # Not ci.yml's job name, so a pull request's checks never list two rows with one name.
+    name: Component tests on request
+    needs: plan
+    if: needs.plan.outputs.frontend == 'files' || needs.plan.outputs.frontend == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # Same install flag as ci.yml (peer conflicts under React 19).
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Run component tests
+        shell: bash
+        env:
+          MODE: ${{ needs.plan.outputs.frontend }}
+          FRONTEND_FILES: ${{ needs.plan.outputs.frontend_files }}
+        run: |
+          if [ "$MODE" = "all" ]; then
+            CI=true npm test -- --watchAll=false --ci
+          else
+            read -r -a files <<< "$FRONTEND_FILES"
+            CI=true npm test -- --watchAll=false --ci --runTestsByPath "${files[@]}"
+          fi

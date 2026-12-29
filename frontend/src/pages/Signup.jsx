@@ -1051,7 +1051,7 @@ export default function Signup() {
                     <div className="flex items-start justify-between gap-2">
                       <div className="font-display text-lg text-equine-ink">{role.label}</div>
                       {role.pending && (
-                        <span className="text-[15px] text-equine-ink bg-white border border-equine-lilac px-1.5 py-0.5 rounded-full whitespace-nowrap">
+                        <span className="text-[15px] text-equine-ink bg-equine-surface border border-equine-lilac px-1.5 py-0.5 rounded-full whitespace-nowrap">
                           Review
                         </span>
                       )}
@@ -1357,7 +1357,7 @@ export default function Signup() {
                       className={`text-left p-5 rounded-xl border transition-all flex flex-col ${
                         selected
                           ? "border-equine-charcoal ring-1 ring-equine-charcoal bg-equine-black"
-                          : "border-equine-lilac/60 bg-white hover:border-equine-charcoal"
+                          : "border-equine-lilac/60 bg-equine-surface hover:border-equine-charcoal"
                       }`}
                       data-testid={`signup-tier-${p.tier_code}`}
                     >

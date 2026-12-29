@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { fmtDate } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px]";
 const humanize = (v) => String(v || "").replace(/_/g, " ").toLowerCase();
 
 export default function GuardianAuthorityPanel({ className = "" }) {
@@ -63,7 +63,7 @@ function GuardianAuthorityEditor({ className, studentId, onSelect }) {
   return (
     <Card className={className} data-testid="guardian-authority-panel">
       <CareEditorStatus editor={editor} /><div className="label-eyebrow mb-1">Guardians</div>
-      <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Scale className="w-5 h-5 text-equine-lilac" /> Guardian Authority</h3>
+      <h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><Scale className="w-5 h-5 text-equine-lilac" /> Guardian Authority</h3>
       <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">When a court order, agreement or dispute limits what a guardian may decide, record it here with the reason. Lessons, messages, waivers and payments that need that authority are refused until it is lifted.</p>
       <select disabled={editor.busy || editor.pending || editor.locked} value={studentId} onChange={(e) => onSelect(e.target.value)} data-testid="guardian-authority-student" className={`${input} mt-3`}><option value="">Choose a student…</option>{students.map((s) => <option key={s.id} value={s.id}>{profileLabel(s)}</option>)}</select>
       {/* Founder answer 13 (9 Nov 2026): a child under 13 whose guardian is linked cannot sign in themselves. */}
@@ -73,7 +73,7 @@ function GuardianAuthorityEditor({ className, studentId, onSelect }) {
         <div key={l.id} className="py-3 hairline" data-testid={`guardian-link-${l.id}`}>
           <div className="flex items-start justify-between gap-3 flex-wrap">
             <div>
-              <div className="text-equine-ivory">{l.guardian_name || l.guardian_user_id} <span className="text-equine-inkMuted text-sm">{humanize(l.relationship)}{l.is_primary ? " · primary" : ""}</span></div>
+              <div className="text-equine-ink">{l.guardian_name || l.guardian_user_id} <span className="text-equine-inkMuted text-sm">{humanize(l.relationship)}{l.is_primary ? " · primary" : ""}</span></div>
               {restricted(l) ? (
                 <div className="text-sm text-equine-clay mt-0.5" data-testid={`guardian-link-restriction-${l.id}`}>
                   {l.disputed ? "Authority disputed. " : ""}{(l.restricted_scopes || []).length ? `Restricted: ${l.restricted_scopes.map(humanize).join(", ")}. ` : ""}{l.restriction?.reason ? `Reason: ${l.restriction.reason}` : ""}{l.restriction?.evidence_reference ? ` (${l.restriction.evidence_reference})` : ""}{l.restriction?.set_at ? ` · ${fmtDate(l.restriction.set_at)}` : ""}
