@@ -269,7 +269,10 @@ async def end_barn_staff_membership(db, *, person: Dict[str, Any], barn_id: str,
             moved_row = await db.users.update_one(
                 {"id": person["id"], "barn_id": person.get("barn_id"), "role": person.get("role"),
                  "workspace": {"$ne": "private"}},
-                {"$set": fields, "$inc": {"session_version": 1}})
+                # The counter bump refuses their remembered devices at sign-in, so the list is emptied in the same
+                # write (FF-03-R003 (2), the lead's 8145105059), as every other bump does: GET /auth/devices then
+                # lists none.
+                {"$set": {**fields, "mfa_trusted_devices": []}, "$inc": {"session_version": 1}})
             if not getattr(moved_row, "modified_count", 0):
                 return {"outcome": CHANGED, "membership_here": here, "ended_membership_ids": [],
                         "moved_to_private_workspace": False, "grants": {}, "sessions_ended": False}
