@@ -70,6 +70,11 @@ _AUDIT_SAFE_FIELDS = {
     "ip_address": 1,
 }
 
+# FF-43-R004 PR 4 (IDENTITY_FEATURES=audit_context): the detail, never the list, also reads a row's typed context
+# and its flag, for the drawer. With the switch off the detail reads ``_AUDIT_SAFE_FIELDS`` alone, as before.
+_AUDIT_CONTEXT_FIELDS = {"context": 1, "context_invalid": 1}
+_OPERATOR_KEYS = ("user_id", "role", "platform_role")
+
 _BILLING_ADMIN_AUDIT_SCOPE = (
     "admin.portal.read.subscriptions",
     "admin.portal.read.subscription_detail",
@@ -144,6 +149,50 @@ def register(router, ctx) -> None:
             return {"kind": resource_type.replace("_", " "), "admin_ref": None}
         # Unknown / Stripe-sensitive types → don't surface resource_id.
         return None
+
+    async def _portal_reference(ref: Any) -> Optional[Dict[str, Any]]:
+        """A context's ``before`` or ``after``, by the row's own rule: its id becomes the reference
+        ``_audit_resource_admin_ref`` gives the row's ``resource_id``, and is dropped where that gives none."""
+        if not isinstance(ref, dict):
+            return None
+        out = {k: ref[k] for k in ("resource_type", "fields", "version") if k in ref}
+        resource = await _audit_resource_admin_ref(ref.get("resource_type"), ref.get("id"))
+        if resource:
+            out["resource"] = resource
+        return out
+
+    async def _portal_context(row: Dict[str, Any]) -> Dict[str, Any]:
+        """FF-43-R004 PR 4: the row's ``context`` and ``context_invalid`` for the drawer, shaped by the portal's own
+        boundary (the lead's answers on #1672, 7862021769). The operator, the authority and the correlation id are
+        shown as stored; the reason's text and the flag are scrubbed of Stripe-shaped ids, as the portal's other free
+        text is; a reference's id follows the row's ``resource_id`` rule."""
+        stored, invalid = row.pop("context", None), row.pop("context_invalid", None)
+        out: Dict[str, Any] = {}
+        context: Dict[str, Any] = {}
+        if isinstance(stored, dict):
+            operator = stored.get("operator")
+            if isinstance(operator, dict):
+                context["operator"] = {k: operator[k] for k in _OPERATOR_KEYS if k in operator}
+                whom = operator.get("on_behalf_of")
+                if isinstance(whom, dict):
+                    context["operator"]["on_behalf_of"] = {k: whom[k] for k in ("kind", "id") if k in whom}
+            authority = stored.get("authority")
+            if isinstance(authority, dict):
+                context["authority"] = {k: authority[k] for k in ("kind", "ref") if k in authority}
+            reason = stored.get("reason")
+            if isinstance(reason, dict) and isinstance(reason.get("text"), str):
+                context["reason"] = {"text": _scrub_text(reason["text"])}
+            for part in ("before", "after"):
+                shaped = await _portal_reference(stored.get(part))
+                if shaped is not None:
+                    context[part] = shaped
+            if isinstance(stored.get("correlation_id"), str):
+                context["correlation_id"] = stored["correlation_id"]
+        if context:
+            out["context"] = context
+        if isinstance(invalid, str):
+            out["context_invalid"] = _scrub_text(invalid)
+        return out
 
     @router.get("/admin/portal/audit-logs")
     async def list_audit_logs(
@@ -227,7 +276,9 @@ def register(router, ctx) -> None:
                                    user=Depends(get_current_user)):
         require_platform_role(user)
         oid = _resolve_admin_ref("al", audit_ref)
-        row = await db.audit_log.find_one({"_id": oid}, _AUDIT_SAFE_FIELDS)
+        with_context = audit.context_enabled()
+        row = await db.audit_log.find_one(
+            {"_id": oid}, {**_AUDIT_SAFE_FIELDS, **_AUDIT_CONTEXT_FIELDS} if with_context else _AUDIT_SAFE_FIELDS)
         if not row:
             raise HTTPException(404, "Audit row not found.")
         # billing_admin scope must also block direct detail access to
@@ -248,6 +299,8 @@ def register(router, ctx) -> None:
         row.pop("resource_id", None)
         if res_ref:
             row["resource"] = res_ref
+        if with_context:
+            row.update(await _portal_context(row))   # FF-43-R004 PR 4
         row = _attach_admin_ref("al", row)
         await audit.record(
             action="admin.portal.read.audit_log_detail",
