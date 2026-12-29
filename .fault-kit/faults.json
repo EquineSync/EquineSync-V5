@@ -1,0 +1,317 @@
+{
+  "head": "0b7d9ab59b88fcf75b1f6ed0183305d7c415dbf4",
+  "controls": [
+    {
+      "id": "C1-server-real",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "return _cents(price) and effects.get(\"reduced_price_cents\") >= price",
+      "new": "return _cents(price) and effects.get(\"reduced_price_cents\") > price",
+      "test": "p_equal",
+      "what": "control: a real server fault (S1's)",
+      "expect": "caught"
+    },
+    {
+      "id": "C2-server-comment",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "        # Checked again on accept: a price change",
+      "new": "        # (Q10) Checked again on accept: a price change",
+      "test": "p_accept",
+      "what": "control: a server comment",
+      "expect": "passed"
+    },
+    {
+      "id": "C3-server-real-import",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "from __future__ import annotations\n",
+      "new": "from __future__ import annotations\nimport string as _unused_q10_c3  # noqa: F401\n",
+      "test": "p_equal",
+      "what": "control: an import that exists",
+      "expect": "passed"
+    },
+    {
+      "id": "C4-server-broken-import",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "from __future__ import annotations\n",
+      "new": "from __future__ import annotations\nimport _equinesync_q10_no_such_module  # noqa: F401\n",
+      "test": "p_equal",
+      "what": "control: an import that does not exist",
+      "expect": "not run"
+    },
+    {
+      "id": "C5-screen-real",
+      "file": "frontend/src/features/servicePlans/PlanPauseForm.jsx",
+      "old": "toCents(form.reduced_price) >= price",
+      "new": "toCents(form.reduced_price) > price",
+      "test": "j_equal",
+      "what": "control: a real screen fault (J2's)",
+      "expect": "caught"
+    },
+    {
+      "id": "C6-screen-comment",
+      "file": "frontend/src/features/servicePlans/PlanPauseForm.jsx",
+      "old": "// A reduced charge is lower than the plan's price on the pause's start date, as the server checks it (Q10).",
+      "new": "// A reduced charge is lower than the plan's price on the pause's start date, as the server checks it (Q10). (C6)",
+      "test": "j_page",
+      "what": "control: a screen comment",
+      "expect": "passed"
+    }
+  ],
+  "faults": [
+    {
+      "id": "S1_equal_let_through",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "return _cents(price) and effects.get(\"reduced_price_cents\") >= price",
+      "new": "return _cents(price) and effects.get(\"reduced_price_cents\") > price",
+      "test": "p_equal",
+      "what": "a reduced charge equal to the price is let through"
+    },
+    {
+      "id": "S2_todays_price",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "    version = al.governing_version(plan, pause[\"starts_on\"])\n    price = _price_on(plan, version, pause[\"starts_on\"]) if version else None",
+      "new": "    on = datetime.now(timezone.utc).date().isoformat()\n    version = al.governing_version(plan, on)\n    price = _price_on(plan, version, on) if version else None",
+      "test": "p_start",
+      "what": "today's price is checked, not the price on the start date"
+    },
+    {
+      "id": "S3_latest_version_price",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "    version = al.governing_version(plan, pause[\"starts_on\"])\n",
+      "new": "    version = max((v for v in plan.get(\"versions\") or [] if v.get(\"status\") == al.ACCEPTED), key=lambda v: v[\"number\"], default=None)\n",
+      "test": "p_start",
+      "what": "the latest agreed version's price is checked, whatever its date"
+    },
+    {
+      "id": "S4_continuation_ignored",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "price = _price_on(plan, version, pause[\"starts_on\"]) if version else None",
+      "new": "price = version[\"terms\"][\"price_cents\"] if version else None",
+      "test": "p_cont",
+      "what": "in a continuation the term's price is checked, not the continuation's"
+    },
+    {
+      "id": "S5_moved_end_ignored",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "    end = al.effective_end(plan, version)\n    return bool(end) and day > end",
+      "new": "    end = version.get(\"ends_on\")\n    return bool(end) and day > end",
+      "test": "p_moved",
+      "what": "days agreed pauses added to the term don't move when the continuation price applies"
+    },
+    {
+      "id": "S6_end_day_continues",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "return bool(end) and day > end",
+      "new": "return bool(end) and day >= end",
+      "test": "p_moved",
+      "what": "the term's last day is priced as the continuation"
+    },
+    {
+      "id": "S7_accept_recheck_removed",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "if accept and _reduced_not_below(plan,",
+      "new": "if False and _reduced_not_below(plan,",
+      "test": "p_accept",
+      "what": "accepting a pause doesn't check the price again"
+    },
+    {
+      "id": "S8_recheck_on_decline",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "if accept and _reduced_not_below(plan,",
+      "new": "if _reduced_not_below(plan,",
+      "test": "p_accept",
+      "what": "a decline is refused too, so the pause can't be declined"
+    },
+    {
+      "id": "S9_refused_after_saving",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "        if _reduced_not_below(after, after[\"pauses\"][-1]):\n            raise HTTPException(422, REDUCED_NOT_BELOW)\n        return after\n    return await _apply(db, user, plan_id, change,\n                        \"provider_service_plan.pause_proposed\", \"A pause to this plan is waiting for your decision.\")",
+      "new": "        return after\n    saved = await _apply(db, user, plan_id, change,\n                         \"provider_service_plan.pause_proposed\", \"A pause to this plan is waiting for your decision.\")\n    if _reduced_not_below(await _load(db, plan_id), saved[\"pauses\"][-1]):\n        raise HTTPException(422, REDUCED_NOT_BELOW)\n    return saved",
+      "test": "p_equal",
+      "what": "a refused proposal is still saved and the other side told"
+    },
+    {
+      "id": "S10_billing_price_changed",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "price = _price_on(plan, version, on)   # the same price",
+      "new": "price = terms[\"price_cents\"]   # the same price",
+      "test": "p_billing",
+      "what": "billing charges the term's price in a continuation"
+    },
+    {
+      "id": "S11_refused_accept_saved",
+      "file": "backend/core/provider_service_plans.py",
+      "old": "        if accept and _reduced_not_below(plan, next(p for p in plan[\"pauses\"] if p[\"id\"] == pause_id)):\n            raise HTTPException(409, REDUCED_NO_LONGER_BELOW)\n        return after\n    return await _apply(db, user, plan_id, change,\n                        \"provider_service_plan.pause_decided\", \"Pause accepted.\" if accept else \"Pause declined.\")",
+      "new": "        return after\n    before = await _load(db, plan_id)\n    saved = await _apply(db, user, plan_id, change,\n                         \"provider_service_plan.pause_decided\", \"Pause accepted.\" if accept else \"Pause declined.\")\n    if accept and _reduced_not_below(before, next(p for p in before[\"pauses\"] if p[\"id\"] == pause_id)):\n        raise HTTPException(409, REDUCED_NO_LONGER_BELOW)\n    return saved",
+      "test": "p_accept",
+      "what": "a refused accept is still saved and the other side told"
+    },
+    {
+      "id": "J1_screen_check_missing",
+      "file": "frontend/src/features/servicePlans/ServicePlanDetail.jsx",
+      "old": "const why = pauseProblem(pause, today, plan);",
+      "new": "const why = pauseProblem(pause, today);",
+      "test": "j_page",
+      "what": "the page doesn't check the reduced charge before sending (the server still does)"
+    },
+    {
+      "id": "J2_equal_let_through",
+      "file": "frontend/src/features/servicePlans/PlanPauseForm.jsx",
+      "old": "toCents(form.reduced_price) >= price",
+      "new": "toCents(form.reduced_price) > price",
+      "test": "j_equal",
+      "what": "a reduced charge equal to the price is let through on the screen"
+    },
+    {
+      "id": "J3_todays_price",
+      "file": "frontend/src/features/servicePlans/PlanPauseForm.jsx",
+      "old": "priceOn(plan, form.starts_on)",
+      "new": "priceOn(plan, today)",
+      "test": "j_start",
+      "what": "the screen checks today's price, not the price on the start date"
+    },
+    {
+      "id": "J4_continuation_ignored",
+      "file": "frontend/src/lib/servicePlans.js",
+      "old": "const price = continuing ? version.continuation_terms?.price_cents : version.terms?.price_cents;",
+      "new": "const price = version.terms?.price_cents;",
+      "test": "j_cont",
+      "what": "the screen checks the term's price in a continuation"
+    },
+    {
+      "id": "J5_moved_end_ignored",
+      "file": "frontend/src/lib/servicePlans.js",
+      "old": "return plusDays(version.ends_on, added);",
+      "new": "return version.ends_on;",
+      "test": "j_moved",
+      "what": "on the screen, days agreed pauses added don't move the end"
+    },
+    {
+      "id": "J6_declined_pause_moves_end",
+      "file": "frontend/src/lib/servicePlans.js",
+      "old": ".filter((p) => [\"accepted\", \"returned\"].includes(p.status) && p.version === version.number)",
+      "new": ".filter((p) => p.status !== \"withdrawn\" && p.version === version.number)",
+      "test": "j_moved",
+      "what": "a declined pause moves the end on the screen"
+    },
+    {
+      "id": "J7_latest_version_price",
+      "file": "frontend/src/lib/servicePlans.js",
+      "old": "accepted(plan).filter((v) => v.effective_from <= on)",
+      "new": "accepted(plan)",
+      "test": "j_start",
+      "what": "the screen checks the latest agreed version's price, whatever its date"
+    },
+    {
+      "id": "J8_end_day_continues",
+      "file": "frontend/src/lib/servicePlans.js",
+      "old": "Boolean(end) && on > end &&",
+      "new": "Boolean(end) && on >= end &&",
+      "test": "j_cont",
+      "what": "the screen prices the term's last day as the continuation"
+    },
+    {
+      "id": "J9_nothing_in_force_refused",
+      "file": "frontend/src/lib/servicePlans.js",
+      "old": "if (!version) return null;\n  const end = effectiveEnd(plan, version);",
+      "new": "if (!version) return 0;\n  const end = effectiveEnd(plan, version);",
+      "test": "j_none",
+      "what": "with nothing in force on the start date the screen refuses every reduced charge"
+    },
+    {
+      "id": "J10_other_charges_checked",
+      "file": "frontend/src/features/servicePlans/PlanPauseForm.jsx",
+      "old": "const price = form.charges === \"reduced\" ? priceOn(plan, form.starts_on) : null;",
+      "new": "const price = priceOn(plan, form.starts_on);",
+      "test": "j_none",
+      "what": "a pause whose charges continue is checked against the price"
+    },
+    {
+      "id": "J11_accepted_pause_ignored",
+      "file": "frontend/src/lib/servicePlans.js",
+      "old": "[\"accepted\", \"returned\"].includes(p.status)",
+      "new": "[\"returned\"].includes(p.status)",
+      "test": "j_moved",
+      "what": "on the screen, an agreed pause not yet returned doesn't move the end"
+    },
+    {
+      "id": "J12_other_version_moves_end",
+      "file": "frontend/src/lib/servicePlans.js",
+      "old": " && p.version === version.number)",
+      "new": ")",
+      "test": "j_moved",
+      "what": "on the screen, days added to another version's term move this version's end"
+    }
+  ],
+  "tests": {
+    "p_equal": {
+      "runner": "pytest",
+      "file": "backend/tests/test_provider_service_plans.py",
+      "name": "test_a_reduced_charge_as_high_as_the_price_is_refused_and_one_cent_lower_is_agreed"
+    },
+    "p_start": {
+      "runner": "pytest",
+      "file": "backend/tests/test_provider_service_plans.py",
+      "name": "test_the_price_checked_is_the_one_in_force_on_the_pause_start_date"
+    },
+    "p_cont": {
+      "runner": "pytest",
+      "file": "backend/tests/test_provider_service_plans.py",
+      "name": "test_in_a_month_to_month_continuation_the_continuation_price_is_checked"
+    },
+    "p_moved": {
+      "runner": "pytest",
+      "file": "backend/tests/test_provider_service_plans.py",
+      "name": "test_days_a_pause_added_to_the_term_move_when_the_continuation_price_applies"
+    },
+    "p_accept": {
+      "runner": "pytest",
+      "file": "backend/tests/test_provider_service_plans.py",
+      "name": "test_accepting_a_pause_checks_its_reduced_charge_against_the_price_again"
+    },
+    "p_billing": {
+      "runner": "pytest",
+      "file": "backend/tests/test_provider_service_plans.py",
+      "name": "test_billing_terms_in_continuation_and_pause"
+    },
+    "j_equal": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/PlanPauseForm.test.jsx",
+      "name": "a reduced charge as high as the price, or higher, is refused, and one cent lower passes"
+    },
+    "j_start": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/PlanPauseForm.test.jsx",
+      "name": "the price is the one in force on the start date, not today's"
+    },
+    "j_cont": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/PlanPauseForm.test.jsx",
+      "name": "in a month-to-month continuation the continuation's price is the one"
+    },
+    "j_moved": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/PlanPauseForm.test.jsx",
+      "name": "days an agreed pause added to the term move when the continuation's price starts"
+    },
+    "j_none": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/PlanPauseForm.test.jsx",
+      "name": "only a reduced charge is checked, and with nothing in force on the start date the server decides"
+    },
+    "j_page": {
+      "runner": "jest",
+      "file": "src/features/servicePlans/ServicePlanDetail.test.jsx",
+      "name": "a pause a reduced charge as high as the plan's price when the pause starts is refused here and nothing is sent"
+    }
+  },
+  "jest_files": [
+    "src/features/servicePlans/PlanPauseForm.test.jsx",
+    "src/features/servicePlans/ServicePlanDetail.test.jsx",
+    "src/features/servicePlans/ServicePlanPages.test.jsx"
+  ],
+  "pytest_files": [
+    "backend/tests/test_provider_service_plans.py",
+    "backend/tests/test_service_plan_screen_contract.py",
+    "backend/tests/test_service_plan_invoices.py"
+  ]
+}
