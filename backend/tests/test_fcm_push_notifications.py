@@ -254,6 +254,37 @@ def test_the_proof_route_dispatches_fcm_tokens_through_the_transport_and_records
     assert calls[-1]["token"] == founder_token
 
 
+
+@pytest.mark.parametrize("user", [
+    {"id": "u-trainer", "role": "trainer", "barn_id": "barn-1"},
+    {"id": "u-support", "role": "horse_owner", "platform_role": "support_admin", "_privileged_session": proven_verdict(),
+     "barn_id": "barn-1"},
+    {"id": "u-support-rider", "role": "rider", "platform_role": "support_admin", "_privileged_session": proven_verdict(),
+     "barn_id": "barn-1"},
+])
+def test_the_push_proof_is_refused_to_anyone_not_a_barn_admin_manager_or_proof_platform_role(monkeypatch, tmp_path, user):
+    """FF-01-R008 clause 3: the Admin Portal's sidebar hides Monitoring Proof from the other platform roles, but the
+    route is the guard. A trainer, and a support admin whose barn role is neither admin nor manager, are refused with
+    their own device registered and FCM set up, and nothing is sent or recorded."""
+    key = tmp_path / "sa.json"
+    key.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("FCM_PROJECT_ID", "equinesync-pilot")
+    monkeypatch.setenv("FCM_SERVICE_ACCOUNT_FILE", str(key))
+    calls: List[str] = []
+
+    async def fake_send(token, **kwargs):
+        calls.append(token)
+        return {"provider": "fcm", "http_status": 200, "provider_ok": True}
+
+    monkeypatch.setattr(fcm_push, "send_message", fake_send)
+    db = _DB()
+    client = _client(db, user)
+    assert client.post("/api/notifications/push-token",
+                       json={"provider": "fcm", "push_token": FCM_TOKEN, "platform": "ios"}).status_code == 200
+    assert client.post("/api/notifications/push-proof/send-me").status_code == 403
+    assert calls == [] and db[PUSH_SEND_COLLECTION].rows == []
+
+
 def test_a_sign_out_that_names_its_device_disables_only_that_device(monkeypatch):
     """F-37-1 (13 Oct 2026): the founder's Android sign-out disabled the iPhone
     too. With a device_id only that device's token is disabled; without one

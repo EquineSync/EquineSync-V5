@@ -1,4 +1,4 @@
-// A7 (12 Oct 2026): the founder's on-device push proof from Settings. The
+// A7 (12 Oct 2026): the founder's on-device push proof, on the Admin Portal's Monitoring Proof page since FF-01-R008. The
 // route (POST /notifications/push-proof/send-me) sends the generic proof
 // notification to the caller's own most recently registered device and
 // records only a token hash; so does this card. A device registers when the

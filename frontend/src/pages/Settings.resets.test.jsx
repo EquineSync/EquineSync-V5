@@ -26,7 +26,7 @@ jest.mock("../components/MyQuietHoursCard", () => ({ __esModule: true, default: 
 jest.mock("../components/BlockedPeopleCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/RiderHealthCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/TestimonialConsentsCard", () => ({ __esModule: true, default: () => null }));
-jest.mock("../components/PushProofCard", () => ({ __esModule: true, default: () => null }));
+jest.mock("../components/PushProofCard", () => ({ __esModule: true, default: () => <div data-testid="push-proof-card" /> }));
 jest.mock("../components/PhoneNotificationsCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/SmsProofCard", () => ({ __esModule: true, default: () => <div data-testid="sms-proof-card" /> }));
 
@@ -38,7 +38,11 @@ beforeEach(() => {
 test("a super admin's Settings shows no reset card and neither reset button", async () => {
   mockUser = { id: "sa", barn_id: "barn", role: "admin", platform_role: "super_admin" };
   await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
-  expect(screen.getByTestId("sms-proof-card")).toBeInTheDocument(); // the platform section itself is still there
+  // FF-01-R008 clause 3: the platform proofs moved to the Admin Portal's Monitoring Proof page, so a barn's Settings
+  // shows neither, even to a super admin.
+  expect(screen.queryByTestId("sms-proof-card")).toBeNull();
+  expect(screen.queryByTestId("push-proof-card")).toBeNull();
+  expect(screen.getByTestId("settings-page")).toBeInTheDocument();
   expect(screen.queryByTestId("tenant-reset-onboarding")).toBeNull();
   expect(screen.queryByTestId("tenant-reset-all")).toBeNull();
   expect(screen.queryByText(/tenant-level reset|reset onboarding for all|wipe all setup/i)).toBeNull();

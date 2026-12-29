@@ -21,8 +21,6 @@ import PhoneNotificationsCard from "../components/PhoneNotificationsCard";
 import BlockedPeopleCard from "../components/BlockedPeopleCard";
 import OwnerUpdateEmailCard from "../components/OwnerUpdateEmailCard";
 import LookCard from "../components/LookCard";
-import SmsProofCard from "../components/SmsProofCard";
-import PushProofCard from "../components/PushProofCard";
 import RiderHealthCard from "../components/RiderHealthCard";
 import TestimonialConsentsCard from "../components/TestimonialConsentsCard";
 import { SETUP_ROUTE } from "../lib/roleLanding";
@@ -250,9 +248,6 @@ export default function Settings() {
           </div>
         </Card>
       )}
-
-      {["super_admin", "platform_admin"].includes(user?.platform_role) && <SmsProofCard />}
-      {["super_admin", "platform_admin"].includes(user?.platform_role) && <PushProofCard />}
     </div>
   );
 }
