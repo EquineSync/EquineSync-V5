@@ -176,7 +176,8 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
     ``on_day``: whether a time is on that day; ``then_at``: {(when a change was saved, id): where that change found it}, of
     each feeding it altered, or left as it was for one of its own times."""
     there, acting = {r["_id"]: r for r in rows}, set()   # ``acting``: those a save may do something to
-    settled = {r["_id"]: r for r in rows if not r.get("cancel_reason") and r["_id"] not in waited}   # on the plan, not owed
+    # ``settled``: on the plan or stood down, with nothing owed for it.
+    settled = {r["_id"]: r for r in rows if not r.get("cancel_reason") and not waited.get(r["_id"])}
     by_version = {save["version"]["id"]: save for save in saves if save["version"]}
 
     def stood(save, name) -> Optional[str]:
@@ -293,7 +294,7 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
             # each was then. One that a person brought here since counts only while something is owed for it, and only if
             # that save took it off where it was.
             here = {one: found[one] if on_day(found[one]) else r["scheduled_at"] for one, r in there.items()
-                    if on_day(r["scheduled_at"]) and (on_day(found[one]) or one in off and one in waited)}
+                    if on_day(r["scheduled_at"]) and (on_day(found[one]) or one in off and waited.get(one))}
 
             def stayed(r) -> bool:
                 """Whether that save had left it on this day: it has its hay, or that of a later one that found it here."""

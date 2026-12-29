@@ -2654,6 +2654,28 @@ def test_one_moved_to_a_day_stays_there_when_another_feedings_record_is_withdraw
     assert morning.task(its_own)["status"] == "cancelled"
 
 
+def test_one_stood_down_for_the_one_given_stays_on_the_day_a_person_moved_it_to(client, morning, monkeypatch):
+    """The 27th's 9:00 is moved here, where it is recorded and the next change finds it. The 27th's 8:00 is recorded as given
+    by mistake. A person moves the 9:00 back to the 27th, where it is stood down once its own record is withdrawn. Nothing is
+    owed for it: with the mistake withdrawn too it is there again at 9:45, beside the 7:00."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    mistaken = morning.at(eight(27))["id"]
+    morning.change_again(minutes=3, local_time="09:00", hay_type="Fescue", hay_lbs=2.0, window_minutes_before=0)
+    moved = morning.at("2026-12-27T15:00:00.000000Z")["id"]
+    _moved(morning, moved, "2026-12-26T15:30:00+00:00")
+    morning.record(client, moved, "partial")
+    morning.record(client, mistaken, "done", key="by-mistake")
+    morning.change_again(minutes=25, local_time="07:00", hay_type="Brome", hay_lbs=2.5, window_minutes_before=0)
+    morning.withdraw(client, moved)
+    _moved(morning, moved, "2026-12-27T15:45:00+00:00")
+    morning.record(client, moved, "refused", key="and-refused-there")
+    morning.withdraw(client, moved)
+    assert morning.task(moved)["cancel_reason"] == change.FED_REASON
+    morning.withdraw(client, mistaken)
+    assert _hay(morning, moved) == ("scheduled", None, "Brome")
+    assert _hay(morning, morning.at(seven(27))["id"]) == ("scheduled", None, "Brome")
+
+
 @pytest.mark.parametrize("first", ["seven", "eight"])
 def test_a_day_keeps_the_feeding_a_change_brought_back_when_the_one_it_took_off_was_moved(client, morning, first):
     """8:00 is refused and, once the hay has gone to 7:00, 7:00 given, both by mistake. A person moves 8:00 to the 27th.
