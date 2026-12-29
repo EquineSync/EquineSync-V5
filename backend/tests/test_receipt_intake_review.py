@@ -90,6 +90,18 @@ def test_cross_source_identity_lookalike_and_repeat(monkeypatch):
     run_review(monkeypatch, case)
 
 
+def test_the_review_names_the_email_date_its_import_recorded(monkeypatch):
+    """FF-40-R002 (Q5 a): the review carries the email's date, as the import recorded it from Gmail's internalDate, to
+    show beside the kept PDF. It is a read: run_review checks nothing was written, and the date is not in the choice."""
+    async def case(as_user, db, mail, manual, lookalike):
+        review = (await as_user("mgr").get(f"/api/ai/receipt-intake/{mail}")).json()
+        [imported] = await db[gmail.inbox.IMPORTS].find({"source_id": mail}).to_list(10)
+        assert imported["message_date"] == "2025-10-26T17:33:20+00:00"   # internalDate 1761500000000 in the fixture
+        assert review.get("message_date") == imported["message_date"]
+        assert "message_date" not in review["choice"]
+    run_review(monkeypatch, case)
+
+
 @pytest.mark.parametrize("change", ["role", "barn", "source", "destination", "insufficient_bytes", "choice"])
 def test_changed_receipt_destination_or_authority_refuses_confirmation(monkeypatch, change):
     async def case(as_user, db, mail, manual, lookalike):

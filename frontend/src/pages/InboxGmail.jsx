@@ -115,6 +115,7 @@ function PartRow({ messageId, subject, part, onImported }) {
             <p>{state.already ? `Already imported${state.sourceType ? ` as ${typeLabel(state.sourceType)}` : ""}.` : "Imported as a private AI source."} Nothing is an official record until you review it.</p>
             {isPdf && <button className={button} disabled={busy} onClick={openPdf} aria-label={`Open the imported PDF ${named}`}>Open the Imported PDF</button>}
             {state.reviewRequired && !state.confirmed && <ReceiptIntakeReview sourceId={state.sourceId} sourceType={state.sourceType} manualSourceId={state.manualSourceId}
+              showOriginal={false}
               onManualSelected={id => setState(prev => ({ ...prev, manualSourceId: id }))}
               onConfirmed={result => setState({ ...state, confirmed: result })} />}
             {state.confirmed && !state.priorRequest && !state.removed && <><p>Confirmed for private AI drafts in barn {state.confirmed.barn_id}.</p>

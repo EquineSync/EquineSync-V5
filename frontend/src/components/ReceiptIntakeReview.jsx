@@ -2,10 +2,16 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { api, subscribeAuthorityChanges } from "../lib/api";
 import { sha256Hex } from "../lib/uploads";
 import { typeLabel } from "../lib/inboxGmail";
+import { openProtectedFile } from "../lib/openProtectedFile";
 
-export default function ReceiptIntakeReview({ sourceId, sourceType, manualSourceId, onManualSelected, onConfirmed }) {
+// FF-40-R002 (Q5 a): the review names the email's date and opens the exact PDF the import kept, through the same
+// importer-only route the Gmail import page uses. That page already shows the button beside the review, so it passes
+// showOriginal={false}.
+export default function ReceiptIntakeReview({ sourceId, sourceType, manualSourceId, onManualSelected, onConfirmed,
+  showOriginal = true }) {
   const [review, setReview] = useState(null);
   const [error, setError] = useState("");
+  const [openError, setOpenError] = useState("");
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const running = useRef(false);
@@ -42,6 +48,13 @@ export default function ReceiptIntakeReview({ sourceId, sourceType, manualSource
     const { data } = await api.get(path, { params: manualId ? { manual_source_id: manualId } : {} });
     if (current()) setReview(data);
   }
+  async function openOriginal() {
+    if (running.current) return;
+    running.current = true; setBusy(true); setOpenError("");
+    try { await openProtectedFile("/inbox/gmail/imports/" + encodeURIComponent(sourceId) + "/original", "imported.pdf"); }
+    catch { setOpenError("The imported PDF couldn't be opened here. Nothing was changed."); }
+    finally { running.current = false; setBusy(false); }
+  }
   function compareFile(file) {
     if (!file) return;
     perform(async (current) => {
@@ -69,6 +82,9 @@ export default function ReceiptIntakeReview({ sourceId, sourceType, manualSource
     {!review ? <button type="button" disabled={busy} onClick={() => perform(current => propose(current, manual.current))}>Review Receipt Destination</button> : <>
       <p>Proposed barn: {review.barn_name} ({review.choice.barn_id})</p>
       <p>Destination: Private AI drafts</p><p>Candidate type: {typeLabel(review.choice.candidate_type)}</p>
+      {review.message_date && <p>Email received: {new Date(review.message_date).toLocaleDateString()}</p>}
+      {showOriginal && <button type="button" disabled={busy} onClick={openOriginal}>Open the Imported PDF</button>}
+      {openError && <p role="alert">{openError}</p>}
       <ul>{review.sources.map(s => <li key={s.id}>{s.origin === "gmail" ? "Gmail attachment" : "Manual upload"} · {s.id}</li>)}</ul>
       <p>{review.comparison === "exact_bytes" ? "Possible duplicate: the stored PDFs have identical content. Both sources are kept."
         : review.comparison === "different_bytes" ? "The stored PDFs have different content. Both sources are kept separately."

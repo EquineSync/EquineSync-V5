@@ -91,7 +91,14 @@ def build_router(*, db, get_current_user, storage, configured, load_usage):
         choice = {"barn_id": current["barn_id"], "candidate_type": mail["source_type"], "destination_id": dest["id"],
                   "manual_source_id": manual["id"] if manual else None, "version": version}
         comparison = "no_match" if not manual else ("exact_bytes" if manual["sha256"] == mail["sha256"] else "different_bytes")
-        return mail, current, gmail_bytes, {"sources": refs, "comparison": comparison, "barn_name": barn_name, "choice": choice}
+        # FF-40-R002 (Q5 a): the email's date as its import recorded it (routes/inbox_gmail.py), shown on the review beside
+        # the kept PDF. A read of this person's own import row in this barn; it is not part of the choice confirmed.
+        imported = await db[inbox.IMPORTS].find_one(
+            {"source_id": mail["id"], "user_id": current["id"], "barn_id": current["barn_id"], "status": "imported"},
+            {"_id": 0, "message_date": 1})
+        message_date = (imported or {}).get("message_date")
+        return mail, current, gmail_bytes, {"sources": refs, "comparison": comparison, "barn_name": barn_name, "choice": choice,
+                                            "message_date": message_date if isinstance(message_date, str) else None}
 
     @router.get("/{source_id}")
     async def propose(source_id: str, response: Response, manual_source_id: str | None = None, user=Depends(get_current_user)):
