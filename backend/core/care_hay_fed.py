@@ -185,6 +185,7 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
         """Where that save found that feeding, as its lists or the feeding's own event say."""
         return (save["found"].get(name) or {}).get("scheduled_at") or save["left"].get(name) or then_at.get(
             (save["saved"], name))
+    own_at: Dict[str, str] = {}   # {id: its own time}, of each made after a save here that plans it, from that save on
     for save in saves if first else ():
         planned = {key: when for when, key in save["wanted"].items()}   # {id: its own time}, of each it plans, or would have
         for one, row in there.items():
@@ -204,17 +205,18 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
         first_day = w1.utc(save["asks"]["effective_from"]).astimezone(zone).date()
         for one, row in there.items():
             # Each is asked about where that save found it: a person may have moved it since, or written on it. One made
-            # since is at its own time, where nobody had moved it yet, if that save plans it too, or if an earlier one had
-            # planned it and its day was put right since. One that nothing names filled no day of that save's: it was on a
-            # day before its first, or was made for a later one. (Wrong for one that was work again, by a withdrawal or a
-            # correction that had not put its day right: G-142.) Nor did one made since whose own time is on a day before
-            # that save's first.
+            # since was not there: neither one that a later save made, nor one made as its day was put right. It comes in
+            # below, with the save that plans it, and from there on it is at its own time, on the plan or off it as each
+            # save leaves it. One that nothing names filled no day of that save's: it was on a day before its first. (Wrong
+            # for one that was work again, by a withdrawal or a correction that had not put its day right: G-142.) Nor did
+            # one whose own time is on a day before that save's first.
             name = row.get("id")   # one planned here has none yet
             its = by_version.get(row.get("instruction_version_id"))   # the change whose hay it has
             said, at = save["found"].get(name), stood(save, name)
             if not at and row.get("created_at", "") >= save["saved"]:
-                at = planned.get(one) or row["created_at"] not in {s["saved"] for s in saves} and next((
-                    when for s in saves if s["saved"] < save["saved"] for when, key in s["wanted"].items() if key == one), None)
+                at = planned.get(one) if row["created_at"] == save["saved"] else own_at.get(one)
+                if not at:
+                    continue
             where = at if name else row["scheduled_at"]
             if not where or w1.utc(where).astimezone(zone).date() < first_day:
                 where = NO_DAY
@@ -235,6 +237,9 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
                     if its and its["version"]["id"] != said["version_id"] and w1.utc(stood(its, name) or at) == w1.utc(at):
                         by = its["version"]
                         row["window_start"] = change.terms(by, by["id"], by["plan_digest"], at)["window_start"]
+                elif at and one in own_at:   # open as the hay it has by now says
+                    by = its["version"]
+                    row["window_start"] = change.terms(by, by["id"], by["plan_digest"], at)["window_start"]
                 elif name in save["altered"]:   # so it was not open yet, whatever window a move or its hay gave it since
                     row["window_start"] = at
                 if said and said["recorded"] and one in live and made[one] < save["saved"]:
@@ -261,7 +266,7 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
             elif row.get("status") == "scheduled":
                 row["status"] = "due"   # where a person or that save itself put it, there it stays
             asked.append(row)
-        found = {row["_id"]: row["scheduled_at"] for row in asked}
+        found = {**dict.fromkeys(there, NO_DAY), **{row["_id"]: row["scheduled_at"] for row in asked}}
         by_then = {one: status for one, status in live.items() if one not in later}
         out = change.replan(asked, save["wanted"], now=save["saved"], versions=versions, live=set(by_then),
                             recorded=set(by_then), **save["asks"])
@@ -284,9 +289,15 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
         # One that was off the plan, and is on another day where a person moved it since, is no feeding of this one.
         on += [one for one in back if on_day(there[one]["scheduled_at"])
                or not (save["held"].get(there[one].get("id")) or {}).get("off")]
-        for when in filter(on_day, out["create"]):
-            on.append(save["wanted"][when])
-            there[on[-1]] = {"_id": on[-1], "scheduled_at": when, "status": "scheduled"}
+        for when in out["create"]:
+            one = save["wanted"][when]
+            if one in there:   # made since
+                own_at[one] = found[one] = when
+            elif on_day(when):
+                there[one] = {"_id": one, "scheduled_at": when, "status": "scheduled"}
+            else:
+                continue
+            on.append(one)
         # One that was there then, and that this save did not take off, had filled the day, whatever became of it since.
         # One to be put right first is as it is now.
         bare = all(r["_id"] in off or change.fed_nobody(there[r["_id"]] if r["_id"] in asked_for else r)

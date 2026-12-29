@@ -3121,6 +3121,20 @@ def test_one_made_as_its_day_was_put_right_was_there_for_the_next_change(client,
     assert _still_to_give(morning) == ["17:00"]
 
 
+def test_one_made_as_its_day_was_put_right_fills_that_day_where_another_was_moved_from_it(client, morning):
+    """8:00 is partly given. The hay goes to 9:00, open from 7:00, and at 7:05 back to 8:00. A person moves that 8:00 to the
+    27th, and its record is withdrawn. The 26th now has its 9:00: that was open when the hay went back to 8:00, so it stays.
+    The change back to 8:00 therefore brings no 8:00 back, and the 27th has its own one alone."""
+    its_own = morning.at(eight(27))["id"]
+    morning.record(client, morning.eight, "partial")
+    morning.change_again(minutes=3, local_time="09:00", hay_type="Brome", hay_lbs=2.5, window_minutes_before=120)
+    morning.change_again(minutes=15, local_time="08:00", hay_type="Clover", hay_lbs=3.0, window_minutes_before=0)
+    _moved(morning, morning.eight, "2026-12-27T15:30:00+00:00")
+    morning.withdraw(client, morning.eight)
+    assert _still_to_give(morning) == ["15:00"] and _hay(morning, its_own) == ("scheduled", None, "Clover")
+    assert morning.task(morning.eight)["status"] == "cancelled"
+
+
 def test_one_refused_off_the_plan_had_fed_nobody_also_when_it_is_corrected_to_given_on_another_day(
         client, morning, monkeypatch):
     """7:00, off the plan, is refused, 8:00 is refused by mistake, and the hay goes to 11:00. A person moves 7:00 to the
@@ -3424,12 +3438,22 @@ ORDERS = {
         ("mistake", "8:00", "done"), ("change", 3, "10:00", "Fescue", 0), ("record", "10:00/28", "partial"),
         ("change", 6, "07:00", "Brome", 0, 28), ("undone", "8:00"), ("record", "10:00", "refused"),
         ("move", "10:00/28", "9:30"), ("withdraw", "10:00/28")], [("9:30", "Brome", "scheduled")]),
-    # The last change's 10:00 of tomorrow is made as tomorrow is put right. No change before that one had it on the plan, so
-    # tomorrow was without hay for them, and they left the one that was recorded there on the plan.
+    # The last change's 10:00 of tomorrow is made as tomorrow is put right. No change before that one had planned it, so it
+    # fills no day for them. So the second one gives back the 8:00 that the first took off, and the last one's hay goes to it
+    # here, where a person has moved it.
     "one_made_since_for_a_later_change_fills_no_day_for_the_ones_before": ([
         ("record", "8:00/27", "partial"), ("change", 3, "07:00", "Brome", 0), ("change", 13, "08:00", "Clover", 0, 27),
         ("change", 45, "10:00", "Fescue", 0, 27), ("move", "8:00/27", "9:30"), ("withdraw", "8:00/27")],
         [("7:00", "Brome", "scheduled"), ("9:30", "Fescue", "scheduled")]),
+    # The same where the first change had planned it too. The second one took it off again, so for that one it fills no day.
+    "nor_where_the_second_of_three_changes_had_taken_it_off": ([
+        ("record", "8:00/27", "partial"), ("change", 3, "10:00", "Brome", 0), ("change", 13, "08:00", "Clover", 0, 27),
+        ("change", 45, "10:00", "Fescue", 0, 27), ("move", "8:00/27", "9:30"), ("withdraw", "8:00/27")],
+        [("10:00", "Brome", "scheduled"), ("9:30", "Fescue", "scheduled")]),
+    "nor_there_with_nothing_else_to_give": ([
+        ("record", "8:00", "refused"), ("record", "8:00/27", "partial"), ("change", 3, "10:00", "Brome", 0),
+        ("change", 13, "08:00", "Clover", 0, 27), ("change", 45, "10:00", "Fescue", 0, 27), ("move", "8:00/27", "9:30"),
+        ("withdraw", "8:00/27")], [("9:30", "Fescue", "scheduled")]),
     # The first change took tomorrow's 8:00 off its day, and the second gave it back before a person moved it here. The first
     # one's last feeding of today is today's own, not that one.
     "one_given_back_and_moved_here_was_no_last_of_today": ([
