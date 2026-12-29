@@ -5,7 +5,7 @@ import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 import { isNativeShell } from "../lib/nativeShell";
 import {
   LEGAL_VERSIONS_AHEAD_IN_APP, LEGAL_VERSIONS_AHEAD_ON_WEB, LEGAL_VERSIONS_CHANGED_IN_APP, LEGAL_VERSIONS_CHANGED_ON_WEB,
-  pageAhead, serverVersionsOf,
+  pageAhead, pageBehind, serverVersionsOf,
 } from "./Signup";
 import { AccountPanel } from "../components/AccountShell";
 import { Logo } from "../components/Logo";
@@ -55,14 +55,27 @@ export default function AcceptInvite() {
     // FF-04-R001: a late answer for a link no longer open here is ignored.
     let current = true;
     if (!token) { setError("Missing invitation token"); return undefined; }
+    // FF-02-R009 (IDENTITY_FEATURES=account_terms): the link names the pair the accept checks. A page that shows an older
+    // version says so before it sends, with the words a refusal brings; the boxes stay, and the server still checks.
+    const behind = (data) => {
+      if (!current || !pageBehind(serverVersionsOf(data))) return;
+      setTermsError((shown) => shown || (isNativeShell() ? { words: LEGAL_VERSIONS_CHANGED_IN_APP }
+        : { words: LEGAL_VERSIONS_CHANGED_ON_WEB, next: `/accept-invite?token=${encodeURIComponent(token)}` }));
+    };
     api.get(`/invites/verify?token=${encodeURIComponent(token)}`)
-      .then((r) => { if (current) { setInvite(r.data); setFullName(r.data.full_name || ""); } })
+      .then((r) => { if (current) { setInvite(r.data); setFullName(r.data.full_name || ""); behind(r.data); } })
       .catch((e) => {
         if (!current) return;
         setAskAgain(e?.response?.status === 410);
         setError(e?.response?.data?.detail || "This invitation link is no longer valid.");
       });
-    return () => { current = false; };
+    // Read again when the tab comes back into view; only the versions are taken from it, so the form stays as it is.
+    const back = () => {
+      if (document.visibilityState !== "visible") return;
+      api.get(`/invites/verify?token=${encodeURIComponent(token)}`).then((r) => behind(r?.data)).catch(() => {});
+    };
+    document.addEventListener("visibilitychange", back);
+    return () => { current = false; document.removeEventListener("visibilitychange", back); };
   }, [token]);
 
   const isRider = invite?.role === "rider";

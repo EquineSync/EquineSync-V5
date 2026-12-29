@@ -42,7 +42,7 @@ async function openInquiries(opening) {
 }
 
 async function enterInquiry(name) {
-  fireEvent.click(await screen.findByRole("button", { name: "Record inquiry" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Record Inquiry" }));
   fireEvent.change(screen.getByLabelText("Contact name"), { target: { value: name } });
 }
 
@@ -65,7 +65,7 @@ test("management records one inquiry on the selected opening and reads it once a
   expect(api.get).toHaveBeenCalledWith(detailUrl(board), scope("barn-1"));
 
   await enterInquiry(interest.contact_name);
-  fireEvent.click(screen.getByRole("button", { name: "Save inquiry" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Inquiry" }));
   expect(await screen.findByText("Inquiry recorded.")).toBeInTheDocument();
   expect(api.post).toHaveBeenCalledWith(inquiryUrl(board), expect.objectContaining({
     contact_name: interest.contact_name,
@@ -73,7 +73,7 @@ test("management records one inquiry on the selected opening and reads it once a
 
   const detailReads = () => api.get.mock.calls.filter(([url]) => url === detailUrl(board)).length;
   const beforeRefresh = detailReads();
-  fireEvent.click(screen.getByRole("button", { name: "Refresh inquiries" }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh Inquiries" }));
   await waitFor(() => expect(detailReads()).toBe(beforeRefresh + 1));
 
   expect(await screen.findAllByText(interest.contact_name)).toHaveLength(1);
@@ -92,7 +92,7 @@ test("a trainer may record inquiries for training and lessons and is offered no 
   expect(screen.getByRole("button", { name: "View inquiries for Lesson opening" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "View inquiries for Board opening" })).not.toBeInTheDocument();
   await openInquiries(training);
-  expect(await screen.findByRole("button", { name: "Record inquiry" })).toBeEnabled();
+  expect(await screen.findByRole("button", { name: "Record Inquiry" })).toBeEnabled();
   expect(api.get).toHaveBeenCalledWith(detailUrl(training), scope("barn-1"));
   expect(api.get).not.toHaveBeenCalledWith(detailUrl(board), expect.anything());
   expect(api.post).not.toHaveBeenCalled();
@@ -108,8 +108,8 @@ test.each([403, 404])("a refused or cross-barn opening detail (%s) offers no inq
   await openInquiries(board);
 
   expect(await screen.findByRole("alert")).toHaveTextContent("This opening is unavailable.");
-  expect(screen.queryByRole("button", { name: "Record inquiry" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Save inquiry" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Record Inquiry" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Save Inquiry" })).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -130,7 +130,7 @@ test("an inquiry acknowledgement from the previous barn cannot change or refresh
   const { rerender } = render(page());
   await openInquiries(board);
   await enterInquiry(previousInterest.contact_name);
-  fireEvent.click(screen.getByRole("button", { name: "Save inquiry" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Inquiry" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
 
   mockActiveBarn = "barn-2";
@@ -162,15 +162,15 @@ test("a lost acknowledgement is checked by refreshing that opening without anoth
   render(page());
   await openInquiries(board);
   await enterInquiry(interest.contact_name);
-  fireEvent.click(screen.getByRole("button", { name: "Save inquiry" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Inquiry" }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent(/could not confirm.*inquiry/i);
-  expect(screen.getByRole("button", { name: "Record inquiry" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Record Inquiry" })).toBeDisabled();
   expect(api.post).toHaveBeenCalledTimes(1);
   const detailReads = () => api.get.mock.calls.filter(([url]) => url === detailUrl(board)).length;
   expect(detailReads()).toBe(1);
 
-  fireEvent.click(screen.getByRole("button", { name: "Refresh inquiries" }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh Inquiries" }));
 
   expect(await screen.findAllByText(interest.contact_name)).toHaveLength(1);
   expect(detailReads()).toBe(2);

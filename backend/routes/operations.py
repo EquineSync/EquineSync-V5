@@ -17,7 +17,7 @@ from core import care_editor_commands
 
 import logging
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from core.finance_editor_commands import proven_update
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
@@ -123,6 +123,17 @@ def lesson_horse_fence(fenced) -> Dict[str, Any]:
 
 # A day is written YYYY-MM-DD and nothing else (date.fromisoformat would also take 20261123 and a week date).
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _asked_day(day: str) -> Tuple[date, Dict[str, Any]]:
+    """The barn-local day a read of lessons asks for, and its _day_window; a 422 for anything else."""
+    try:
+        if not _DAY.fullmatch(day):
+            raise ValueError(day)
+        local_day = date.fromisoformat(day)
+        return local_day, _day_window(local_day)
+    except (ValueError, OverflowError):
+        raise HTTPException(422, "day must be a date, YYYY-MM-DD")
 
 
 def _barn_start(text: str, zone) -> str:
@@ -742,13 +753,20 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             from core.own_lessons import family_lesson_rows, visible_riders
             response.headers["Cache-Control"] = "no-store"
             response.headers["Vary"] = "Authorization, X-Active-Barn"
+            local_day = zone = None
+            if day is not None:
+                from core import barn_clock
+                local_day = _asked_day(day)[0]
+                zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
             try:
                 riders = await visible_riders(db, user)
             except HTTPException as error:
                 if error.status_code != 403:
                     raise
                 return []  # no lesson workspace in this context, as for any account with no riders of its own
-            return await family_lesson_rows(db, user, riders)
+            rows = await family_lesson_rows(db, user, riders)
+            return rows if local_day is None else [
+                row for row in rows if _on_local_day(row["start_time"], local_day, zone)]
         q = _trainer_owned_filter(user) if _is_trainer(user) else barn_filter(user)
         if _is_trainer(user):
             ids = await _trainer_ids_for(user)  # own, plus the trainers they cover
@@ -764,13 +782,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # and for the dashboard's lessons tile (routes/dashboard.py) alike.
         local_day = zone = None
         if day is not None:
-            try:
-                if not _DAY.fullmatch(day):
-                    raise ValueError(day)
-                local_day = date.fromisoformat(day)
-                window = _day_window(local_day)
-            except (ValueError, OverflowError):
-                raise HTTPException(422, "day must be a date, YYYY-MM-DD")
+            local_day, window = _asked_day(day)
             from core import barn_clock
             zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
             q = {"$and": [q, window]}
