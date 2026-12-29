@@ -1,0 +1,899 @@
+{
+  "head": "f16182bd6ae126c73f9a12cf1bd2d0ef5b70882e",
+  "tests": {
+    "backend_other_commit": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[backend_other_commit]"
+    },
+    "www_other_commit": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[www_other_commit]"
+    },
+    "www_other_branch": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[www_other_branch]"
+    },
+    "url_credentials": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_readiness_url_is_exact_and_credential_free[credentials]"
+    },
+    "url_liveness": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_readiness_url_is_exact_and_credential_free[liveness]"
+    },
+    "switch_state_maybe": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[switch_state_maybe]"
+    },
+    "removed_switch_no_state": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[removed_switch_no_state]"
+    },
+    "approval_names_no_commit": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[approval_names_no_commit]"
+    },
+    "compatibility_unknown": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[compatibility_unknown]"
+    },
+    "not_ancestor": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_fallback_that_is_not_an_ancestor_is_said_so_and_holds"
+    },
+    "secret_refused": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_command_refuses_secret_evidence_and_writes_nothing"
+    },
+    "unknown_key": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_an_unknown_evidence_key_is_refused"
+    },
+    "switch_changes": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_switch_tokens_the_candidate_adds_and_removes_are_listed"
+    },
+    "own_module": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_module_with_its_own_switch_variable_counts_only_its_feature_constant"
+    },
+    "config_names": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_configuration_changes_are_names_only"
+    },
+    "deleted_file": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_deleted_file_s_index_lines_count_as_removed"
+    },
+    "no_evidence": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_with_no_evidence_every_evidence_binding_holds_and_says_what_is_missing"
+    },
+    "command": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_command_writes_the_record_and_its_markdown_and_exits_by_verdict"
+    },
+    "no_unresolved": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[no_unresolved]"
+    },
+    "dependencies": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_dependency_preimages_are_the_lock_files_hashes_at_each_commit"
+    },
+    "github_fine_grained": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_value_that_looks_like_a_secret_is_refused[github_fine_grained]"
+    },
+    "unknown_key_not_repeated": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_an_unknown_key_is_never_repeated_in_the_refusal"
+    },
+    "no_backend_artifact_hash": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[no_backend_artifact_hash]"
+    },
+    "frontend_hash_not_sha256": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[frontend_hash_not_sha256]"
+    },
+    "staging_no_source_branch": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[staging_no_source_branch]"
+    },
+    "production_capitalized_other_branch": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[production_capitalized_other_branch]"
+    },
+    "environment_unknown": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[environment_unknown]"
+    },
+    "fallback_backend_other_commit": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[fallback_backend_other_commit]"
+    },
+    "no_fallback_frontend_commit": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[no_fallback_frontend_commit]"
+    },
+    "no_migration_versions": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[no_migration_versions]"
+    },
+    "switch_lines_not_read": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_each_missing_or_wrong_binding_holds_on_its_own[switch_lines_not_read]"
+    },
+    "changed_use": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_changed_use_of_an_existing_switch_needs_a_state_and_a_read"
+    },
+    "git_dir_record": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_an_inherited_git_dir_does_not_point_the_record_at_another_repository"
+    },
+    "git_dir_fixtures": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_an_inherited_git_dir_does_not_point_the_fixtures_at_another_repository"
+    },
+    "stored_bytes": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_lock_file_is_hashed_as_its_stored_bytes"
+    },
+    "failed_scan": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_scan_that_fails_is_an_error_not_an_empty_scan"
+    },
+    "two_spellings": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_single_quoted_setting_and_a_lookup_with_a_default_are_both_found"
+    },
+    "url_unparseable": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_readiness_url_is_exact_and_credential_free[unparseable]"
+    },
+    "checklist": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_checklist_says_what_the_record_checks_and_no_more"
+    },
+    "noprefix": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_owner_s_diff_settings_do_not_hide_changed_switch_lines[noprefix]"
+    },
+    "port_not_a_number": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_readiness_url_is_exact_and_credential_free[port_not_a_number]"
+    },
+    "port_out_of_range": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_readiness_url_is_exact_and_credential_free[port_out_of_range]"
+    },
+    "compat_unknown": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_an_unknown_compatibility_result_is_refused_without_repeating_it"
+    },
+    "unreadable_lock": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_lock_file_that_is_there_but_cannot_be_read_is_an_error_not_absent"
+    },
+    "failed_rerun": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_failed_rerun_leaves_no_earlier_record_at_its_paths"
+    },
+    "md_names_json": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_markdown_names_the_json_record_it_was_written_with"
+    },
+    "external_diff": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_owner_s_diff_settings_do_not_hide_changed_switch_lines[external_diff]"
+    },
+    "rename": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_renamed_startup_file_is_still_listed_and_still_needs_its_versions"
+    },
+    "mixed_pair": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_failure_between_the_two_writes_leaves_no_mixed_pair"
+    },
+    "non_utf8": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_rerun_with_evidence_that_is_not_utf8_leaves_no_earlier_record"
+    },
+    "textconv": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_the_owner_s_diff_settings_do_not_hide_changed_switch_lines[textconv]"
+    },
+    "moved_file": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_moved_file_s_switch_use_is_still_seen"
+    },
+    "no_host_review": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_link_that_names_no_host_holds_each_binding_that_needs_a_link[review]"
+    },
+    "no_host_tests": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_link_that_names_no_host_holds_each_binding_that_needs_a_link[tests]"
+    },
+    "no_host_approval": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_link_that_names_no_host_holds_each_binding_that_needs_a_link[approval]"
+    },
+    "no_host_fallback_test": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_link_that_names_no_host_holds_each_binding_that_needs_a_link[fallback_test]"
+    },
+    "cannot_be_removed": {
+      "runner": "pytest",
+      "file": "backend/tests/test_release_record.py",
+      "name": "test_a_path_that_cannot_be_removed_does_not_stop_the_clean_up"
+    }
+  },
+  "jest_files": [],
+  "pytest_files": [
+    "backend/tests/test_release_record.py"
+  ],
+  "controls": [
+    {
+      "id": "C-real",
+      "what": "control: a real fault (M1's change)",
+      "file": "backend/scripts/release_record.py",
+      "old": "    elif answered != candidate:",
+      "new": "    elif answered == \"never\":",
+      "test": "backend_other_commit",
+      "expect": "caught"
+    },
+    {
+      "id": "C-comment",
+      "what": "control: a comment",
+      "file": "backend/scripts/release_record.py",
+      "old": "SCHEMA = \"release_record.v1\"",
+      "new": "SCHEMA = \"release_record.v1\"  # a kit control comment",
+      "test": "command",
+      "expect": "passed"
+    },
+    {
+      "id": "C-unused-import",
+      "what": "control: an unused import that exists",
+      "file": "backend/scripts/release_record.py",
+      "old": "import argparse\n",
+      "new": "import argparse\nimport textwrap\n",
+      "test": "command",
+      "expect": "passed"
+    },
+    {
+      "id": "C-broken-import",
+      "what": "control: a broken import in the script, which the test module loads at import",
+      "file": "backend/scripts/release_record.py",
+      "old": "import argparse\n",
+      "new": "import argparse\nimport no_such_module_for_this_kit\n",
+      "test": "command",
+      "expect": "not run"
+    },
+    {
+      "id": "C-syntax",
+      "what": "control: a syntax break in the script",
+      "file": "backend/scripts/release_record.py",
+      "old": "SCHEMA = \"release_record.v1\"",
+      "new": "SCHEMA = \"release_record.v1\" +",
+      "test": "command",
+      "expect": "not run"
+    },
+    {
+      "id": "C1",
+      "what": "control: the exit code written another way",
+      "file": "backend/scripts/release_record.py",
+      "old": "    return 0 if record[\"verdict\"] == COMPLETE else 3",
+      "new": "    return 3 if record[\"verdict\"] != COMPLETE else 0",
+      "test": "command",
+      "expect": "passed"
+    }
+  ],
+  "faults": [
+    {
+      "id": "M1",
+      "what": "a backend that answered another commit no longer holds",
+      "file": "backend/scripts/release_record.py",
+      "old": "    elif answered != candidate:",
+      "new": "    elif answered == \"never\":",
+      "test": "backend_other_commit"
+    },
+    {
+      "id": "M2",
+      "what": "www serving another commit no longer holds",
+      "file": "backend/scripts/release_record.py",
+      "old": "    elif served != candidate:",
+      "new": "    elif served == \"never\":",
+      "test": "www_other_commit"
+    },
+    {
+      "id": "M3",
+      "what": "a production www built from another branch no longer holds",
+      "file": "backend/scripts/release_record.py",
+      "old": "_text(frontend.get(\"ref\")) != \"release/production\"",
+      "new": "_text(frontend.get(\"ref\")) == \"never\"",
+      "test": "www_other_branch"
+    },
+    {
+      "id": "M4",
+      "what": "a readiness URL carrying credentials is accepted",
+      "file": "backend/scripts/release_record.py",
+      "old": "    if parts.username or parts.password or \"@\" in parts.netloc:",
+      "new": "    if False:",
+      "test": "url_credentials"
+    },
+    {
+      "id": "M5",
+      "what": "a readiness URL for another path (liveness) is accepted",
+      "file": "backend/scripts/release_record.py",
+      "old": "    if parts.path.rstrip(\"/\") != \"/api/health/ready\":",
+      "new": "    if False:",
+      "test": "url_liveness"
+    },
+    {
+      "id": "M6",
+      "what": "any switch state counts, not only on or off",
+      "file": "backend/scripts/release_record.py",
+      "old": "        if state not in SWITCH_STATES:",
+      "new": "        if state is None:",
+      "test": "switch_state_maybe"
+    },
+    {
+      "id": "M7",
+      "what": "a removed switch token needs no authorized state",
+      "file": "backend/scripts/release_record.py",
+      "old": "change[\"added\"] + change[\"removed\"]",
+      "new": "change[\"added\"]",
+      "test": "removed_switch_no_state"
+    },
+    {
+      "id": "M8",
+      "what": "an approval need not name the candidate commit",
+      "file": "backend/scripts/release_record.py",
+      "old": "    elif candidate not in action.lower() and candidate[:12] not in action.lower():",
+      "new": "    elif False:",
+      "test": "approval_names_no_commit"
+    },
+    {
+      "id": "M9",
+      "what": "a fallback compatibility result of unknown counts as passed",
+      "file": "backend/scripts/release_record.py",
+      "old": "results.get(k) != \"pass\"",
+      "new": "results.get(k) is None",
+      "test": "compatibility_unknown"
+    },
+    {
+      "id": "M10",
+      "what": "a fallback that is not an ancestor of the candidate no longer holds",
+      "file": "backend/scripts/release_record.py",
+      "old": "    if not facts[\"fallback\"][\"is_ancestor\"]:",
+      "new": "    if False:",
+      "test": "not_ancestor"
+    },
+    {
+      "id": "M11",
+      "what": "a secret-shaped evidence value is accepted and written",
+      "file": "backend/scripts/release_record.py",
+      "old": "            if shape.search(text):",
+      "new": "            if False:",
+      "test": "secret_refused"
+    },
+    {
+      "id": "M12",
+      "what": "the refusal repeats the secret-shaped value",
+      "file": "backend/scripts/release_record.py",
+      "old": "raise RecordError(\"evidence: a value looks like a secret; the record holds ids and links only\")",
+      "new": "raise RecordError(\"evidence: a value looks like a secret: \" + text)",
+      "test": "secret_refused"
+    },
+    {
+      "id": "M13",
+      "what": "unknown evidence keys are accepted",
+      "file": "backend/scripts/release_record.py",
+      "old": "        if unknown:",
+      "new": "        if False:",
+      "test": "unknown_key"
+    },
+    {
+      "id": "M14",
+      "what": "test files are read for switch tokens",
+      "file": "backend/scripts/release_record.py",
+      "old": "    code = (\"backend\", \"frontend/src\", \":!backend/tests\", \":!*.test.js\", \":!*.test.jsx\")",
+      "new": "    code = (\"backend\", \"frontend/src\", \":!*.test.js\", \":!*.test.jsx\")",
+      "test": "switch_changes"
+    },
+    {
+      "id": "M15",
+      "what": "every string constant of a module with its own switch variable counts as a token",
+      "file": "backend/scripts/release_record.py",
+      "old": "            if family_module or name == \"FEATURE\" or name.startswith(\"FEATURE_\") or name.endswith(\"_FEATURE\"):",
+      "new": "            if True:",
+      "test": "own_module"
+    },
+    {
+      "id": "M16",
+      "what": "render.yaml's configuration names are not read",
+      "file": "backend/scripts/release_record.py",
+      "old": "    names.update(_RENDER_KEY.findall(render))",
+      "new": "    names.update(set())",
+      "test": "config_names"
+    },
+    {
+      "id": "M17",
+      "what": "a deleted file's removed index lines are not counted",
+      "file": "backend/scripts/release_record.py",
+      "old": "            current = line[6:] if line.startswith(\"+++ b/\") else old",
+      "new": "            current = line[6:] if line.startswith(\"+++ b/\") else None",
+      "test": "deleted_file"
+    },
+    {
+      "id": "M18",
+      "what": "the verdict reads COMPLETE whatever is missing",
+      "file": "backend/scripts/release_record.py",
+      "old": "        \"verdict\": HOLD if held else COMPLETE,",
+      "new": "        \"verdict\": COMPLETE,",
+      "test": "no_evidence"
+    },
+    {
+      "id": "M19",
+      "what": "the command exits 0 on HOLD",
+      "file": "backend/scripts/release_record.py",
+      "old": "    return 0 if record[\"verdict\"] == COMPLETE else 3",
+      "new": "    return 0",
+      "test": "command"
+    },
+    {
+      "id": "M20",
+      "what": "unresolved outcomes need not be stated",
+      "file": "backend/scripts/release_record.py",
+      "old": "isinstance(evidence.get(\"unresolved\"), list)",
+      "new": "True",
+      "test": "no_unresolved"
+    },
+    {
+      "id": "M21",
+      "what": "the candidate's dependency hashes are read at the fallback",
+      "file": "backend/scripts/release_record.py",
+      "old": "\"dependencies\": dependency_preimages(git, c)}",
+      "new": "\"dependencies\": dependency_preimages(git, f)}",
+      "test": "dependencies"
+    },
+    {
+      "id": "N1",
+      "what": "the fine-grained GitHub token shape is never matched",
+      "file": "backend/scripts/release_record.py",
+      "old": "    re.compile(r\"\\bgithub_pat_[A-Za-z0-9_]{20,}\"),",
+      "new": "    re.compile(r\"\\bgithub_pat_NEVER_MATCHES\"),",
+      "test": "github_fine_grained",
+      "expect": null
+    },
+    {
+      "id": "N2",
+      "what": "the refusal repeats the unknown keys",
+      "file": "backend/scripts/release_record.py",
+      "old": "                              f\"{', '.join(shape)}\")",
+      "new": "                              f\"{', '.join(shape)}; got {', '.join(unknown)}\")",
+      "test": "unknown_key_not_repeated",
+      "expect": null
+    },
+    {
+      "id": "N3",
+      "what": "the backend artifact's sha256 is not required",
+      "file": "backend/scripts/release_record.py",
+      "old": "    missing += artifact_hash(\"backend\", backend.get(\"artifact_sha256\"), \"the deployed image's sha256\")",
+      "new": "    missing += []",
+      "test": "no_backend_artifact_hash",
+      "expect": null
+    },
+    {
+      "id": "N4",
+      "what": "any text passes as an artifact sha256",
+      "file": "backend/scripts/release_record.py",
+      "old": "        return [] if _ARTIFACT_HASH.match(text) else [f\"evidence.{where}.artifact_sha256 is not a sha256\"]",
+      "new": "        return []",
+      "test": "frontend_hash_not_sha256",
+      "expect": null
+    },
+    {
+      "id": "N5",
+      "what": "the source branch is required only in production",
+      "file": "backend/scripts/release_record.py",
+      "old": "    if not _text(frontend.get(\"ref\")):",
+      "new": "    if False:",
+      "test": "staging_no_source_branch",
+      "expect": null
+    },
+    {
+      "id": "N6",
+      "what": "the environment is compared with its case",
+      "file": "backend/scripts/release_record.py",
+      "old": "    environment = _text(evidence.get(\"environment\")).lower()",
+      "new": "    environment = _text(evidence.get(\"environment\"))",
+      "test": "production_capitalized_other_branch",
+      "expect": null
+    },
+    {
+      "id": "N7",
+      "what": "any non-blank environment passes",
+      "file": "backend/scripts/release_record.py",
+      "old": "    if environment not in ENVIRONMENTS:",
+      "new": "    if not environment:",
+      "test": "environment_unknown",
+      "expect": null
+    },
+    {
+      "id": "N8",
+      "what": "the fallback's served commit is not compared with the fallback",
+      "file": "backend/scripts/release_record.py",
+      "old": "        elif given != old:",
+      "new": "        elif given == \"never\":",
+      "test": "fallback_backend_other_commit",
+      "expect": null
+    },
+    {
+      "id": "N9",
+      "what": "the fallback's served commit is not required",
+      "file": "backend/scripts/release_record.py",
+      "old": "            missing.append(f\"evidence.fallback.{key} (the fallback's {source})\")",
+      "new": "            pass",
+      "test": "no_fallback_frontend_commit",
+      "expect": null
+    },
+    {
+      "id": "N10",
+      "what": "migration and index versions are not required",
+      "file": "backend/scripts/release_record.py",
+      "old": "        if not versions and not _text(migrations.get(\"not_applicable\")):",
+      "new": "        if False:",
+      "test": "no_migration_versions",
+      "expect": null
+    },
+    {
+      "id": "N11",
+      "what": "a changed use of an existing token needs no state",
+      "file": "backend/scripts/release_record.py",
+      "old": "    wanted += [(family, token) for family, tokens in facts[\"switch_uses_changed\"].items() for token in tokens]",
+      "new": "    wanted += []",
+      "test": "changed_use",
+      "expect": null
+    },
+    {
+      "id": "N12",
+      "what": "the files with changed switch lines need not be named as read",
+      "file": "backend/scripts/release_record.py",
+      "old": "                for path in facts[\"switch_lines\"] if path not in read]",
+      "new": "                for path in facts[\"switch_lines\"] if False]",
+      "test": "switch_lines_not_read",
+      "expect": null
+    },
+    {
+      "id": "N13",
+      "what": "the script's git keeps an inherited GIT_DIR",
+      "file": "backend/scripts/release_record.py",
+      "old": "cwd=root, env=git_env(os.environ), capture_output=True)",
+      "new": "cwd=root, env=dict(os.environ), capture_output=True)",
+      "test": "git_dir_record",
+      "expect": null
+    },
+    {
+      "id": "N14",
+      "what": "the fixtures' git keeps an inherited GIT_DIR",
+      "file": "backend/tests/test_release_record.py",
+      "old": "    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCAL_VARS}",
+      "new": "    env = dict(os.environ)",
+      "test": "git_dir_fixtures",
+      "expect": null
+    },
+    {
+      "id": "N15",
+      "what": "a lock file is hashed with CRLF turned into LF",
+      "file": "backend/scripts/release_record.py",
+      "old": "        out[path] = hashlib.sha256(body).hexdigest()",
+      "new": "        out[path] = hashlib.sha256(body.replace(b\"\\r\\n\", b\"\\n\")).hexdigest()",
+      "test": "stored_bytes",
+      "expect": null
+    },
+    {
+      "id": "N16",
+      "what": "a failed git grep reads as no match",
+      "file": "backend/scripts/release_record.py",
+      "old": "        if exc.returncode == 1:",
+      "new": "        if True:",
+      "test": "failed_scan",
+      "expect": null
+    },
+    {
+      "id": "N17",
+      "what": "single-quoted configuration names are not read",
+      "file": "backend/scripts/release_record.py",
+      "old": "_CONFIG_READ = re.compile(r'''(?:os\\.environ\\.get|os\\.getenv|environ\\.get)\\(\\s*[\"']([A-Z][A-Z0-9_]*)[\"']'''",
+      "new": "_CONFIG_READ = re.compile(r'''(?:os\\.environ\\.get|os\\.getenv|environ\\.get)\\(\\s*\"([A-Z][A-Z0-9_]*)\"'''",
+      "test": "two_spellings",
+      "expect": null
+    },
+    {
+      "id": "N18",
+      "what": "a switch lookup with a default is not read",
+      "file": "backend/scripts/release_record.py",
+      "old": "    for _, line in _grep(git, sha, r'_FEATURES\"\\s*[,)]', *code):",
+      "new": "    for _, line in _grep(git, sha, r'_FEATURES\"\\)', *code):",
+      "test": "two_spellings",
+      "expect": null
+    },
+    {
+      "id": "N19",
+      "what": "an unparseable readiness URL is not named a problem",
+      "file": "backend/scripts/release_record.py",
+      "old": "        return \"is not a URL\"",
+      "new": "        return None",
+      "test": "url_unparseable",
+      "expect": null
+    },
+    {
+      "id": "N20",
+      "what": "the Markdown record leaves out the evidence",
+      "file": "backend/scripts/release_record.py",
+      "old": "              json.dumps(record.get(\"evidence\") or {}, indent=2, sort_keys=True), \"```\"]",
+      "new": "              json.dumps({}, indent=2, sort_keys=True), \"```\"]",
+      "test": "command",
+      "expect": null
+    },
+    {
+      "id": "N21",
+      "what": "the Markdown record does not cite the approval",
+      "file": "backend/scripts/release_record.py",
+      "old": "        f\"Approval cited: {_text(approval.get('link')) or 'none given'}\",",
+      "new": "        \"Approval cited: none given\",",
+      "test": "command",
+      "expect": null
+    },
+    {
+      "id": "N22",
+      "what": "the checklist claims every changed switch line is in the record",
+      "file": "docs/RELEASE_COMPATIBILITY_CHECKLIST.md",
+      "old": "a count of the changed lines that touch a switch, not the lines themselves",
+      "new": "every changed line that touches a switch",
+      "test": "checklist",
+      "expect": null
+    },
+    {
+      "id": "N23",
+      "what": "the switch diff takes the owner's prefix settings again",
+      "file": "backend/scripts/release_record.py",
+      "old": "                \"--src-prefix=a/\", \"--dst-prefix=b/\", f, c,",
+      "new": "                f, c,",
+      "test": "noprefix",
+      "expect": null
+    },
+    {
+      "id": "N24",
+      "what": "a readiness URL's port is never checked",
+      "file": "backend/scripts/release_record.py",
+      "old": "    if not _port_ok(parts):\n        return \"has an invalid port\"",
+      "new": "    if False:\n        return \"has an invalid port\"",
+      "test": "port_not_a_number",
+      "expect": null
+    },
+    {
+      "id": "N25",
+      "what": "an out-of-range port passes as valid",
+      "file": "backend/scripts/release_record.py",
+      "old": "    except ValueError:\n        return False\n    return True",
+      "new": "    except ValueError:\n        return True\n    return True",
+      "test": "port_out_of_range",
+      "expect": null
+    },
+    {
+      "id": "N26",
+      "what": "any key under the fallback's compatibility results is accepted",
+      "file": "backend/scripts/release_record.py",
+      "old": "                 \"compatibility\": {k: str for k in COMPATIBILITY}},",
+      "new": "                 \"compatibility\": dict},",
+      "test": "compat_unknown",
+      "expect": null
+    },
+    {
+      "id": "N27",
+      "what": "an unreadable lock file reads as empty",
+      "file": "backend/scripts/release_record.py",
+      "old": "        body = git([\"show\", f\"{sha}:{path}\"], raw=True)    # the stored bytes, CRLF and all",
+      "new": "        body = _try(git, [\"show\", f\"{sha}:{path}\"], raw=True) or b\"\"",
+      "test": "unreadable_lock",
+      "expect": null
+    },
+    {
+      "id": "N28",
+      "what": "a failed run leaves the earlier record at its paths",
+      "file": "backend/scripts/release_record.py",
+      "old": "        if not done:\n            _clear_outputs(outputs)",
+      "new": "        if False:\n            _clear_outputs(outputs)",
+      "test": "failed_rerun",
+      "expect": null
+    },
+    {
+      "id": "N29",
+      "what": "the Markdown does not name the JSON record it was written with",
+      "file": "backend/scripts/release_record.py",
+      "old": "        markdown = render_markdown(record, hashlib.sha256(text.encode(\"utf-8\")).hexdigest())",
+      "new": "        markdown = render_markdown(record)",
+      "test": "md_names_json",
+      "expect": null
+    },
+    {
+      "id": "N30",
+      "what": "the switch diff runs the owner's external diff again",
+      "file": "backend/scripts/release_record.py",
+      "old": "\"--no-ext-diff\", \"--no-textconv\", \"--no-renames\",",
+      "new": "\"--no-textconv\", \"--no-renames\",",
+      "test": "external_diff",
+      "expect": null
+    },
+    {
+      "id": "N31",
+      "what": "the changed-file list follows renames, so a renamed startup file is listed under its new name only",
+      "file": "backend/scripts/release_record.py",
+      "old": "git([\"diff\", \"--name-only\", \"--no-renames\", f, c])",
+      "new": "git([\"diff\", \"--name-only\", f, c])",
+      "test": "rename",
+      "expect": null
+    },
+    {
+      "id": "N32",
+      "what": "a failure between the two writes leaves a pair from two runs",
+      "file": "backend/scripts/release_record.py",
+      "old": "        if not done:\n            _clear_outputs(outputs)",
+      "new": "        if False:\n            _clear_outputs(outputs)",
+      "test": "mixed_pair",
+      "expect": null
+    },
+    {
+      "id": "N33",
+      "what": "the refusal catches only the three named errors again, so evidence that isn't UTF-8 ends in a traceback",
+      "file": "backend/scripts/release_record.py",
+      "old": "    except (RecordError, OSError, ValueError) as exc:   # ValueError takes in bad JSON and bad UTF-8 alike",
+      "new": "    except (RecordError, OSError, json.JSONDecodeError) as exc:",
+      "test": "non_utf8",
+      "expect": null
+    },
+    {
+      "id": "N34",
+      "what": "the switch diff runs the owner's textconv filter again",
+      "file": "backend/scripts/release_record.py",
+      "old": "\"--no-ext-diff\", \"--no-textconv\", \"--no-renames\",",
+      "new": "\"--no-ext-diff\", \"--no-renames\",",
+      "test": "textconv",
+      "expect": null
+    },
+    {
+      "id": "N35",
+      "what": "the switch diff follows renames again, so a moved file shows no lines",
+      "file": "backend/scripts/release_record.py",
+      "old": "\"--no-ext-diff\", \"--no-textconv\", \"--no-renames\",",
+      "new": "\"--no-ext-diff\", \"--no-textconv\",",
+      "test": "moved_file",
+      "expect": null
+    },
+    {
+      "id": "N36",
+      "what": "Item 1: `_link` checks the netloc again, not the hostname, so `https://:443/x` is a link (review case)",
+      "file": "backend/scripts/release_record.py",
+      "old": "parts.scheme == \"https\" and bool(parts.hostname) and \"@\" not in parts.netloc",
+      "new": "parts.scheme == \"https\" and bool(parts.netloc) and \"@\" not in parts.netloc",
+      "test": "no_host_review"
+    },
+    {
+      "id": "N37",
+      "what": "Item 1: `_link` checks the netloc again, not the hostname, so `https://:443/x` is a link (tests case)",
+      "file": "backend/scripts/release_record.py",
+      "old": "parts.scheme == \"https\" and bool(parts.hostname) and \"@\" not in parts.netloc",
+      "new": "parts.scheme == \"https\" and bool(parts.netloc) and \"@\" not in parts.netloc",
+      "test": "no_host_tests"
+    },
+    {
+      "id": "N38",
+      "what": "Item 1: `_link` checks the netloc again, not the hostname, so `https://:443/x` is a link (approval case)",
+      "file": "backend/scripts/release_record.py",
+      "old": "parts.scheme == \"https\" and bool(parts.hostname) and \"@\" not in parts.netloc",
+      "new": "parts.scheme == \"https\" and bool(parts.netloc) and \"@\" not in parts.netloc",
+      "test": "no_host_approval"
+    },
+    {
+      "id": "N39",
+      "what": "Item 1: `_link` checks the netloc again, not the hostname, so `https://:443/x` is a link (fallback_test case)",
+      "file": "backend/scripts/release_record.py",
+      "old": "parts.scheme == \"https\" and bool(parts.hostname) and \"@\" not in parts.netloc",
+      "new": "parts.scheme == \"https\" and bool(parts.netloc) and \"@\" not in parts.netloc",
+      "test": "no_host_fallback_test"
+    },
+    {
+      "id": "N40",
+      "what": "Item 3: the clean-up's `except OSError` narrowed to `FileExistsError`, which `unlink` does not raise here, so a folder stops the clean-up",
+      "file": "backend/scripts/release_record.py",
+      "old": "            except OSError as exc:\n                # A path that cannot be removed (a directory, say) is named, and the others are still removed.\n",
+      "new": "            except FileExistsError as exc:\n                # A path that cannot be removed (a directory, say) is named, and the others are still removed.\n",
+      "test": "cannot_be_removed"
+    },
+    {
+      "id": "N41",
+      "what": "Item 3: the clean-up names the path, then raises, so it stops before the other outputs",
+      "file": "backend/scripts/release_record.py",
+      "old": "remove it by hand\",\n                      file=sys.stderr)\n",
+      "new": "remove it by hand\",\n                      file=sys.stderr)\n                raise\n",
+      "test": "cannot_be_removed"
+    },
+    {
+      "id": "N42",
+      "what": "Item 3: a path that cannot be removed is passed over without being named",
+      "file": "backend/scripts/release_record.py",
+      "old": "                print(f\"release_record: could not remove {leftover} ({exc.strerror or exc}); remove it by hand\",\n                      file=sys.stderr)\n",
+      "new": "                pass\n",
+      "test": "cannot_be_removed"
+    },
+    {
+      "id": "N43",
+      "what": "Item 2: the checklist promises again that every failed run removes its files",
+      "file": "docs/RELEASE_COMPATIBILITY_CHECKLIST.md",
+      "old": "A run that fails after its arguments are read removes the files it was asked to write, and names in its error output any it could not remove, for the owner to remove. A usage error, such as a missing `--candidate`, exits 2 before anything is read or written, and leaves any earlier files where they were.",
+      "new": "A run that fails removes the files it was asked to write, so no earlier record is left at those paths.",
+      "test": "checklist"
+    }
+  ]
+}
