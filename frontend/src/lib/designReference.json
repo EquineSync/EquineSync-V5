@@ -1,0 +1,746 @@
+{
+  "name": "EquineSync design reference",
+  "about": "One reference for what the app draws: its colours, its three looks, its type rules and its font files (FF-47-R009). The app does not read this file: designReference.test.js reads the files the app does use and fails when they differ from it. docs/brand/brand-colors.json is the approved brand palette.",
+  "toRead": "Variables and type rules are listed by where they apply: the CSS layer, any media query, then the selector. A colour written { hex, look } is one a look can change: hex is drawn where no look is on, and look names the setting each look gives its own value under looks.colours. The --look- settings are shown here as hex; index.css writes them as three channels (184 174 207), and a hex there would not draw.",
+  "toChange": "Edit the app and this file in the same pull request, and only for an approved change. The test names each value that differs.",
+  "sources": {
+    "tailwind": "frontend/src/index.css and frontend/tailwind.config.js",
+    "colours": "frontend/tailwind.config.js",
+    "variables": "frontend/src/index.css",
+    "looks": "frontend/src/lib/looks.js and frontend/src/index.css",
+    "typography": "frontend/tailwind.config.js, frontend/src/index.css and the other stylesheets",
+    "fonts": "frontend/public/index.html and frontend/public/fonts/typography"
+  },
+  "notHeld": "Spacing, corner sizes, motion, focus and control states and how screens fit narrow widths, except where index.css sets one as a variable, such as --radius. Which colour a CSS rule uses, by variable, class or value. How text is smoothed, and -webkit-text-size-adjust. Colours and type written straight into a screen. public/sms-opt-in-proof/index.html, a page of its own with its own styles.",
+  "notSettled": [
+    ".font-display is held at weight 500, which is what index.css sets (unchanged since 19 Oct 2026). docs/TYPOGRAPHY.md says 600, written on 1 Nov 2026 with the Bodoni decision (FD-2026-10-31-01). Which is right is still to be decided.",
+    "Two navies are held. #2E3448 is the one the colour names use (navy, action, chosen, slate and others); #2E3550 is --es-slate in index.css. Making them one would change the look.",
+    "design_guidelines.json, at the top of the repository, is an older brief for a dark theme. The app does not use it, and nothing here comes from it."
+  ],
+  "tailwind": {
+    "layers": ["base", "components", "utilities"],
+    "plugins": ["tailwindcss-animate"]
+  },
+  "colours": {
+    "equine": {
+      "black": { "hex": "#F7F5FA", "look": "--look-black" },
+      "soft": { "hex": "#EAE7F2", "look": "--look-soft" },
+      "card": { "hex": "#FDFBFF", "look": "--look-card" },
+      "elevated": "#FFFFFF",
+      "surface": { "hex": "#FFFFFF", "look": "--look-surface" },
+      "tertiary": { "hex": "#F0EDF5", "look": "--look-tertiary" },
+      "hairline": { "hex": "#E0DCEC", "look": "--look-hairline" },
+      "field": "#828292",
+      "graphite": { "hex": "#B8BDC9", "look": "--look-graphite" },
+      "ink": { "hex": "#2A2A32", "look": "--look-ink" },
+      "inkMuted": { "hex": "#666674", "look": "--look-inkMuted" },
+      "inkSoft": "#9A98A8",
+      "ivory": "#2A2A32",
+      "cream": "#2E3448",
+      "silver": "#666674",
+      "platinum": "#9A98A8",
+      "navy": { "hex": "#2E3448", "look": "--look-navy" },
+      "navyDeep": "#22262F",
+      "navyLift": "#3D445A",
+      "icy": { "hex": "#A7B7E7", "look": "--look-icy" },
+      "icyLight": { "hex": "#C2CDEC", "look": "--look-icyLight" },
+      "ice": { "hex": "#DCEEFA", "look": "--look-ice" },
+      "glacier": "#BCC9D6",
+      "lilac": { "hex": "#B8AECF", "look": "--look-lilac" },
+      "lavender": { "hex": "#D8D2E3", "look": "--look-lavender" },
+      "lavenderSoft": { "hex": "#C7B6D9", "look": "--look-lavenderSoft" },
+      "lavenderDeep": { "hex": "#A593C0", "look": "--look-lavenderDeep" },
+      "lilacMist": "#E8E3EF",
+      "frost": "#F7F8FA",
+      "iceMist": "#EEF4F9",
+      "deepIce": { "hex": "#3A6788", "look": "--look-deepIce" },
+      "charcoal": "#1E2128",
+      "taupe": "#B8BDC9",
+      "steel": { "hex": "#A7B7E7", "look": "--look-steel" },
+      "brass": { "hex": "#A7B7E7", "look": "--look-brass" },
+      "brassLight": { "hex": "#C2CDEC", "look": "--look-brassLight" },
+      "saddle": { "hex": "#C7B6D9", "look": "--look-saddle" },
+      "saddleDeep": { "hex": "#A593C0", "look": "--look-saddleDeep" },
+      "champagne": { "hex": "#B8AECF", "look": "--look-champagne" },
+      "sage": { "hex": "#7AA08A", "look": "--look-sage" },
+      "amber": { "hex": "#B5894A", "look": "--look-amber" },
+      "clay": { "hex": "#8B5E6B", "look": "--look-clay" },
+      "slate": "#666674",
+      "action": { "hex": "#2E3448", "look": "--look-action" },
+      "actionHover": { "hex": "#3D445A", "look": "--look-actionHover" },
+      "onAction": { "hex": "#FFFFFF", "look": "--look-onAction" },
+      "chosen": { "hex": "#2E3448", "look": "--look-chosen" },
+      "menu": { "hex": "#F0EDF5", "look": "--look-menu" },
+      "menuEdge": { "hex": "#E0DCEC", "look": "--look-menuEdge" },
+      "menuPanel": { "hex": "#FFFFFF", "look": "--look-menuPanel" },
+      "menuActive": { "hex": "#E8E3EF", "look": "--look-menuActive" }
+    },
+    "brand": {
+      "graphite": "#232734",
+      "slate": "#2E3448",
+      "frost": "#F7F8FA",
+      "lilac": "#B8AECF",
+      "lavender": "#D8D2E3",
+      "mist": "#EAE7F2",
+      "disabled": "#9A98A8"
+    },
+    "equinesync": {
+      "graphite": { "hex": "#232734", "look": "--look-adminGraphite" },
+      "slate": { "hex": "#2E3448", "look": "--look-adminSlate" },
+      "frost": { "hex": "#F7F8FA", "look": "--look-adminFrost" },
+      "lilac": { "hex": "#B8AECF", "look": "--look-adminLilac" },
+      "action": { "hex": "#232734", "look": "--look-adminAction" },
+      "onAction": { "hex": "#F7F8FA", "look": "--look-adminOnAction" },
+      "dark": { "hex": "#232734", "look": "--look-adminDark" },
+      "darkLift": { "hex": "#2E3448", "look": "--look-adminDarkLift" },
+      "onDark": { "hex": "#F7F8FA", "look": "--look-adminOnDark" },
+      "onLilac": { "hex": "#232734", "look": "--look-adminOnLilac" }
+    },
+    "background": "hsl(var(--background))",
+    "foreground": "hsl(var(--foreground))",
+    "card": {
+      "DEFAULT": "hsl(var(--card))",
+      "foreground": "hsl(var(--card-foreground))"
+    },
+    "popover": {
+      "DEFAULT": "hsl(var(--popover))",
+      "foreground": "hsl(var(--popover-foreground))"
+    },
+    "primary": {
+      "DEFAULT": "hsl(var(--primary))",
+      "foreground": "hsl(var(--primary-foreground))"
+    },
+    "secondary": {
+      "DEFAULT": "hsl(var(--secondary))",
+      "foreground": "hsl(var(--secondary-foreground))"
+    },
+    "muted": {
+      "DEFAULT": "hsl(var(--muted))",
+      "foreground": "hsl(var(--muted-foreground))"
+    },
+    "accent": {
+      "DEFAULT": "hsl(var(--accent))",
+      "foreground": "hsl(var(--accent-foreground))"
+    },
+    "destructive": {
+      "DEFAULT": "hsl(var(--destructive))",
+      "foreground": "hsl(var(--destructive-foreground))"
+    },
+    "border": "hsl(var(--border))",
+    "input": "hsl(var(--input))",
+    "ring": "hsl(var(--ring))"
+  },
+  "looks": {
+    "start": "lilac",
+    "choices": [
+      { "id": "lilac", "name": "Lilac", "about": "Soft purple, like our website", "swatch": "look-swatch-lilac" },
+      { "id": "blue-grey", "name": "Blue-gray", "about": "Calm and neutral", "swatch": "look-swatch-blue-grey" },
+      { "id": "lagoon", "name": "Lagoon", "about": "Clear teal", "swatch": "look-swatch-lagoon" }
+    ],
+    "colours": {
+      "blue-grey": {
+        "--look-black": "#F7F8FA",
+        "--look-soft": "#ECEFF4",
+        "--look-tertiary": "#EEF4F9",
+        "--look-hairline": "#E3E6EB",
+        "--look-lilac": "#8EADC2",
+        "--look-lavender": "#BCC9D6",
+        "--look-lavenderSoft": "#BCC9D6",
+        "--look-lavenderDeep": "#8EADC2",
+        "--look-icy": "#8EADC2",
+        "--look-icyLight": "#BCC9D6",
+        "--look-steel": "#8EADC2",
+        "--look-brass": "#8EADC2",
+        "--look-brassLight": "#BCC9D6",
+        "--look-saddle": "#BCC9D6",
+        "--look-saddleDeep": "#8EADC2",
+        "--look-champagne": "#8EADC2",
+        "--look-ice": "#DCEAF4",
+        "--look-deepIce": "#3A6788",
+        "--look-action": "#BCC9D6",
+        "--look-actionHover": "#8EADC2",
+        "--look-onAction": "#1E2128",
+        "--look-chosen": "#3A6788",
+        "--look-menu": "#EEF4F9",
+        "--look-menuEdge": "#E3E6EB",
+        "--look-menuPanel": "#FFFFFF",
+        "--look-menuActive": "#DCEAF4",
+        "--look-surface": "#FFFFFF",
+        "--look-ink": "#2A2A32",
+        "--look-inkMuted": "#666674",
+        "--look-sage": "#7AA08A",
+        "--look-amber": "#B5894A",
+        "--look-clay": "#8B5E6B",
+        "--look-card": "#FDFBFF",
+        "--look-graphite": "#B8BDC9",
+        "--look-navy": "#2E3448",
+        "--look-adminGraphite": "#232734",
+        "--look-adminSlate": "#2E3448",
+        "--look-adminFrost": "#F7F8FA",
+        "--look-adminLilac": "#B8AECF",
+        "--look-adminAction": "#232734",
+        "--look-adminOnAction": "#F7F8FA",
+        "--look-adminDark": "#232734",
+        "--look-adminDarkLift": "#2E3448",
+        "--look-adminOnDark": "#F7F8FA",
+        "--look-adminOnLilac": "#232734",
+        "--es-lilac": "#8EADC2",
+        "--es-lavender": "#BCC9D6",
+        "--es-ice": "#DCEAF4",
+        "--es-mist": "#E3E6EB",
+        "--icy": "#8EADC2",
+        "--secondary": "217.5 26.7% 94.1%",
+        "--muted": "217.5 26.7% 94.1%",
+        "--primary": "205.4 40.2% 38.0%",
+        "--accent": "205.0 52.2% 91.0%",
+        "--border": "217.5 16.7% 90.6%",
+        "--input": "217.5 16.7% 90.6%",
+        "--ring": "205.4 40.2% 38.0%"
+      },
+      "lagoon": {
+        "--look-black": "#F7F8FA",
+        "--look-soft": "#E9F6F7",
+        "--look-tertiary": "#E9F6F7",
+        "--look-hairline": "#E3E6EB",
+        "--look-lilac": "#73B2B4",
+        "--look-lavender": "#9DC9CB",
+        "--look-lavenderSoft": "#9DC9CB",
+        "--look-lavenderDeep": "#73B2B4",
+        "--look-icy": "#73B2B4",
+        "--look-icyLight": "#9DC9CB",
+        "--look-steel": "#73B2B4",
+        "--look-brass": "#73B2B4",
+        "--look-brassLight": "#9DC9CB",
+        "--look-saddle": "#9DC9CB",
+        "--look-saddleDeep": "#73B2B4",
+        "--look-champagne": "#73B2B4",
+        "--look-ice": "#CEE4E5",
+        "--look-deepIce": "#3A6B6C",
+        "--look-action": "#73B2B4",
+        "--look-actionHover": "#9DC9CB",
+        "--look-onAction": "#1E2128",
+        "--look-chosen": "#3A6B6C",
+        "--look-menu": "#E9F6F7",
+        "--look-menuEdge": "#E3E6EB",
+        "--look-menuPanel": "#FFFFFF",
+        "--look-menuActive": "#CEE4E5",
+        "--look-surface": "#FFFFFF",
+        "--look-ink": "#2A2A32",
+        "--look-inkMuted": "#666674",
+        "--look-sage": "#7AA08A",
+        "--look-amber": "#B5894A",
+        "--look-clay": "#8B5E6B",
+        "--look-card": "#FDFBFF",
+        "--look-graphite": "#B8BDC9",
+        "--look-navy": "#2E3448",
+        "--look-adminGraphite": "#232734",
+        "--look-adminSlate": "#2E3448",
+        "--look-adminFrost": "#F7F8FA",
+        "--look-adminLilac": "#B8AECF",
+        "--look-adminAction": "#232734",
+        "--look-adminOnAction": "#F7F8FA",
+        "--look-adminDark": "#232734",
+        "--look-adminDarkLift": "#2E3448",
+        "--look-adminOnDark": "#F7F8FA",
+        "--look-adminOnLilac": "#232734",
+        "--es-lilac": "#73B2B4",
+        "--es-lavender": "#9DC9CB",
+        "--es-ice": "#CEE4E5",
+        "--es-mist": "#E3E6EB",
+        "--icy": "#73B2B4",
+        "--secondary": "184.3 46.7% 94.1%",
+        "--muted": "184.3 46.7% 94.1%",
+        "--primary": "181.2 30.1% 32.5%",
+        "--accent": "182.6 30.7% 85.3%",
+        "--border": "217.5 16.7% 90.6%",
+        "--input": "217.5 16.7% 90.6%",
+        "--ring": "181.2 30.1% 32.5%"
+      },
+      "lilac": {
+        "--look-black": "#F7F5FA",
+        "--look-soft": "#EAE7F2",
+        "--look-tertiary": "#F0EDF5",
+        "--look-hairline": "#E0DCEC",
+        "--look-lilac": "#B8AECF",
+        "--look-lavender": "#D8D2E3",
+        "--look-lavenderSoft": "#D8D2E3",
+        "--look-lavenderDeep": "#A593C0",
+        "--look-icy": "#A593C0",
+        "--look-icyLight": "#D8D2E3",
+        "--look-steel": "#A593C0",
+        "--look-brass": "#A593C0",
+        "--look-brassLight": "#D8D2E3",
+        "--look-saddle": "#D8D2E3",
+        "--look-saddleDeep": "#A593C0",
+        "--look-champagne": "#B8AECF",
+        "--look-ice": "#E8E3EF",
+        "--look-deepIce": "#6E5A99",
+        "--look-action": "#B8AECF",
+        "--look-actionHover": "#D8D2E3",
+        "--look-onAction": "#1E2128",
+        "--look-chosen": "#6E5A99",
+        "--look-menu": "#F0EDF5",
+        "--look-menuEdge": "#E0DCEC",
+        "--look-menuPanel": "#FFFFFF",
+        "--look-menuActive": "#E8E3EF",
+        "--look-surface": "#FFFFFF",
+        "--look-ink": "#2A2A32",
+        "--look-inkMuted": "#666674",
+        "--look-sage": "#7AA08A",
+        "--look-amber": "#B5894A",
+        "--look-clay": "#8B5E6B",
+        "--look-card": "#FDFBFF",
+        "--look-graphite": "#B8BDC9",
+        "--look-navy": "#2E3448",
+        "--look-adminGraphite": "#232734",
+        "--look-adminSlate": "#2E3448",
+        "--look-adminFrost": "#F7F8FA",
+        "--look-adminLilac": "#B8AECF",
+        "--look-adminAction": "#232734",
+        "--look-adminOnAction": "#F7F8FA",
+        "--look-adminDark": "#232734",
+        "--look-adminDarkLift": "#2E3448",
+        "--look-adminOnDark": "#F7F8FA",
+        "--look-adminOnLilac": "#232734",
+        "--es-lilac": "#B8AECF",
+        "--es-lavender": "#D8D2E3",
+        "--es-ice": "#E8E3EF",
+        "--es-mist": "#E0DCEC",
+        "--icy": "#A593C0",
+        "--secondary": "256.4 29.7% 92.7%",
+        "--muted": "256.4 29.7% 92.7%",
+        "--primary": "259.0 25.9% 47.6%",
+        "--accent": "265.0 27.3% 91.4%",
+        "--border": "255.0 29.6% 89.4%",
+        "--input": "255.0 29.6% 89.4%",
+        "--ring": "259.0 25.9% 47.6%"
+      }
+    }
+  },
+  "variables": {
+    "@layer base :root": {
+      "--font-hero": "'Bodoni Moda', Didot, Georgia, 'Times New Roman', serif",
+      "--font-display": "'Libre Bodoni', Didot, Georgia, 'Times New Roman', serif",
+      "--font-interface": "'Source Sans 3', 'Segoe UI', Arial, sans-serif",
+      "--font-weight-regular": "400",
+      "--font-weight-medium": "500",
+      "--font-weight-semibold": "600",
+      "--font-size-page-title": "1.75rem",
+      "--font-size-section-title": "1.375rem",
+      "--font-size-display": "2rem",
+      "--font-size-wordmark": "1.5rem",
+      "--es-graphite": "#232734",
+      "--es-slate": "#2E3550",
+      "--es-frost": "#F7F8FA",
+      "--es-mist": "#E3E6EB",
+      "--es-lilac": "#B8AECF",
+      "--es-lavender": "#D8D2E3",
+      "--es-ice": "#DCEAF4",
+      "--es-silver-blue": "#BCC9D6",
+      "--es-text": "#1E2128",
+      "--es-muted": "#667085",
+      "--es-disabled": "#98A2B3",
+      "--es-success": "#7FA98B",
+      "--es-warning": "#D7B67A",
+      "--es-critical": "#B46A6A",
+      "--bg": "var(--es-frost)",
+      "--surface": "var(--es-mist)",
+      "--surface-2": "#FFFFFF",
+      "--surface-3": "#FFFFFF",
+      "--hairline": "var(--es-mist)",
+      "--border-soft": "var(--es-silver-blue)",
+      "--field-border": "#828292",
+      "--ink": "var(--es-text)",
+      "--ink-muted": "var(--es-muted)",
+      "--ink-soft": "var(--es-disabled)",
+      "--navy": "var(--es-slate)",
+      "--navy-deep": "var(--es-graphite)",
+      "--navy-lift": "#37405E",
+      "--icy": "var(--es-ice)",
+      "--icy-light": "#EEF7FC",
+      "--lavender": "var(--es-lavender)",
+      "--lavender-deep": "var(--es-lilac)",
+      "--silver": "var(--es-silver-blue)",
+      "--champagne": "var(--es-lilac)",
+      "--sage": "var(--es-success)",
+      "--amber": "var(--es-warning)",
+      "--clay": "var(--es-critical)",
+      "--background": "210 13% 97%",
+      "--foreground": "225 14% 14%",
+      "--card": "264 50% 99%",
+      "--card-foreground": "232 8% 18%",
+      "--popover": "264 50% 99%",
+      "--popover-foreground": "232 8% 18%",
+      "--primary": "226 27% 25%",
+      "--primary-foreground": "252 28% 97%",
+      "--secondary": "220 17% 91%",
+      "--secondary-foreground": "232 8% 18%",
+      "--muted": "254 28% 93%",
+      "--muted-foreground": "236 7% 42%",
+      "--accent": "261 24% 75%",
+      "--accent-foreground": "232 8% 18%",
+      "--destructive": "345 19% 46%",
+      "--destructive-foreground": "252 28% 97%",
+      "--border": "258 30% 87%",
+      "--input": "258 30% 87%",
+      "--ring": "261 24% 75%",
+      "--radius": "0.875rem"
+    },
+    "@layer base .dark": {
+      "--bg": "var(--es-graphite)",
+      "--surface": "var(--es-slate)",
+      "--surface-2": "#30384F",
+      "--surface-3": "#37405E",
+      "--hairline": "rgba(227,230,235,0.16)",
+      "--border-soft": "rgba(188,201,214,0.32)",
+      "--field-border": "var(--border-soft)",
+      "--ink": "var(--es-frost)",
+      "--ink-muted": "var(--es-silver-blue)",
+      "--ink-soft": "var(--es-disabled)",
+      "--navy": "var(--es-slate)",
+      "--icy": "var(--es-ice)",
+      "--icy-light": "#EEF7FC",
+      "--lavender": "var(--es-lavender)",
+      "--silver": "var(--es-silver-blue)",
+      "--champagne": "var(--es-lilac)",
+      "--background": "232 14% 12%",
+      "--foreground": "252 22% 95%",
+      "--card": "232 14% 17%",
+      "--card-foreground": "252 22% 95%",
+      "--popover": "232 14% 17%",
+      "--popover-foreground": "252 22% 95%",
+      "--primary": "222 56% 79%",
+      "--primary-foreground": "232 14% 12%",
+      "--secondary": "232 14% 21%",
+      "--secondary-foreground": "252 22% 95%",
+      "--muted": "232 14% 21%",
+      "--muted-foreground": "252 12% 70%",
+      "--accent": "222 56% 79%",
+      "--accent-foreground": "232 14% 12%",
+      "--destructive": "345 19% 56%",
+      "--destructive-foreground": "252 22% 95%",
+      "--border": "232 14% 26%",
+      "--input": "232 14% 21%",
+      "--ring": "222 56% 79%"
+    },
+    "@layer base @media (min-width: 40rem) :root": {
+      "--font-size-page-title": "2rem",
+      "--font-size-section-title": "1.5rem",
+      "--font-size-display": "3rem",
+      "--font-size-wordmark": "1.75rem"
+    },
+    "@layer components .es-light .es-logo:focus-visible, .es-light .group\\/logo:focus-visible": {
+      "--tw-ring-color": "#1E2128"
+    },
+    "@layer components .es-hero-logo": {
+      "--es-mark-width": "min(74vw, 27rem, 42vh)"
+    },
+    "@layer components .es-hero-words": {
+      "--es-hero-name-size": "clamp(3.25rem, 8.5vw, 6rem)"
+    },
+    "@layer components .es-hero-tagline span": {
+      "--es-tagline-step": "max(0px, min(2.2em, 50cqi - 2.85em))"
+    },
+    "@layer components .es-who-owners": {
+      "--es-light": "#A7C8F0",
+      "--es-glow": "#3A6788"
+    },
+    "@layer components .es-who-riders": {
+      "--es-light": "#F0B9CB",
+      "--es-glow": "#8B5E6B"
+    },
+    "@layer components .es-who-barns": {
+      "--es-light": "#AEE0C2",
+      "--es-glow": "#7AA08A"
+    },
+    "@layer components .es-who-trainers": {
+      "--es-light": "#E3D9FF",
+      "--es-glow": "#8E7CC3"
+    },
+    "@layer components .es-who-care": {
+      "--es-light": "#8FE0E2",
+      "--es-glow": "#73B2B4"
+    },
+    "@layer components .es-pulse-core": {
+      "--es-dash": "9px"
+    },
+    "@layer components .es-pulse-tail-1": {
+      "--es-dash": "18px"
+    },
+    "@layer components .es-pulse-tail-2": {
+      "--es-dash": "29px"
+    },
+    "@layer components .es-pulse-tail-3": {
+      "--es-dash": "42px"
+    },
+    "@layer components .es-pulse-halo": {
+      "--es-dash": "26px"
+    },
+    "@layer components .es-tagline--stepped .es-tagline-line": {
+      "--es-tagline-step": "max(0px, min(2.2em, 50cqi - 2.85em))"
+    },
+    "@layer components html[data-look] .fab": {
+      "--fab-edge": "var(--es-lilac)"
+    },
+    "@layer components .status-label[data-tone=\"urgent\"]": {
+      "--status-tint": "#9E2B3A",
+      "--status-ink": "#FFFFFF"
+    },
+    "@layer components .status-label[data-tone=\"critical\"]": {
+      "--status-tint": "#FADDE0",
+      "--status-ink": "#8E2233"
+    },
+    "@layer components .status-label[data-tone=\"warning\"]": {
+      "--status-tint": "#F1ECF8",
+      "--status-ink": "#4A2C82",
+      "--status-edge": "inset 0 0 0 1.5px #6B4FA0"
+    },
+    "@layer components .status-label[data-tone=\"success\"]": {
+      "--status-tint": "#DDF2E7",
+      "--status-ink": "#17603F"
+    },
+    "@layer components .status-label[data-tone=\"info\"]": {
+      "--status-tint": "#E1E9FB",
+      "--status-ink": "#274690"
+    },
+    "@layer components .status-label[data-tone=\"brass\"]": {
+      "--status-tint": "#E2E5F0",
+      "--status-ink": "#2E3550"
+    },
+    "@layer components .status-label[data-tone=\"saddle\"]": {
+      "--status-tint": "#ECE4F9",
+      "--status-ink": "#5B3A9E"
+    },
+    "@layer components .status-label[data-tone=\"neutral\"]": {
+      "--status-tint": "#ECEEF2",
+      "--status-ink": "#4F5664"
+    },
+    "@layer components .status-label-dark[data-tone=\"urgent\"]": {
+      "--status-ring": "0 0 0 1px var(--es-frost)"
+    },
+    "@layer components .status-label-photo": {
+      "--status-ring": "0 0 0 1px var(--es-frost)"
+    }
+  },
+  "typography": {
+    "theme": {
+      "fontFamily": {
+        "hero": ["var(--font-hero)"],
+        "display": ["var(--font-display)"],
+        "sans": ["var(--font-interface)"]
+      }
+    },
+    "rules": {
+      "@layer base html": {
+        "font-synthesis": "none"
+      },
+      "@layer base body": {
+        "font-family": "var(--font-interface)",
+        "font-size": "1rem",
+        "font-weight": "var(--font-weight-regular)",
+        "line-height": "1.5"
+      },
+      "@layer base h1, h2, h3, h4, h5, h6": {
+        "font-family": "var(--font-interface)",
+        "font-weight": "var(--font-weight-medium)",
+        "letter-spacing": "0"
+      },
+      "@layer base .font-display": {
+        "font-family": "var(--font-display)",
+        "font-weight": "var(--font-weight-medium)",
+        "letter-spacing": "-0.014em"
+      },
+      "@layer base input, textarea, select": {
+        "font-family": "var(--font-interface)",
+        "font-size": "1rem",
+        "line-height": "1.5"
+      },
+      "@layer components .es-page-title, .es-section-title, .es-display": {
+        "font-family": "var(--font-display)",
+        "font-weight": "var(--font-weight-semibold)",
+        "letter-spacing": "-0.005em"
+      },
+      "@layer components .es-page-title": {
+        "font-size": "var(--font-size-page-title)",
+        "line-height": "1.3"
+      },
+      "@layer components .es-section-title": {
+        "font-size": "var(--font-size-section-title)",
+        "line-height": "1.4"
+      },
+      "@layer components .es-display": {
+        "font-size": "var(--font-size-display)",
+        "font-weight": "var(--font-weight-semibold)",
+        "line-height": "1.25"
+      },
+      "@layer components .es-hero": {
+        "font-family": "var(--font-display)",
+        "font-weight": "var(--font-weight-semibold)",
+        "letter-spacing": "-0.01em",
+        "line-height": "1.05"
+      },
+      "@layer components .es-hero-accent": {
+        "font-style": "italic"
+      },
+      "@layer components .es-hero-name": {
+        "font-family": "var(--font-display)",
+        "font-size": "var(--es-hero-name-size)",
+        "font-weight": "var(--font-weight-semibold)",
+        "line-height": "1.1",
+        "letter-spacing": "-0.02em"
+      },
+      "@layer components .es-hero-tagline": {
+        "font-family": "var(--font-display)",
+        "font-size": "max(1.25rem, calc(var(--es-hero-name-size) * 0.33))",
+        "font-style": "italic",
+        "font-weight": "500",
+        "line-height": "1.22"
+      },
+      "@layer components .es-hero-tagline .es-hero-tagline-sync": {
+        "font-weight": "700"
+      },
+      "@layer components .es-hero-key": {
+        "font-size": "0.9375rem",
+        "line-height": "1.5"
+      },
+      "@layer components .es-interface-heading, .es-body, .es-label, .es-operational": {
+        "font-family": "var(--font-interface)",
+        "letter-spacing": "0"
+      },
+      "@layer components .es-interface-heading": {
+        "font-size": "1.125rem",
+        "font-weight": "var(--font-weight-medium)",
+        "line-height": "1.4"
+      },
+      "@layer components .es-body": {
+        "font-size": "1rem",
+        "font-weight": "var(--font-weight-regular)",
+        "line-height": "1.5"
+      },
+      "@layer components .es-label": {
+        "font-size": "0.875rem",
+        "font-weight": "var(--font-weight-medium)",
+        "line-height": "1.5"
+      },
+      "@layer components .es-operational": {
+        "font-weight": "var(--font-weight-regular)",
+        "font-variant-numeric": "tabular-nums",
+        "line-height": "1.5"
+      },
+      "@layer components .es-wordmark": {
+        "font-family": "var(--font-display)",
+        "font-size": "var(--es-wordmark-size, var(--font-size-wordmark))",
+        "font-weight": "var(--font-weight-semibold)",
+        "line-height": "1.2",
+        "letter-spacing": "-0.02em"
+      },
+      "@layer components .es-tagline": {
+        "font-family": "var(--font-interface)",
+        "font-size": "var(--es-tagline-size, 0.875rem)",
+        "font-weight": "var(--font-weight-medium)",
+        "line-height": "1.5",
+        "letter-spacing": "0"
+      },
+      "@layer components .es-tagline--stepped": {
+        "font-family": "var(--font-display)",
+        "font-size": "calc(var(--es-tagline-size, 0.875rem) * 1.2)",
+        "font-style": "italic",
+        "font-weight": "500",
+        "line-height": "1.22"
+      },
+      "@layer components .es-tagline--stepped .es-tagline-line--sync": {
+        "font-weight": "700"
+      },
+      "@layer components .label-eyebrow": {
+        "@apply": "es-label",
+        "text-transform": "none"
+      },
+      "@layer components .label-eyebrow-muted": {
+        "@apply": "es-label",
+        "text-transform": "none"
+      },
+      "@layer components .btn-primary": {
+        "@apply": "font-medium"
+      },
+      "@layer components .btn-chosen": {
+        "@apply": "font-medium"
+      },
+      "@layer components .btn-secondary": {
+        "@apply": "font-medium"
+      },
+      "@layer components .btn-accent": {
+        "@apply": "font-medium"
+      },
+      "@layer components .pill": {
+        "@apply": "es-label",
+        "text-transform": "none"
+      },
+      "@layer components .status-label": {
+        "@apply": "es-label",
+        "text-transform": "none"
+      }
+    },
+    "otherStylesheets": {
+      "src/components/stead/stead.css": {
+        ".stead-badge": {
+          "line-height": "0"
+        }
+      }
+    }
+  },
+  "fonts": {
+    "stylesheets": ["%PUBLIC_URL%/fonts/typography/font-faces.css"],
+    "faces": [
+      {
+        "font-family": "'Bodoni Moda'",
+        "font-style": "normal",
+        "font-weight": "400 900",
+        "font-display": "swap",
+        "src": "url('./bodoni-moda-normal-v2.005-99846cc37bb4.woff2') format('woff2')"
+      },
+      {
+        "font-family": "'Bodoni Moda'",
+        "font-style": "italic",
+        "font-weight": "400 900",
+        "font-display": "swap",
+        "src": "url('./bodoni-moda-italic-v2.005-62755d5579f6.woff2') format('woff2')"
+      },
+      {
+        "font-family": "'Libre Bodoni'",
+        "font-style": "normal",
+        "font-weight": "400 700",
+        "font-display": "swap",
+        "src": "url('./libre-bodoni-normal-v2.005-b31a6bf57f1b.woff2') format('woff2')"
+      },
+      {
+        "font-family": "'Libre Bodoni'",
+        "font-style": "italic",
+        "font-weight": "400 700",
+        "font-display": "swap",
+        "src": "url('./libre-bodoni-italic-v2.005-f798d75dfccb.woff2') format('woff2')"
+      },
+      {
+        "font-family": "'Source Sans 3'",
+        "font-style": "normal",
+        "font-weight": "200 900",
+        "font-display": "swap",
+        "src": "url('./source-sans-3-normal-v3.052-5f16566f7a40.woff2') format('woff2')"
+      },
+      {
+        "font-family": "'Source Sans 3'",
+        "font-style": "italic",
+        "font-weight": "200 900",
+        "font-display": "swap",
+        "src": "url('./source-sans-3-italic-v3.052-b4959abc0569.woff2') format('woff2')"
+      }
+    ],
+    "files": {
+      "bodoni-moda-italic-v2.005-62755d5579f6.woff2": "62755d5579f65068ef031614a3214a56bbe3c95d45fa957f8789a1fa931a8dbe",
+      "bodoni-moda-normal-v2.005-99846cc37bb4.woff2": "99846cc37bb4b3f43db103b15e259f333df784dd6252331f327d2cea7ceea6fb",
+      "libre-bodoni-italic-v2.005-f798d75dfccb.woff2": "f798d75dfccb7c6583cc108aef1d96b7ebb5d9e9b6654d96bb866ce63b1f0497",
+      "libre-bodoni-normal-v2.005-b31a6bf57f1b.woff2": "b31a6bf57f1be9e9c5a297c456d21eea0bc7d012c20dc239b54e04f8d6bc8644",
+      "source-sans-3-italic-v3.052-b4959abc0569.woff2": "b4959abc0569392f87c6c6ac612f90e3fe0104d283724189b7d8b6f61af347d3",
+      "source-sans-3-normal-v3.052-5f16566f7a40.woff2": "5f16566f7a40d39b339ad26be151fa5a1ab1f0c2574c7a2e619765584a1acbd8"
+    }
+  }
+}
