@@ -116,7 +116,7 @@ def test_review_queue_approve_flow():
     r = requests.post(f"{API}/admin/review-queue/{tid}/approve", headers=h, timeout=15)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["role_status"] == "approved"
+    assert body["role_status"] == "active"   # FF-42-R002: as the portal's approve stores it
     assert body.get("review_decided_at")
     # Repeat approve should 409.
     r2 = requests.post(f"{API}/admin/review-queue/{tid}/approve", headers=h, timeout=15)

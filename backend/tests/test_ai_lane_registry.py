@@ -99,6 +99,23 @@ def test_no_admitted_effect_is_a_reserved_decision_and_retained_designs_have_no_
     }
 
 
+@pytest.mark.parametrize("decision", ["settlement_decision", "adverse_action"])
+def test_ai_decides_no_settlement_and_no_adverse_action(decision):
+    """FF-38-R008: AI does not decide a settlement or an adverse action. Each is reserved under its own
+    name, no lane has it as an effect, reaches it or has an exception for it, and every lane lists it in the
+    answer a person is given."""
+    registry = ai_lanes.registry()
+    assert decision in registry["reserved_decisions"]
+    for lane in registry["lanes"]:
+        assert lane["effect"] != decision, lane["id"]
+        assert decision not in lane["reaches_reserved"], lane["id"]
+    assert [lane for lane, rules in registry["reserved_exceptions"].items() if decision in rules] == []
+    offered = [lane for role in ("barn_manager", "trainer", "horse_owner") for lane in lanes_for(role).json()["lanes"]]
+    assert {lane["id"] for lane in offered} == {lane["id"] for lane in registry["lanes"]}   # together, every lane
+    for lane in offered:
+        assert decision in lane["reserved_decisions"], lane["id"]
+
+
 def test_no_route_exists_for_a_retained_design_or_assistant_chat():
     from server import app
     ai_paths = [getattr(route, "path", "") for route in app.routes if getattr(route, "path", "").startswith("/api/ai")]

@@ -47,8 +47,9 @@ moves), and with its tagged riders and accounts theirs (by ``target.id``; ``TAGG
 correction writes its record (core/message_corrections.py, FF-43-R004 PR 3b), and so do a care-task outcome's
 (core/care_task_outcomes.py, PR 3c), a rider's barn age, on the barn's route and support's rider route
 (core/barn_age_corrections.py, PR 3d), an account's date of birth (core/birthdate_corrections.py, PR 3e), and an
-expense's correction and a Health Care Logs dose record's correction or archive (routes/backlog.py, PR 3f); no other
-kind does yet.
+expense's correction and a Health Care Logs dose record's correction or archive (routes/backlog.py, PR 3f), and a
+medication task's dose void (task_engine.void_completion, dose C), whose record goes with its task completion as the
+care-task outcome's does. A medication log's correction and void (routes/care.py) don't yet.
 """
 from __future__ import annotations
 

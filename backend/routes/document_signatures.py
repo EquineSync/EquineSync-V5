@@ -580,6 +580,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                     doc["amendment_waiting"] = waiting[doc["id"]]
             documents = [doc for doc in documents
                          if doc["kind"] != "document_request" or doc["id"] not in supplemental or doc["id"] in waiting]
+            # FF-30-R006: a signed change that isn't in effect, or was ended, says so on its own card.
+            await agreement_amendments.annotate_changes(database, documents=documents, requests=request_rows, user=user)
         documents.sort(
             key=lambda row: str(row.get("updated_at") or row.get("created_at") or ""),
             reverse=True,
