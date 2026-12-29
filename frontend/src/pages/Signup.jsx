@@ -541,13 +541,15 @@ export default function Signup() {
     // version says so now, as a page reloaded after a refusal does (`unconfirmed`), and the server still checks at
     // submit. Read again when the tab comes back into view, so a tab left open across a version change hears of it.
     // Each read is numbered: the latest pair the server names is the one kept (a reload is judged against it), and a
-    // read that comes back after a later one is ignored. None warns once the account is created.
-    let latest = 0;
+    // success can supersede an earlier success, but a failed refresh supplies no new state. None warns after creation.
+    let started = 0;
+    let lastApplied = 0;
     const read = () => {
-      const n = ++latest;
+      const sequence = ++started;
       return Promise.resolve().then(() => api.get("/auth/signup/profile-types"))
         .then((r) => {
-          if (!alive || n !== latest || created.current) return;
+          if (!alive || sequence < lastApplied || created.current) return;
+          lastApplied = sequence;
           setBirthdateRequired(r?.data?.birthdate_required === true);
           const server = serverVersionsOf(r?.data);
           if (pageBehind(server)) setUnconfirmed({ server });

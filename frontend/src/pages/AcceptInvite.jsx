@@ -44,6 +44,7 @@ export default function AcceptInvite() {
   // changes or the page is left, so an answer that comes back for an earlier opening (even of the same link) is that
   // opening's, and is ignored.
   const opening = useRef(0);
+  const aheadRefusals = useRef(0);
   useLayoutEffect(() => {   // each link starts clean, before it is painted
     setInvite(null); setError(""); setAskAgain(false);
     setSubmitting(false); setPassword(""); setConfirm(""); setBirthdate("");
@@ -59,14 +60,15 @@ export default function AcceptInvite() {
     // version says so before it sends, with the words a refusal brings; the boxes stay, and the server still checks.
     // The warning is `early` (a send keeps it) and replaces a page-ahead one (`ahead`, "try again later"): the server
     // has since moved past this page, so a reload (or an update) can help now.
-    const behind = (data) => {
-      if (!current || !pageBehind(serverVersionsOf(data))) return;
+    const behind = (data, refusalsAtRead) => {
+      if (!current || refusalsAtRead !== aheadRefusals.current || !pageBehind(serverVersionsOf(data))) return;
       setTermsError((shown) => (shown && !shown.ahead ? shown
         : isNativeShell() ? { words: LEGAL_VERSIONS_CHANGED_IN_APP, early: true }
           : { words: LEGAL_VERSIONS_CHANGED_ON_WEB, next: `/accept-invite?token=${encodeURIComponent(token)}`, early: true }));
     };
+    const firstRead = aheadRefusals.current;
     api.get(`/invites/verify?token=${encodeURIComponent(token)}`)
-      .then((r) => { if (current) { setInvite(r.data); setFullName(r.data.full_name || ""); behind(r.data); } })
+      .then((r) => { if (current) { setInvite(r.data); setFullName(r.data.full_name || ""); behind(r.data, firstRead); } })
       .catch((e) => {
         if (!current) return;
         setAskAgain(e?.response?.status === 410);
@@ -75,7 +77,9 @@ export default function AcceptInvite() {
     // Read again when the tab comes back into view; only the versions are taken from it, so the form stays as it is.
     const back = () => {
       if (document.visibilityState !== "visible") return;
-      api.get(`/invites/verify?token=${encodeURIComponent(token)}`).then((r) => behind(r?.data)).catch(() => {});
+      const refusalsAtRead = aheadRefusals.current;
+      api.get(`/invites/verify?token=${encodeURIComponent(token)}`)
+        .then((r) => behind(r?.data, refusalsAtRead)).catch(() => {});
     };
     document.addEventListener("visibilitychange", back);
     return () => { current = false; document.removeEventListener("visibilitychange", back); };
@@ -125,6 +129,8 @@ export default function AcceptInvite() {
       // to try later; an older one is shut, and on the web a reload fetches the current page and its versions (the
       // app bundles them, so only an update helps).
       if (detail?.code === "legal_versions_changed" && pageAhead(serverVersionsOf(detail))) {
+        // A verification already in flight predates this refusal, even if it arrives later.
+        aheadRefusals.current += 1;
         setTermsError({ words: nativeShell ? LEGAL_VERSIONS_AHEAD_IN_APP : LEGAL_VERSIONS_AHEAD_ON_WEB, ahead: true });
         return;
       }
