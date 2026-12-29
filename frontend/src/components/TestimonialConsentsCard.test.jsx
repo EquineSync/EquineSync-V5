@@ -163,7 +163,7 @@ describe("declining and revoking", () => {
     serve([item()]);
     show();
     fireEvent.click(await screen.findByTestId("testimonial-consent-decline-tcs_1"));
-    fireEvent.click(screen.getByText("Keep it"));
+    fireEvent.click(screen.getByText("Keep It"));
     expect(screen.queryByTestId("testimonial-consent-confirm-tcs_1")).toBeNull();
     expect(api.post).not.toHaveBeenCalled();
   });
@@ -203,7 +203,7 @@ describe("minors", () => {
     serve([item({ your_role: "guardian", subject_name: "Sam Junior", other_party_signed: true })]);
     show();
     await screen.findByTestId("testimonial-consents-card");
-    expect(screen.getByText("Sam Junior's testimonial")).toBeInTheDocument();
+    expect(screen.getByText("Sam Junior's Testimonial")).toBeInTheDocument();
     const rule = screen.getByTestId("testimonial-consent-minor-tcs_1");
     expect(rule).toHaveTextContent("only with the minor's own signature and one guardian's authorization");
     expect(rule).toHaveTextContent("Only a guardian with media-release permission for Sam Junior can authorize it");

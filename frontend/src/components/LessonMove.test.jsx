@@ -1,4 +1,4 @@
-// FF-15-R008 A2a: "Ask to move it" (lead, 17 Nov 2026; behind TRAINING_FEATURES=lesson_series_scope).
+// FF-15-R008 A2a: "Ask to Move It" (lead, 17 Nov 2026; behind TRAINING_FEATURES=lesson_series_scope).
 import React from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -19,9 +19,9 @@ const show = (row = lesson(72), onChanged = jest.fn()) => {
   render(<LessonMove lesson={row} riderId="r1" zone="America/Denver" requestConfig={config} onChanged={onChanged} />);
   return onChanged;
 };
-const open = () => userEvent.click(screen.getByRole("button", { name: "Ask to move it" }));
+const open = () => userEvent.click(screen.getByRole("button", { name: "Ask to Move It" }));
 const choose = (index) => userEvent.click(screen.getAllByRole("radio")[index]);
-const send = () => userEvent.click(screen.getByRole("button", { name: "Send the request" }));
+const send = () => userEvent.click(screen.getByRole("button", { name: "Send the Request" }));
 
 beforeEach(() => {
   api.get.mockReset(); api.post.mockReset();
@@ -55,7 +55,7 @@ test("sending asks to move this lesson to the chosen time, for its rider", async
   const onChanged = show();
   await open();
   await screen.findAllByRole("radio");
-  expect(screen.getByRole("button", { name: "Send the request" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Send the Request" })).toBeDisabled();
   await choose(1);
   await send();
   await waitFor(() => expect(onChanged).toHaveBeenCalled());
@@ -71,7 +71,7 @@ test("with no open times it says so and offers nothing to send", async () => {
   show();
   await open();
   expect(await screen.findByText("Your trainer has no open times for this rider coming up. Ask your trainer about another time.")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Send the request" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send the Request" })).not.toBeInTheDocument();
 });
 
 test("a move already waiting is named in words", async () => {
@@ -128,13 +128,13 @@ test("a reply that arrives after the picker closes, or after a newer read, is se
   api.get.mockImplementation(() => new Promise((resolve) => replies.push(resolve)));
   show();
   await open();
-  await userEvent.click(screen.getByRole("button", { name: "Keep it as it is" }));
+  await userEvent.click(screen.getByRole("button", { name: "Keep as Is" }));
   await act(async () => { replies[0]({ data: { lesson_id: "lesson-1", replacements: TIMES } }); });
   expect(screen.queryByRole("radio")).toBeNull();
-  expect(screen.getByRole("button", { name: "Ask to move it" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Ask to Move It" })).toBeInTheDocument();
   // An older read answering after a newer one: open, close, open again, then the replies arrive newest first.
   await open();
-  await userEvent.click(screen.getByRole("button", { name: "Keep it as it is" }));
+  await userEvent.click(screen.getByRole("button", { name: "Keep as Is" }));
   await open();
   await act(async () => { replies[2]({ data: { lesson_id: "lesson-1", replacements: [TIMES[1]] } }); });
   expect(screen.getAllByRole("radio")).toHaveLength(1);
@@ -146,7 +146,7 @@ test("a reply that arrives after the picker closes, or after a newer read, is se
 test("a lesson with a move waiting says so instead of offering another", () => {
   render(<LessonMove lesson={lesson(72, { move_waiting: { request_id: "q1", start_time: "2026-11-20T10:00:00-07:00", trainer_name: "Kim" } })}
     riderId="r1" zone="America/Denver" requestConfig={config} onChanged={jest.fn()} />);
-  expect(screen.queryByRole("button", { name: "Ask to move it" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Ask to Move It" })).toBeNull();
   const said = screen.getByTestId("lesson-move-waiting-lesson-1");
   expect(said).toHaveTextContent("A move to");
   expect(said).toHaveTextContent("Nov 20");
@@ -179,7 +179,7 @@ test("once the waiting move ends, the lesson offers a move again (CodeRabbit, 17
   rerender(<LessonMove lesson={{ ...row, move_waiting: waiting }} riderId="r1" zone="America/Denver" requestConfig={config} onChanged={jest.fn()} />);
   expect(screen.getByTestId("lesson-move-waiting-lesson-1")).toBeInTheDocument();
   rerender(<LessonMove lesson={{ ...row, move_waiting: null }} riderId="r1" zone="America/Denver" requestConfig={config} onChanged={jest.fn()} />);
-  expect(screen.getByRole("button", { name: "Ask to move it" })).toBeInTheDocument();  // declined: no stale "Sent"
+  expect(screen.getByRole("button", { name: "Ask to Move It" })).toBeInTheDocument();  // declined: no stale "Sent"
   // And it works again (CodeRabbit, 17 Nov): nothing is left disabled from the first send.
   await open();
   await screen.findAllByRole("radio");
@@ -195,7 +195,7 @@ test("a refusal to list open times says why, and offers no retry that can't succ
   show();
   await open();
   expect(await screen.findByRole("alert")).toHaveTextContent("This lesson has already started, so ask your trainer about it.");
-  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
 });
 
 test("a time that changes the lesson's length says so", async () => {
@@ -210,7 +210,7 @@ test("open times that can't be read say so, and can be read again", async () => 
   show();
   await open();
   expect(await screen.findByRole("alert")).toHaveTextContent("Open times couldn't be loaded.");
-  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
   expect(await screen.findAllByRole("radio")).toHaveLength(2);
 });
 

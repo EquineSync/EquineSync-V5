@@ -139,7 +139,7 @@ test('a 401 asks for a new sign-in and shows nothing else',async()=>{
   expect(screen.queryByTestId('care-notices-failed')).not.toBeInTheDocument();
 });
 
-test('Try again after a failed read reads again and shows the answer',async()=>{
+test('Try Again after a failed read reads again and shows the answer',async()=>{
   reply=()=>Promise.reject({response:{status:500}});
   await show();
   reply=()=>Promise.resolve({data:RESPONSE});
@@ -174,7 +174,7 @@ test('quiet hours with part of the window give only what is complete',async()=>{
 test('a failed read says only that it could not be loaded',async()=>{
   reply=()=>Promise.reject({response:{status:500}});
   await show();
-  expect(screen.getByTestId('care-notices-failed')).toHaveTextContent('The care notice set-up could not be loaded. Try again');
+  expect(screen.getByTestId('care-notices-failed')).toHaveTextContent('The care notice set-up could not be loaded. Try Again');
   expect(screen.queryByTestId('care-notices-configuration')).not.toBeInTheDocument();
 });
 

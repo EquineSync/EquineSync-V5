@@ -43,7 +43,7 @@ test("Archive asks first with the same notice, and archives once on confirm", as
   expect(api.delete.mock.calls[0][0]).toBe("/service-provider/documents/pdoc_1");
 });
 
-test("Keep it archives nothing", async () => {
+test("Keep It archives nothing", async () => {
   render(<MemoryRouter><ServiceProviderDashboard /></MemoryRouter>);
   fireEvent.click(await screen.findByTestId("provider-document-archive-pdoc_1", {}, { timeout: 5000 }));
   fireEvent.click(screen.getByTestId("provider-document-archive-confirm-cancel"));
@@ -60,6 +60,19 @@ test("a refused archive keeps the question open and never reports success", asyn
   expect(toast.success).not.toHaveBeenCalled();
   expect(screen.getByTestId("provider-document-archive-confirm")).toBeInTheDocument();
   expect(screen.getByTestId("provider-document-archive-confirm-confirm")).not.toBeDisabled();
+});
+
+// FF-26-R006: an archive refused after the plan lapsed says the card's own words, never the server's "Premium" sentence.
+test("an archive refused on a lapsed plan says the documents card's own words", async () => {
+  api.delete.mockRejectedValue({ response: { status: 403, data: { detail: { code: "premium_required", capability: "document_uploads",
+    state: "locked", plan_code: "free", message: "This is a Service Provider Premium capability." } } } });
+  render(<MemoryRouter><ServiceProviderDashboard /></MemoryRouter>);
+  fireEvent.click(await screen.findByTestId("provider-document-archive-pdoc_1", {}, { timeout: 5000 }));
+  fireEvent.click(screen.getByTestId("provider-document-archive-confirm-confirm"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+  expect(toast.error).toHaveBeenCalledWith("Provider document uploads are part of the Provider plan.");
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(screen.getByTestId("provider-document-archive-confirm")).toBeInTheDocument();
 });
 
 test("after an archive focus moves to the documents list", async () => {

@@ -252,6 +252,16 @@ def _join_group_lessons(ctx, monkeypatch, number):
     return lessons
 
 
+@pytest.mark.parametrize(("features", "offered"), [
+    (ON + ",group_lessons", True), (ON, False), ("lessons,group_lessons", False), ("allowance_counting,group_lessons", False),
+])
+def test_the_trainer_form_offers_a_group_rate_only_while_it_can_be_counted(ctx, monkeypatch, features, offered):
+    """FF-14-R002: the workspace says whether a group lesson rate can be set; it is a switch, never anyone's terms."""
+    monkeypatch.setenv("TRAINING_FEATURES", features)
+    assert ok(ctx.call("GET", "/billing/trainer-bindings"))["group_lesson_rates"] is offered
+    assert ok(ctx.call("GET", "/billing/trainer-bindings", role="rider"))["group_lesson_rates"] is offered
+
+
 @pytest.mark.parametrize(("original", "changes", "expected"), [
     pytest.param(2, {}, 2, id="price-only-half"),
     pytest.param(1, {}, 1, id="price-only-quarter"),

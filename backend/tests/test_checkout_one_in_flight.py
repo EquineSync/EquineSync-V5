@@ -1092,7 +1092,7 @@ async def _a_plan(w, person=TRAINER, tier="trainer_no_lesson", **changes):
 
 
 def test_with_a_plan_in_force_choosing_another_plan_starts_no_second_subscription(monkeypatch):
-    """The fault, on main: "Change plan" opened a new Checkout beside the plan in force. Its webhook pointed the
+    """The fault, on main: "Change Plan" opened a new Checkout beside the plan in force. Its webhook pointed the
     account at the new subscription, and nothing ended the first: the customer was billed for both, and the app
     stopped showing the first. Until the founder decides how a change of plan works, none is started here."""
     async def check(w):

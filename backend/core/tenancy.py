@@ -461,18 +461,26 @@ def make_require_active_facility_optional_auth(db, security):
         own `Depends(get_current_user)` will 401 normally).
       * Authenticated user with a KNOWN platform_role → pass through.
       * Authenticated user with a disabled facility → generic
-        `403 {"detail": "Facility unavailable"}`.
+        `403 {"detail": "Facility unavailable"}`. The facility is the
+        barn the request works in: the home barn is resolved and
+        ``X-Active-Barn`` applied first, as get_current_user does, so a
+        member working in another barn is judged by that barn, not
+        their home barn. A barn the person doesn't belong to is left to
+        the route: a signed-in route's get_current_user refuses it with
+        the membership words.
 
     The dependency reads ONE projected field (`status`) from `barns`
-    only when a user is actually decoded. It never short-circuits
+    only when a user is actually decoded (plus the membership read when
+    ``X-Active-Barn`` names another barn). It never short-circuits
     auth.
     """
     from fastapi import Depends, HTTPException
     import jwt as _jwt
+    from core.active_barn import HEADER as ACTIVE_BARN_HEADER, apply_active_barn
     from core.config import JWT_SECRET, JWT_ALG
     from core.permissions import PLATFORM_ROLES, platform_role as _platform_role
 
-    async def _gate(creds=Depends(security)):
+    async def _gate(request: Request, creds=Depends(security)):
         if not creds:
             return None  # anonymous → webhook / public route; pass through
         try:
@@ -491,6 +499,13 @@ def make_require_active_facility_optional_auth(db, security):
             verdict = await privileged_session.evaluate(db, user, payload, None)
             if verdict.get("ok"):
                 return None
+        user = {**user, "barn_id": resolve_barn_id(user)}   # the home barn as get_current_user resolves it
+        requested = (request.headers.get(ACTIVE_BARN_HEADER) or "").strip()
+        if requested and requested != user["barn_id"]:
+            try:
+                await apply_active_barn(db, user, requested)
+            except HTTPException:
+                return None   # not a member there: the route's own get_current_user refuses it
         barn_id = user.get("barn_id") or resolve_barn_id(user)
         if not barn_id:
             return None

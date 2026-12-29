@@ -32,7 +32,7 @@ function DocumentActions({ invoiceId, invoiceNumber }) {
     let popup = null;
     if (!download) {
       popup = window.open("about:blank", "_blank");
-      if (!popup) { setError("Your browser blocked the PDF tab. Allow it or use Download invoice PDF."); return; }
+      if (!popup) { setError("Your browser blocked the PDF tab. Allow it or use Download Invoice PDF."); return; }
       popup.opener = null;
       pendingWindow.current = popup;
     }
@@ -63,10 +63,10 @@ function DocumentActions({ invoiceId, invoiceNumber }) {
   return <section className="mt-3 border-t border-equine-hairline pt-3" aria-label="Invoice document">
     <div className="flex flex-wrap gap-3">
       <button type="button" className="btn-secondary text-sm" disabled={Boolean(busy)} onClick={() => open(false)}>
-        {busy === "view" ? "Opening PDF…" : "View / print invoice PDF"}
+        {busy === "view" ? "Opening PDF…" : "View / Print Invoice PDF"}
       </button>
       <button type="button" className="btn-secondary text-sm" disabled={Boolean(busy)} onClick={() => open(true)}>
-        {busy === "download" ? "Downloading…" : "Download invoice PDF"}
+        {busy === "download" ? "Downloading…" : "Download Invoice PDF"}
       </button>
     </div>
     <p className="text-sm text-equine-inkMuted mt-2">The PDF identifies drafts and preserves the original issued copy when available. Use your PDF viewer to print. Check Billing for current balances and corrections.</p>

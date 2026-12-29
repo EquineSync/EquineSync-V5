@@ -61,7 +61,7 @@ def test_weekly_html_has_brand_and_preserves_sections():
     assert "Equine-" not in html and "Equine Sync" not in html
     assert "Weekly Recap" in html
     assert "This week at the barn" in html
-    assert "Looking ahead" in html
+    assert "Looking Ahead" in html
     assert "2 upcoming care appointments" in html
 
 

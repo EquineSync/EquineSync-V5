@@ -32,7 +32,7 @@ afterEach(() => {
 test("C1-U01 confirmed numeric zero preserves first-horse guidance and existing destination", () => {
   mount({ summary: empty });
   expect(screen.getByTestId("dashboard-empty-state")).toHaveTextContent("Your barn is ready for its first horse.");
-  expect(screen.getByRole("link", { name: "Add a horse" })).toHaveAttribute("href", "/horses");
+  expect(screen.getByRole("link", { name: "Add a Horse" })).toHaveAttribute("href", "/horses");
   expect(screen.getByTestId("stead-badge")).toHaveAttribute("data-stead-surface", "dashboard_empty_state");
   expect(screen.getByTestId("stead-badge")).toHaveAttribute("data-stead-reveal", "once");
 });
@@ -46,7 +46,7 @@ test.each([
 ])("C1-U02 %s count cannot claim a confirmed empty barn", (_name, count) => {
   mount({ summary: { ...empty, total_horses: count } });
   expect(screen.queryByTestId("dashboard-empty-state")).not.toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: "Add a horse" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Add a Horse" })).not.toBeInTheDocument();
   expect(screen.queryByTestId("stead-badge")).not.toBeInTheDocument();
 });
 

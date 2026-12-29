@@ -1,0 +1,64 @@
+// Turning 18 (#1672): before accepting a trainer agreement, an adult rider with an active guardian link here is told
+// that accepting can end a guardian's access at this barn. Approved by the product owner on 25 December 2026, in the
+// wording recorded on #2341 (8067059827). The server says when the line is true (GET /billing/guardian-access-notice);
+// a failed read hides it.
+import React from 'react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import TrainerBillingAgreements from './TrainerBillingAgreements';
+import { api } from '../lib/api';
+jest.mock('../lib/api', () => ({ api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => null } }));
+let mockUser;
+jest.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: mockUser }) }));
+jest.mock('../hooks/useProtectedDraft', () => ({ __esModule: true, default: () => ({ status: 'ready', ready: true, preserve: jest.fn(async () => true), complete: jest.fn(async () => true) }) }));
+const LINE = "If you accept, you'll be paying for yourself here. A guardian who pays nothing for you here will lose their guardian access at this barn.";
+const NOTICE = '/billing/guardian-access-notice';
+const version = { version: 1, status: 'pending', payer_user_id: 'payer', source_reference: 'source-123', source_version: 'v1', price_cents: 30000, pricing_disclosure: { hash: 'quote-hash', quote: { buyer_price_cents: 32100 } }, currency: 'USD', cadence: 'monthly', allowance_count: 2, allowance_unit: 'lessons', allowance_period: 'weekly', effective_from: '2026-10-14', reviewed_terms: 'Two private lessons each week.' };
+const workspace = (payer = 'payer') => ({ programs: [], payers: [], beneficiaries: [], can_review: false, agreements: [{ id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [{ ...version, payer_user_id: payer }] }] });
+const page = () => <MemoryRouter initialEntries={['/billing/trainer-agreements']}><TrainerBillingAgreements /></MemoryRouter>;
+const serve = (notice, payer = 'payer') => api.get.mockImplementation(async (url) => {
+  if (url === NOTICE) return notice();
+  return { data: workspace(payer) };
+});
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
+  api.post.mockResolvedValue({ data: { status: 'accepted' } });
+});
+
+test('the rider is told before accepting when the server says the line is true here', async () => {
+  serve(async () => ({ data: { show: true } }));
+  render(page());
+  expect(await screen.findByText(LINE)).toBeInTheDocument();
+  expect(screen.getByText('Accept responsibility')).toBeInTheDocument();
+});
+
+test("the line is not shown when the server says it isn't true here", async () => {
+  serve(async () => ({ data: { show: false } }));
+  render(page());
+  await screen.findByText('Accept responsibility');
+  await waitFor(() => expect(api.get.mock.calls.map(([path]) => path)).toContain(NOTICE));
+  expect(screen.queryByText(LINE)).not.toBeInTheDocument();
+});
+
+test('a failed read hides the line and the rider can still accept', async () => {
+  serve(async () => { throw { response: { status: 503 } }; });
+  render(page());
+  await screen.findByText('Accept responsibility');
+  await waitFor(() => expect(api.get.mock.calls.map(([path]) => path)).toContain(NOTICE));
+  expect(screen.queryByText(LINE)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText(/I reviewed this exact version/));
+  fireEvent.click(screen.getByText('Accept responsibility'));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith('/billing/trainer-bindings/agreements/agreement/respond',
+    { version: 1, accept: true, confirmed: true }, expect.anything()));
+});
+
+test('with no version waiting on this payer, the line is not asked for', async () => {
+  serve(async () => ({ data: { show: true } }), 'someone-else');
+  render(page());
+  await screen.findByText('Recorded Agreements');
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  expect(api.get.mock.calls.map(([path]) => path)).not.toContain(NOTICE);
+  expect(screen.queryByText(LINE)).not.toBeInTheDocument();
+});

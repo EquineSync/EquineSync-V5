@@ -69,7 +69,7 @@ test("tasks say whose they are, only the assignee records one, and reminders are
   expect(within(panel).getByTestId("horse-visit-prep-list-vp1")).toHaveTextContent("From Pat Farrier");
   const mine = within(panel).getByTestId("horse-visit-prep-task-vp1-t1");
   expect(mine).toHaveTextContent("Task · Assigned to you · Not recorded yet");
-  expect(within(mine).getByRole("button", { name: "Record what happened: Bring him in from the field" })).toHaveTextContent(/^Record what happened$/);
+  expect(within(mine).getByRole("button", { name: "Record What Happened: Bring him in from the field" })).toHaveTextContent(/^Record What Happened$/);
   const theirs = within(panel).getByTestId("horse-visit-prep-task-vp1-t2");
   expect(theirs).toHaveTextContent("Task · Assigned to another person · Done, recorded");
   expect(within(theirs).queryByRole("button")).toBeNull();

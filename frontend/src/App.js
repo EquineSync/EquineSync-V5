@@ -14,7 +14,9 @@ import { TOAST_TEXT } from "./lib/toastText";
 import { ROLE_GROUPS, canAccessRole, OWNER_HORSE_LIST_ROLES, OWNER_HORSE_ROLES, CARE_WORKFLOW_ROLES } from "./lib/permissions";
 
 import AppShell from "./components/AppShell";
+import { AssistantPage } from "./components/assistant";
 import Login from "./pages/Login";
+import LoginVerify from "./pages/LoginVerify";
 import LoginRedirect from "./components/LoginRedirect";
 import Landing from "./pages/Landing";
 import RolePage from "./pages/RolePage";
@@ -29,6 +31,7 @@ import Forbidden from "./pages/Forbidden";
 import Horses from "./pages/Horses";
 import OwnerHorses from "./pages/OwnerHorses";
 import HorseProfile from "./pages/HorseProfile";
+import HorseProfileEdit from "./pages/HorseProfileEdit";
 import OwnerCareLedger from "./pages/OwnerCareLedger";
 import HorseTransfers from "./pages/HorseTransfers";
 import GrantedLedgerView from "./pages/GrantedLedgerView";
@@ -143,6 +146,9 @@ import ServiceProviderDashboard from "./features/dashboards/ServiceProviderDashb
 import ProviderInvoices from "./pages/ProviderInvoices";
 import ProviderVisits from "./pages/ProviderVisits";
 import ProviderHorses from "./pages/ProviderHorses";
+import ServicePlanList from "./features/servicePlans/ServicePlanList";
+import ServicePlanDetail from "./features/servicePlans/ServicePlanDetail";
+import ServicePlanOffer from "./features/servicePlans/ServicePlanOffer";
 import ProviderRecommendations from "./pages/ProviderRecommendations";
 import ProviderDirectory from "./features/directory/ProviderDirectory";
 
@@ -170,6 +176,7 @@ import AdminReports from "./pages/admin/AdminReports";
 import AdminIntegrations from "./pages/admin/AdminIntegrations";
 import AdminSettings from "./pages/admin/AdminSettings";
 import AdminLogin from "./pages/admin/AdminLogin";
+import AdminLoginVerify from "./pages/admin/AdminLoginVerify";
 import AdminMonitoringProof from "./pages/admin/AdminMonitoringProof";
 import AdminTestimonialConsents from "./pages/admin/AdminTestimonialConsents";
 import BarnAccess from "./pages/BarnAccess";
@@ -362,6 +369,8 @@ function App() {
             <Route path="/signup/success" element={<Navigate to="/billing/success" replace />} />
             <Route path={CALLBACK_PATH} element={<GoogleCalendarReturn />} />
             <Route path="/login" element={<Login />} />
+            {/* The sign-in code step (second factor) on its own page; Login hands the challenge over in router state. */}
+            <Route path="/login/verify" element={<LoginVerify />} />
             <Route path="/terms" element={<LegalPage doc="terms" />} />
             <Route path="/privacy" element={<LegalPage doc="privacy" />} />
             {/* #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where a signed-in person agrees to the current versions. Like
@@ -414,6 +423,8 @@ function App() {
                 AdminLayout so the gate redirect can land here without
                 a loop. */}
             <Route path="/admin/portal/login" element={<AdminLogin />} />
+            {/* Its code step, also outside AdminLayout. */}
+            <Route path="/admin/portal/login/verify" element={<AdminLoginVerify />} />
 
             <Route element={<Protected><PaymentGate><AppShell /></PaymentGate></Protected>}>
               <Route path="/dashboard" element={<DashboardResolver />} />
@@ -430,6 +441,13 @@ function App() {
               <Route path="/service-provider/visit-requests" element={permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/horses" element={permit(<ProviderHorses />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/recommendations" element={permit(<ProviderRecommendations />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              {/* FF-46-R006: recurring service plans. The server's notices link to the two lists; a plan's owner side is any
+                  adult owner of the horse whatever their role, so the owner pages are not role-gated (the server scopes them). */}
+              <Route path="/service-provider/service-plans" element={permit(<ServicePlanList side="provider" />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              <Route path="/service-provider/service-plans/new" element={permit(<ServicePlanOffer />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              <Route path="/service-provider/service-plans/:planId" element={permit(<ServicePlanDetail side="provider" />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              <Route path="/me/service-plans" element={<ServicePlanList side="owner" />} />
+              <Route path="/me/service-plans/:planId" element={<ServicePlanDetail side="owner" />} />
               {/* FF-27-R004/R005: the provider directory. GET /directory/providers takes any signed-in person, so the
                   route is not role-gated; the page shows nothing until that route answers (404 while it is switched off). */}
               <Route path="/directory" element={<ProviderDirectory />} />
@@ -460,6 +478,9 @@ function App() {
               <Route path="/onboarding" element={<Navigate to={SETUP_ROUTE} replace />} />
               <Route path="/horses" element={permit(<Horses />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
               <Route path="/horses/:id" element={permit(<HorseProfile />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
+              {/* FF-06-R010 (a): the roles PATCH /horses/{id} lets save (core/horse_profile_writes.require_profile_edit:
+                  barn management and trainers by role, the owner side as owner, co-owner or a minor owner's guardian). */}
+              <Route path="/horses/:id/edit" element={permit(<HorseProfileEdit />, ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "parent", "rider"])} />
               <Route path="/my-horses" element={permit(<OwnerHorses />, OWNER_HORSE_LIST_ROLES)} />
               <Route path="/my-horses/care" element={permit(<OwnerHorses care />, OWNER_HORSE_ROLES)} />
               {/* A guardian's link can sit on anyone's account: the page shows each person only what's theirs. */}
@@ -572,6 +593,9 @@ function App() {
               <Route path="/ride-gps" element={permit(<RideGps />, ROLE_GROUPS.training)} />
               <Route path="/performance-analytics" element={permit(<PerformanceAnalytics />, ROLE_GROUPS.training)} />
               <Route path="/ai-automation" element={permit(<AiAutomation />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)} />
+              {/* The in-app AI assistant's chat (step 1d): the server decides who may use it, so the page shows what the
+                  availability read answers, for any role. */}
+              <Route path="/assistant" element={<AssistantPage />} />
               <Route path="/integrations" element={permit(<Integrations />, ROLE_GROUPS.integrations)} />
               <Route path="/mobile-readiness" element={permit(<MobileReadiness />, ROLE_GROUPS.integrations)} />
               <Route path="/advanced-reports" element={<Navigate to="/reports" replace />} />

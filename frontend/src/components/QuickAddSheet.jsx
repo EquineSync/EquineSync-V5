@@ -9,6 +9,11 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { quickAddRecoveryAdapter } from "../lib/recoveryAdapters";
+import { browserOffline } from "../lib/saveOutcome";
+
+// A queued save (an incident report) is either sent now or waits on this device for the connection.
+const QUEUED_ONLINE = "Saved. Sending now.";
+const QUEUED_OFFLINE = "Saved on this device. It will be sent when the connection returns.";
 
 /**
  * Shallow-equal for primitive object comparisons — used to gate the
@@ -209,7 +214,8 @@ function QuickAddEditor({
         await recovery.complete();
         if(!current())return false;
         setForm({ ...(initialValues || {}) }); setEdited(false);
-        toast.success("Saved. It will send when you have signal.");
+        // FF-39-R004: the queue starts sending at once when connected (lib/writeQueue.js), so only offline does it wait.
+        toast.success(browserOffline() ? QUEUED_OFFLINE : QUEUED_ONLINE);
         onCreated?.(null, id);
         onClose?.();
         return true;
@@ -291,14 +297,14 @@ function QuickAddEditor({
             <div className="sticky top-0 z-10 bg-equine-card/95 backdrop-blur-md border-b border-equine-hairline px-6 py-5 flex items-start justify-between gap-3">
               <div>
                 {eyebrow && <div className="label-eyebrow mb-1">{eyebrow}</div>}
-                <Dialog.Title className="font-display text-2xl text-equine-ivory">{title}</Dialog.Title>
+                <Dialog.Title className="font-display text-2xl text-equine-ink">{title}</Dialog.Title>
               </div>
               <button
                 type="button"
                 ref={closeRef}
                 onClick={close}
                 data-testid={`${prefix}-close`}
-                className="text-equine-inkMuted hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05] transition-colors tap-44"
+                className="text-equine-inkMuted hover:text-equine-ink p-1.5 rounded-md hover:bg-white/[0.05] transition-colors tap-44"
                 aria-label="Close"
               >
                 <X strokeWidth={1.6} className="w-5 h-5" />
@@ -344,7 +350,7 @@ function QuickAddEditor({
                           placeholder={f.placeholder}
                           onChange={(e) => update(f.key, e.target.value)}
                           data-testid={`${prefix}-${f.key}`}
-                          className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] transition-colors resize-y"
+                          className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] transition-colors resize-y"
                         />
                       </label>
                     );
@@ -362,7 +368,7 @@ function QuickAddEditor({
                           onChange={(e) => update(f.key, e.target.value)}
                           placeholder={f.placeholder}
                           data-testid={`${prefix}-${f.key}`}
-                          className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] transition-colors min-h-[44px]"
+                          className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] transition-colors min-h-[44px]"
                         />
                       </label>
                     </div>

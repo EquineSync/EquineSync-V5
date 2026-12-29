@@ -31,12 +31,12 @@ export default function MyRequests() {
   return (
     <main className="max-w-3xl mx-auto p-4 space-y-4" data-testid="my-requests">
       <div>
-        <h1 className="font-display text-3xl">My requests</h1>
+        <h1 className="font-display text-3xl">My Requests</h1>
         <p className="text-sm text-equine-inkMuted">Changes you asked a horse's owner to make, and what came of each.</p>
       </div>
       {failed ? <div role="alert" className="text-sm space-y-2" data-testid="my-requests-failed">
         <p>Your requests could not be loaded.</p>
-        <button type="button" className="btn-secondary min-h-11" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+        <button type="button" className="btn-secondary min-h-11" onClick={() => setAttempt((n) => n + 1)}>Try Again</button>
       </div>
         : items === undefined ? <p role="status" className="text-sm">Loading…</p>
           : items.length === 0 ? (clinical !== 0 ? null : <p className="text-sm" data-testid="my-requests-empty">You haven't asked for any changes.</p>)

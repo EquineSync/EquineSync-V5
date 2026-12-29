@@ -94,7 +94,7 @@ test("credit still held with another barn is listed with that barn's name", asyn
   ] }) });
   render(<BarnCreditCard />);
   const others = await screen.findByTestId("barn-credit-other-barns");
-  expect(within(others).getByText("Credit with Other Barns")).toBeInTheDocument();
+  expect(within(others).getByText("Credit With Other Barns")).toBeInTheDocument();
   expect(screen.getByTestId("barn-credit-other-barn-2")).toHaveTextContent("Willow Farm");
   expect(screen.getByTestId("barn-credit-other-barn-2")).toHaveTextContent("$42.00");
   expect(screen.getByTestId("barn-credit-other-barn-3")).toHaveTextContent("Another barn");

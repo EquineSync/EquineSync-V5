@@ -194,25 +194,25 @@ function MobileWorkspace() {
 
   const sheetConfig = {
     offline: {
-      title: "Add offline action",
+      title: "Add Offline Action",
       eyebrow: "Mobile & Integrations",
       fields: OFFLINE_FIELDS,
       endpoint: "/feature-modules/offline-sync/records",
       initialValues: { action_type: "complete_task", sync_status: "queued", captured_at: new Date().toISOString().slice(0, 16) },
-      submitLabel: "Save action",
+      submitLabel: "Save Action",
       testidPrefix: "offline-sync-add",
     },
     scan: {
-      title: "Add document scan",
+      title: "Add Document Scan",
       eyebrow: "Mobile & Integrations",
       fields: SCAN_FIELDS,
       endpoint: "/feature-modules/document-scans/records",
       initialValues: { document_type: "receipt", scan_status: "captured" },
-      submitLabel: "Save scan",
+      submitLabel: "Save Scan",
       testidPrefix: "document-scan-add",
     },
     qr: {
-      title: "Add QR horse ID",
+      title: "Add QR Horse ID",
       eyebrow: "Mobile & Integrations",
       fields: QR_FIELDS,
       endpoint: "/feature-modules/qr-horse-id/records",
@@ -226,7 +226,7 @@ function MobileWorkspace() {
     <div data-testid="mobile-readiness-page">
       <OperationalRecoveryStatus editor={scanEditor} />
       {privateFiles.error&&<p role="alert">{privateFiles.error}</p>}
-      {privateFiles.files.map(item=><div key={item.attachment_id}>{item.name} · Privately preserved <button type="button" onClick={()=>setScanFile(item)}>Use file</button></div>)}
+      {privateFiles.files.map(item=><div key={item.attachment_id}>{item.name} · Privately preserved <button type="button" onClick={()=>setScanFile(item)}>Use File</button></div>)}
       <PageHeader
         eyebrow="Mobile & Integrations"
         title="Mobile Readiness"
@@ -237,7 +237,7 @@ function MobileWorkspace() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={addLocalOfflineAction} className="btn-primary inline-flex items-center gap-2" data-testid="mobile-readiness-stage-local">
-              <Plus className="w-4 h-4" /> Stage offline
+              <Plus className="w-4 h-4" /> Stage Offline
             </button>
           </div>
         }
@@ -265,11 +265,11 @@ function MobileWorkspace() {
           <Card hover={false}>
             <div className="flex items-start justify-between gap-4 mb-5">
               <div>
-                <div className="label-eyebrow mb-2">Limited field recovery</div>
-                <h2 className="font-display text-3xl text-equine-ink">Sync queue</h2>
+                <div className="label-eyebrow mb-2">Limited Field Recovery</div>
+                <h2 className="font-display text-3xl text-equine-ink">Sync Queue</h2>
               </div>
               <div className="flex items-center gap-2">
-                {localQueue.length > 0 && <button type="button" onClick={clearLocalQueue} className="btn-secondary text-sm py-2 px-4">Clear local</button>}
+                {localQueue.length > 0 && <button type="button" onClick={clearLocalQueue} className="btn-secondary text-sm py-2 px-4">Clear Local</button>}
                 <button type="button" onClick={() => setSheet("offline")} className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1">
                   <Plus className="w-3.5 h-3.5" /> Add
                 </button>
@@ -295,8 +295,8 @@ function MobileWorkspace() {
             <Card hover={false}>
               <div className="flex items-start justify-between gap-4 mb-5">
                 <div>
-                  <div className="label-eyebrow mb-2">Document scanning</div>
-                  <h2 className="font-display text-3xl text-equine-ink">Scan intake</h2>
+                  <div className="label-eyebrow mb-2">Document Scanning</div>
+                  <h2 className="font-display text-3xl text-equine-ink">Scan Intake</h2>
                   {scanUploadIntent && (
                     <div className="text-sm text-equine-inkMuted mt-1" data-testid="document-upload-intent">
                       Latest preserved scan: {scanUploadIntent.filename}
@@ -371,7 +371,7 @@ function MobileWorkspace() {
                     className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
                     data-testid="document-upload-save"
                   >
-                    <UploadCloud className="w-3.5 h-3.5" /> {scanUploadSaving ? "Saving" : "Save document scan"}
+                    <UploadCloud className="w-3.5 h-3.5" /> {scanUploadSaving ? "Saving" : "Save Document Scan"}
                   </button>
                 </div>
               </div>
@@ -389,7 +389,7 @@ function MobileWorkspace() {
                         </div>
                         <StatusPill tone={STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
                       </div>
-                      {data.file_url?.startsWith("/api/recovery-files/")?<button type="button" className="underline" onClick={async()=>{const current=scope.capture();try{const response=await api.get(data.file_url.replace(/^\/api/,""),{...scope.requestConfig,responseType:"blob"});if(!current())return;const url=URL.createObjectURL(response.data);const link=document.createElement("a");link.href=url;link.download="document-scan";link.click();URL.revokeObjectURL(url);}catch{if(current())toast.error("Could not open this private scan.");}}}>Open document scan</button>:<a href={data.file_url} target="_blank" rel="noreferrer" className="text-sm text-equine-navy hover:text-equine-ink break-all">{data.file_url}</a>}
+                      {data.file_url?.startsWith("/api/recovery-files/")?<button type="button" className="underline" onClick={async()=>{const current=scope.capture();try{const response=await api.get(data.file_url.replace(/^\/api/,""),{...scope.requestConfig,responseType:"blob"});if(!current())return;const url=URL.createObjectURL(response.data);const link=document.createElement("a");link.href=url;link.download="document-scan";link.click();URL.revokeObjectURL(url);}catch{if(current())toast.error("Could not open this private scan.");}}}>Open Document Scan</button>:<a href={data.file_url} target="_blank" rel="noreferrer" className="text-sm text-equine-navy hover:text-equine-ink break-all">{data.file_url}</a>}
                       {data.notes && <div className="text-sm text-equine-inkMuted mt-2">{data.notes}</div>}
                       <div className="hairline mt-3 pt-3 flex flex-wrap items-center gap-2">
                         {status !== "reviewed" && <button type="button" onClick={() => updateStatus("document-scans", record, "scan_status", "reviewed")} className="btn-secondary text-sm py-2 px-4">Reviewed</button>}
@@ -406,7 +406,7 @@ function MobileWorkspace() {
             <Card hover={false}>
               <div className="flex items-start justify-between gap-4 mb-5">
               <div>
-                  <div className="label-eyebrow mb-2">Stall-card identification</div>
+                  <div className="label-eyebrow mb-2">Stall-Card Identification</div>
                   <h2 className="font-display text-3xl text-equine-ink">Horse IDs</h2>
                   {stallCardManifest && (
                     <div className="text-sm text-equine-inkMuted mt-1" data-testid="stall-card-manifest">
@@ -443,7 +443,7 @@ function MobileWorkspace() {
                               className="btn-secondary text-sm py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
                               data-testid={`qr-stall-card-${record.id}`}
                             >
-                              <Download className="w-3.5 h-3.5" /> {stallCardId === record.id ? "Preparing" : "Stall card"}
+                              <Download className="w-3.5 h-3.5" /> {stallCardId === record.id ? "Preparing" : "Stall Card"}
                             </button>
                             {status !== "printed" && <button type="button" onClick={() => updateStatus("qr-horse-id", record, "status", "printed")} className="btn-secondary text-sm py-2 px-4">Printed</button>}
                             {status !== "active" && (
@@ -508,7 +508,7 @@ const QueueRow = ({ row, local, onSync, onArchive }) => {
           <div className="text-sm text-equine-inkMuted mt-2">{row.payload_summary}</div>
         </div>
         <StatusPill tone={local ? "warning" : STATUS_TONE[status] || "info"}>{local ? "local" : labelFor(status)}</StatusPill>
-        {onSync && status !== "synced" && <button type="button" onClick={onSync} className="btn-primary text-sm py-2 px-4">Mark synced</button>}
+        {onSync && status !== "synced" && <button type="button" onClick={onSync} className="btn-primary text-sm py-2 px-4">Mark Synced</button>}
         {onArchive && <button type="button" onClick={onArchive} className="text-sm text-equine-clay hover:text-equine-ink px-2">Archive</button>}
       </div>
     </div>

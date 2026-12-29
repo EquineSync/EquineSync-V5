@@ -20,7 +20,7 @@ const receipt = { id: "tmpr-exact", horse_id: "fern", barn_id: "b1", requested_b
   kind: "service", status: "pending", requested, requested_dates: dates };
 const response = items => ({ data: { items } });
 const route = () => <OwnerTemporaryRequestHistory horses={horses} />;
-const form = () => screen.findByRole("form", { name: "Request a temporary service" });
+const form = () => screen.findByRole("form", { name: "Request a Temporary Service" });
 const change = (region, label, value) => fireEvent.change(within(region).getByLabelText(label), { target: { value } });
 function fill(region, mode = "staff_review") {
   change(region, "Requested service", requested);
@@ -94,7 +94,7 @@ test("a similar pending row cannot confirm a returned ID; refresh can later find
   const region = await form();
   fill(region);
   submit(region);
-  fireEvent.click(await screen.findByRole("button", { name: "Refresh request history" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Refresh Request History" }));
   expect(await screen.findByText("Request confirmed in history.")).toBeInTheDocument();
   expect(history).toHaveBeenCalledTimes(3);
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -107,10 +107,10 @@ test.each([true, false])("lost acknowledgement permits only a GET even with a ma
   const region = await form();
   fill(region);
   submit(region);
-  fireEvent.click(await screen.findByRole("button", { name: "Refresh request history" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Refresh Request History" }));
   await screen.findByText(/could not confirm whether/i);
   expect(screen.queryByText("Request confirmed in history.")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Submit request" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Submit Request" })).toBeNull();
   expect(history.mock.calls.map(([url]) => url)).toEqual([path, path]);
   expect(api.post).toHaveBeenCalledTimes(1);
 });
@@ -203,7 +203,7 @@ describe("owner care-change requests", () => {
     }, expect.objectContaining({ _expectedUser: "o1", _expectedBarn: "b1", _renewOnly: true })]]);
     await act(async () => acknowledge({ status: 201, data: pending }));
     expect(screen.queryByText(reviewMessage)).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: "Refresh request history" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh Request History" }));
     expect(await screen.findByText(reviewMessage)).toBeInTheDocument();
     expect(history.mock.calls.map(([url]) => url)).toEqual([path, path, path]);
     expect(api.post).toHaveBeenCalledTimes(1);
@@ -239,10 +239,10 @@ describe("owner care-change requests", () => {
     history.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response([pending]));
     mount();
     submit(await careForm());
-    fireEvent.click(await screen.findByRole("button", { name: "Refresh request history" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh Request History" }));
     await screen.findByText(/could not confirm whether/i);
     expect(screen.queryByText(reviewMessage)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Submit request" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Submit Request" })).toBeNull();
     expect(history.mock.calls.map(([url]) => url)).toEqual([path, path]);
     expect(api.post).toHaveBeenCalledTimes(1);
   });

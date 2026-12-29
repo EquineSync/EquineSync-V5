@@ -27,6 +27,7 @@ jest.mock("../components/BlockedPeopleCard", () => ({ __esModule: true, default:
 jest.mock("../components/RiderHealthCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/TestimonialConsentsCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/PushProofCard", () => ({ __esModule: true, default: () => null }));
+jest.mock("../components/PhoneNotificationsCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/SmsProofCard", () => ({ __esModule: true, default: () => <div data-testid="sms-proof-card" /> }));
 
 beforeEach(() => {

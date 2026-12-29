@@ -131,7 +131,7 @@ def test_a_payer_doesnt_make_a_minors_record_an_adults(client, isolated_app_data
 
 
 def _portal_request(client, horse, uid, role, kind="grooming", action="create_owner_request", **fields):
-    """The Owner Portal's "Request a service", which goes through the editor command, not the owner page's POST."""
+    """The Owner Portal's "Request a Service", which goes through the editor command, not the owner page's POST."""
     headers = _headers(uid, role)
     source = client.get("/api/editor-sources/service_request_editor", headers=headers, params={"subject_id": BARN}).json()["source_version"]
     return client.post(f"/api/editor-commands/service_request_editor/{action}", headers=headers, json={

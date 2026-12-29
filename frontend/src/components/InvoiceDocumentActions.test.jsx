@@ -24,7 +24,7 @@ afterEach(() => { click.mockRestore(); open.mockRestore(); });
 test("render does not request a document; explicit download uses current context and no mutation", async () => {
   render(<InvoiceDocumentActions invoiceId="invoice/a" invoiceNumber="INV-0001" />);
   expect(api.get).not.toHaveBeenCalled();
-  await userEvent.click(screen.getByRole("button", { name: "Download invoice PDF" }));
+  await userEvent.click(screen.getByRole("button", { name: "Download Invoice PDF" }));
   await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
   expect(api.get).toHaveBeenCalledWith("/invoices/invoice%2Fa/document?download=true", {
     _expectedUser: "payer", _expectedBarn: "barn-a", responseType: "blob" });
@@ -36,7 +36,7 @@ test("render does not request a document; explicit download uses current context
 test("view opens only a pending blank tab, then the authorized PDF; unmount revokes memory URL", async () => {
   let finish; api.get.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
   const view = render(<InvoiceDocumentActions invoiceId="one" />);
-  await userEvent.click(screen.getByRole("button", { name: "View / print invoice PDF" }));
+  await userEvent.click(screen.getByRole("button", { name: "View / Print Invoice PDF" }));
   expect(open).toHaveBeenCalledWith("about:blank", "_blank");
   expect(popup.opener).toBe(null);
   expect(popup.location.replace).not.toHaveBeenCalled();
@@ -49,15 +49,15 @@ test("view opens only a pending blank tab, then the authorized PDF; unmount revo
 test("blocked popup offers download and makes no request", async () => {
   open.mockReturnValue(null);
   render(<InvoiceDocumentActions invoiceId="one" />);
-  await userEvent.click(screen.getByRole("button", { name: "View / print invoice PDF" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("use Download invoice PDF");
+  await userEvent.click(screen.getByRole("button", { name: "View / Print Invoice PDF" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("use Download Invoice PDF");
   expect(api.get).not.toHaveBeenCalled();
 });
 
 test.each(["actor", "barn", "minor", "source", "seal", "unmount"])("late private PDF cannot be exposed after %s change", async (change) => {
   let finish; api.get.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
   const view = render(<InvoiceDocumentActions invoiceId="one" />);
-  await userEvent.click(screen.getByRole("button", { name: "View / print invoice PDF" }));
+  await userEvent.click(screen.getByRole("button", { name: "View / Print Invoice PDF" }));
   if (change === "seal") await act(() => sealRecovery());
   else if (change === "unmount") view.unmount();
   else {
@@ -77,7 +77,7 @@ test.each(["actor", "barn", "minor", "source", "seal", "unmount"])("late private
 test.each([401, 403, 404, 409, 500])("denied/unavailable %s never renders private server errors or a PDF", async (status) => {
   api.get.mockRejectedValue({ response: { status, data: { detail: "private payer@example.invalid amount 9999" } } });
   render(<InvoiceDocumentActions invoiceId="one" />);
-  await userEvent.click(screen.getByRole("button", { name: "View / print invoice PDF" }));
+  await userEvent.click(screen.getByRole("button", { name: "View / Print Invoice PDF" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("document is unavailable");
   expect(document.body).not.toHaveTextContent(/payer@example|9999/);
   expect(popup.close).toHaveBeenCalled();
@@ -87,8 +87,8 @@ test.each([401, 403, 404, 409, 500])("denied/unavailable %s never renders privat
 test("unexpected or empty response is not exported and pending action is single flight", async () => {
   let finish; api.get.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
   render(<InvoiceDocumentActions invoiceId="one" />);
-  await userEvent.click(screen.getByRole("button", { name: "Download invoice PDF" }));
-  expect(screen.getByRole("button", { name: "View / print invoice PDF" })).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "Download Invoice PDF" }));
+  expect(screen.getByRole("button", { name: "View / Print Invoice PDF" })).toBeDisabled();
   await act(async () => finish({ data: new Blob(["private error"], { type: "text/html" }) }));
   expect(await screen.findByRole("alert")).toBeInTheDocument();
   expect(click).not.toHaveBeenCalled();

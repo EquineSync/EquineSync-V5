@@ -33,7 +33,7 @@ beforeEach(() => {
 
 test("the withdraw button is not drawn with nothing held, even when a withdraw is offered", () => {
   const editor = { pending: true, canWithdraw: true, busy: false, locked: false, withdraw: jest.fn() };
-  const button = () => screen.queryByRole("button", { name: "Withdraw this action" });
+  const button = () => screen.queryByRole("button", { name: "Withdraw This Action" });
   const { rerender } = render(<WithdrawAction editor={editor} />);
   expect(button()).toBeEnabled();
   rerender(<WithdrawAction editor={{ ...editor, pending: null }} />);

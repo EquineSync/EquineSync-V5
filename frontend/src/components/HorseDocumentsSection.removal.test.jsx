@@ -35,7 +35,7 @@ test("Remove asks first, names the document and says what removing does; nothing
   expect(document.activeElement).toBe(screen.getByText("Remove “Coggins 2026”?"));
 });
 
-test("Keep it closes the question and removes nothing", async () => {
+test("Keep It closes the question and removes nothing", async () => {
   await openConfirm();
   fireEvent.click(screen.getByTestId("horse-documents-remove-confirm-cancel"));
   expect(screen.queryByTestId("horse-documents-remove-confirm")).toBeNull();
@@ -65,7 +65,7 @@ test("a refused removal keeps the question open and never reports success", asyn
   expect(document.activeElement).toBe(screen.getByText("Remove “Coggins 2026”?"));
 });
 
-test("Keep it gives focus back to the Remove button that opened the question", async () => {
+test("Keep It gives focus back to the Remove button that opened the question", async () => {
   render(<HorseDocumentsSection horseId="h1" />);
   const remove = await screen.findByTestId("horse-documents-archive-hdoc_1");
   remove.focus();

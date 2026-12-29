@@ -114,7 +114,7 @@ function AttachmentReviewWorkspace({ invoice, onConfirm, onCancel }) {
         onChange={(event) => setConfirmed(event.target.checked)} />I reviewed these files and approve sharing them with this recipient.</label>
     </>}
     <div className="flex gap-3 mt-3">
-      <button type="button" className="btn-primary" disabled={!confirmed || !currentReview || busy || scope.locked} onClick={confirm}>Continue to send</button>
+      <button type="button" className="btn-primary" disabled={!confirmed || !currentReview || busy || scope.locked} onClick={confirm}>Continue to Send</button>
       <button type="button" className="btn-secondary" disabled={busy} onClick={onCancel}>Cancel</button>
     </div>
   </section>;

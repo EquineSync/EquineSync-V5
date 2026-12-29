@@ -1,10 +1,12 @@
 import axios from "axios";
 import { sealRecovery } from "./recoveryLifecycle";
 import { redirectToLoginAfterExpiry } from "./loginReturn";
+import { answerLostDevice, keptLostDeviceProof, LOST_DEVICE_NOTICE } from "./deviceClear";
 import { GUARDIAN_MANAGED_MESSAGE } from "./guardianManaged";
 import { allowedWhilePaymentRequired } from "./paymentGatePaths";
 import { TERMS_HOLD_EVENT, isTermsHoldRefusal } from "./termsHold";
 import { invoiceDollars } from "./invoiceFinancialProjection";
+import { noteDeparture, reportOutcome } from "./saveOutcome";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 export const API = `${BACKEND_URL}/api`;
@@ -156,8 +158,37 @@ api.interceptors.request.use((config) => {
     if ((barn || currentSessionIdentity?.barnId) !== config._expectedBarn) return Promise.reject(notSent("The queued work belongs to another active barn."));
     config.headers["X-Active-Barn"] = config._expectedBarn;
   } else if (barn) config.headers["X-Active-Barn"] = barn;
-  return config;
+  return noteDeparture(config);   // FF-39-R004: whether it left with no connection (lib/saveOutcome.js)
 });
+
+// Sent with no session, as a refresh is: the lost-device question (lib/deviceClear.js) comes from a device whose
+// session has just been refused.
+const LOST_QUESTION_TIMEOUT_MS = 10000;   // past this it counts as no answer, and is asked again at the next start
+const postWithoutSession = (path, body) => axios.post(`${API}${path}`, body, { timeout: LOST_QUESTION_TIMEOUT_MS });
+// One question at a time per refused token, however many requests were waiting on its refresh.
+let lostQuestion = null;
+const askIfLost = (refreshToken) => {
+  if (lostQuestion?.token !== refreshToken) {
+    const question = { token: refreshToken };
+    question.answer = answerLostDevice(refreshToken, { post: postWithoutSession, held: tokens.getRefresh })
+      .finally(() => { if (lostQuestion === question) lostQuestion = null; });
+    lostQuestion = question;
+  }
+  return lostQuestion.answer;
+};
+// FF-39-R009: a lost-device question this device kept is asked again when the app next starts, and before a sign-in.
+// It is the same question a refused request asks for that token (askIfLost), so the two are asked once. A yes clears
+// the device (a sign-in made on it while the question was out included) and opens the sign-in page with the reason.
+export const resumeLostDeviceClear = async () => {
+  const proof = keptLostDeviceProof();
+  if (!proof) return false;
+  const answer = await askIfLost(proof);
+  if (answer) {
+    sessionIdentity.set(null); tokens.clear();
+    redirectToLoginAfterExpiry(undefined, answer === "cleared" ? { notice: LOST_DEVICE_NOTICE } : undefined);
+  }
+  return answer;
+};
 
 // One refresh per exact confirmed session (deduplicates its 401 storm without
 // making a new account await an older account's unresolved request).
@@ -211,13 +242,14 @@ const requestContextIsCurrent = (config) => {
 // from a refusal before sending, for which nothing was sent. (DelegationCard shows no failure toast for a marked error.)
 const refusedOnReturn = (message) => Object.assign(new Error(message), { refusedOnReturn: true });
 api.interceptors.response.use(
-  (r) => { if (!requestContextIsCurrent(r.config)) return Promise.reject(refusedOnReturn("The response belongs to an earlier session or barn.")); return r; },
+  (r) => { if (!requestContextIsCurrent(r.config)) return Promise.reject(refusedOnReturn("The response belongs to an earlier session or barn.")); reportOutcome(r.config); return r; },
   async (error) => {
     // A local request barrier has no dispatched config or server response.
     if (!error?.config) return Promise.reject(error);
     const original = error?.config || {};
     const status = error?.response?.status;
     if (!requestContextIsCurrent(original)) return Promise.reject(refusedOnReturn("The request belongs to an earlier session or barn."));
+    reportOutcome(original, error);   // FF-39-R004: a press with no answer and no connection says so (lib/saveOutcome.js)
     // The chosen barn is no longer one this person belongs to (the membership
     // ended): fall back to the home barn rather than fail every request.
     if (status === 403 && error?.response?.data?.detail === "You are not a member of that barn" && activeBarn.get()) {
@@ -271,10 +303,17 @@ api.interceptors.response.use(
         if (refused !== 401 && refused !== 403) return Promise.reject(refreshErr);
         await sealRecovery();
         if (!sameRefreshSession()) return Promise.reject(refreshErr);
+        // FF-39-R009: a device its owner reported lost clears what the app kept here (lib/deviceClear.js). Any other
+        // refused session keeps it, locked, unless a newer sign-in took over while the question was out.
+        const lost = await askIfLost(refreshToken);
+        if (!lost && !sameRefreshSession()) return Promise.reject(refreshErr);
         sessionIdentity.set(null);
         tokens.clear();
         // Founder answer 13: a child's login a guardian now manages ends with that reason on the sign-in page.
-        if (refreshErr?.response?.data?.detail === GUARDIAN_MANAGED_MESSAGE) redirectToLoginAfterExpiry(undefined, { notice: GUARDIAN_MANAGED_MESSAGE });
+        // The reason is given only when everything is gone; a clearing left incomplete is tried again at the next start.
+        if (lost === "cleared") redirectToLoginAfterExpiry(undefined, { notice: LOST_DEVICE_NOTICE });
+        else if (lost) redirectToLoginAfterExpiry();
+        else if (refreshErr?.response?.data?.detail === GUARDIAN_MANAGED_MESSAGE) redirectToLoginAfterExpiry(undefined, { notice: GUARDIAN_MANAGED_MESSAGE });
         else redirectToLoginAfterExpiry();
         return Promise.reject(refreshErr);
       }

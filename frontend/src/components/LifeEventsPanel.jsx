@@ -11,8 +11,8 @@ const EVENT_COPY = {
   disappearance: "Disappearance", found: "Found", death: "Death",
 };
 const STATUS_COPY = { unknown: "No life events recorded", alive: "Living", retired: "Retired", missing: "Missing", deceased: "Deceased" };
-const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-sm text-equine-ink placeholder:text-equine-inkMuted";
-const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink px-4 py-2 rounded disabled:opacity-40";
+const input = "w-full rounded bg-equine-black/40 border border-equine-inkMuted/20 p-2 text-sm text-equine-ink placeholder:text-equine-inkMuted";
+const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/20 text-equine-inkMuted hover:text-equine-ink px-4 py-2 rounded disabled:opacity-40";
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 const errorText = (e, fallback) => {
   const detail = e?.response?.data?.detail;
@@ -23,7 +23,7 @@ const errorText = (e, fallback) => {
 const wellFormed = (data) => Boolean(data && Array.isArray(data.facts) && data.effective && Array.isArray(data.events));
 const EMPTY = { event: "retirement", source: "reported", asserted_date: "", source_detail: "", note: "", reason: "" };
 
-export default function LifeEventsPanel({ horseId }) {
+export default function LifeEventsPanel({ horseId, onShown }) {
   const [state, setState] = useState(null);
   const [form, setForm] = useState(EMPTY);
   const [correcting, setCorrecting] = useState(null);
@@ -48,6 +48,10 @@ export default function LifeEventsPanel({ horseId }) {
       .catch(() => { if (live) setState(null); });
     return () => { live = false; };
   }, [horseId]);
+
+  // FF-06-R003: a page offers a link to this panel only while it shows.
+  const shown = Boolean(state);
+  useEffect(() => { if (typeof onShown === "function") onShown(shown); }, [shown, onShown]);
 
   if (!state) return null; // switched off here, or not this person's horse
 
@@ -92,7 +96,7 @@ export default function LifeEventsPanel({ horseId }) {
 
   return (
     <section className="space-y-3" data-testid="life-events-panel" aria-labelledby="life-events-title">
-      <h2 id="life-events-title" className="label-eyebrow">Life events</h2>
+      <h2 id="life-events-title" className="label-eyebrow">Life Events</h2>
       <p className="text-sm text-equine-ink" data-testid="life-status">
         {STATUS_COPY[state.effective.life_status] || state.effective.life_status}
         {state.effective.meaning ? `. ${state.effective.meaning}` : ""}
@@ -100,7 +104,7 @@ export default function LifeEventsPanel({ horseId }) {
       <ul className="grid gap-2">
         {state.facts.map((fact) => (
           <li key={fact.id} data-testid={`life-fact-${fact.id}`}
-            className={`rounded border border-equine-silver/10 p-2 text-sm ${fact.superseded_by ? "border-dashed !border-equine-graphite" : ""}`}>
+            className={`rounded border border-equine-inkMuted/10 p-2 text-sm ${fact.superseded_by ? "border-dashed !border-equine-graphite" : ""}`}>
             <div className="text-equine-ink">
               {EVENT_COPY[fact.event] || fact.event} · {fact.asserted_date} · {fact.source === "observed" ? "seen" : "reported"}
             </div>
@@ -140,7 +144,7 @@ export default function LifeEventsPanel({ horseId }) {
           <div className="flex gap-2">
             <button type="button" className={button} onClick={submit} data-testid="life-event-save"
               disabled={working || !form.asserted_date || !form.source_detail.trim() || (correcting && !form.reason.trim())}>
-              {working ? "Saving…" : correcting ? "Save correction" : "Record"}
+              {working ? "Saving…" : correcting ? "Save Correction" : "Record"}
             </button>
             {correcting ? (
               <button type="button" className={button} onClick={() => { setCorrecting(null); setForm(EMPTY); setAttempt(null); }}>Cancel</button>

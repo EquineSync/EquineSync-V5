@@ -55,18 +55,18 @@ function Workspace({ barn, job }) {
     } finally { if (epoch.current === sequence) inFlight.current = false; }
   };
   if (locked) return <p role="status">Private financial review is locked. Reopen this page after signing in.</p>;
-  return <section className="rounded-xl border border-equine-hairline p-4 my-4" aria-label={job ? "Financial observation handoff" : "Financial import review"}>
-    <h2 className="font-display text-xl">{job ? "Keep this source for financial review" : "Financial import review"}</h2>
+  return <section className="rounded-xl border border-equine-hairline p-4 my-4" aria-label={job ? "Financial observation handoff" : "Financial Import Review"}>
+    <h2 className="font-display text-xl">{job ? "Keep This Source for Financial Review" : "Financial Import Review"}</h2>
     <p className="text-sm my-2">{notice}</p>
     {job ? <>
       <p className="text-sm my-2">Review the source claim and its basis above. Keeping it here records your review handoff and makes the evidence available only to you in Billing.</p>
       <p className="text-sm my-2">This separate review copy follows the seven-year financial consent and audit retention rule, or longer while on hold. Deleting the original AI draft does not delete this copy.</p>
-      <button type="button" className="btn-secondary" disabled={state.busy || state.saved || state.unknown || state.denied} onClick={() => run("keep")}>Keep unverified observation</button>{" "}
-      <button type="button" className="btn-secondary" disabled={state.busy || state.denied} onClick={() => run("receipt")}>Check saved observation</button>
-      {state.saved && <Link to="/billing#financial-import-review" className="btn-secondary inline-block mt-2">Open financial import review</Link>}
+      <button type="button" className="btn-secondary" disabled={state.busy || state.saved || state.unknown || state.denied} onClick={() => run("keep")}>Keep Unverified Observation</button>{" "}
+      <button type="button" className="btn-secondary" disabled={state.busy || state.denied} onClick={() => run("receipt")}>Check Saved Observation</button>
+      {state.saved && <Link to="/billing#financial-import-review" className="btn-secondary inline-block mt-2">Open Financial Import Review</Link>}
     </> : <>
       <p className="text-sm my-2">These are your confirmed import handoffs. Compare each source with current financial records. Record any verified external payment separately on the correct invoice using its existing review controls.</p>
-      <button type="button" className="btn-secondary" disabled={state.busy || state.denied} onClick={() => run("list")}>Load my import observations</button>
+      <button type="button" className="btn-secondary" disabled={state.busy || state.denied} onClick={() => run("list")}>Load My Import Observations</button>
       {state.data && <>
         {state.data.limited && <p role="status">Showing the latest 100 observations.</p>}
         {!state.data.observations.length && <p>No import observations have been kept.</p>}
@@ -75,9 +75,9 @@ function Workspace({ barn, job }) {
           {row.observation?.source_claim && <p>Source claim (not verified): {row.observation.source_claim}</p>}
           <ul>{(row.observation?.basis || []).map((value, i) => <li key={i}>{value}</li>)}</ul>
           {(row.observation?.questions || []).map((value, i) => <p key={i}>{value}</p>)}
-          <details><summary>Source references</summary><p className="break-all">AI draft {row.job_id} · Version {row.output_version}</p><p>Kept {row.created_at}</p></details>
+          <details><summary>Source References</summary><p className="break-all">AI draft {row.job_id} · Version {row.output_version}</p><p>Kept {row.created_at}</p></details>
         </li>)}</ul>
-        <Link to="/ai-automation" className="btn-secondary inline-block">Review original AI drafts</Link>
+        <Link to="/ai-automation" className="btn-secondary inline-block">Review Original AI Drafts</Link>
       </>}
     </>}
     {state.busy && <p role="status">Checking financial review…</p>}

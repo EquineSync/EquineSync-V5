@@ -211,13 +211,13 @@ function InvoiceRow({ inv, onSend, onRecover, pendingRequest, sending, onChanged
         <StatusPill tone={deliveryTone(inv)}>{deliveryLabel(inv)}</StatusPill>
         {pendingRequest && (
           <button type="button" disabled={sending} onClick={() => onRecover(inv, { action: "check", requestId: pendingRequest })}
-            className="btn-secondary !py-1.5 !px-4 text-sm shrink-0 disabled:opacity-50">{sending ? "Working…" : "Check original Send receipt"}</button>
+            className="btn-secondary !py-1.5 !px-4 text-sm shrink-0 disabled:opacity-50">{sending ? "Working…" : "Check Original Send Receipt"}</button>
         )}
         {pendingRequest && sendable && (
           <div>
             <button type="button" disabled={sending} aria-describedby={`retry-description-${inv.id}`}
               onClick={() => onRecover(inv, { action: "retry", requestId: pendingRequest })}
-              className="btn-primary !py-1.5 !px-4 text-sm disabled:opacity-50">Retry original Send</button>
+              className="btn-primary !py-1.5 !px-4 text-sm disabled:opacity-50">Retry Original Send</button>
             <p id={`retry-description-${inv.id}`} className="text-sm text-equine-inkMuted">
               {inv.status === "draft" ? "Retrying may issue this invoice and notify the payer." : "Retrying may notify the payer."}
             </p>
@@ -225,11 +225,11 @@ function InvoiceRow({ inv, onSend, onRecover, pendingRequest, sending, onChanged
         )}
         {!pendingRequest && sendable && (
           <button disabled={sending} onClick={() => onSend(inv)} data-testid={`send-${inv.id}`} className="btn-primary !py-1.5 !px-4 text-sm shrink-0 disabled:opacity-50">
-            {sending ? "Working…" : inv.sent_at ? "Send again" : "Send"}
+            {sending ? "Working…" : inv.sent_at ? "Send Again" : "Send"}
           </button>
         )}
         {!inv.financial_ledger && inv.status !== "paid" && inv.status !== "draft" && (
-          <button onClick={() => { setOpen(true); setReviewRequest(value => value + 1); }} data-testid={`pay-${inv.id}`} className="btn-secondary !py-1.5 !px-4 text-sm shrink-0">Record payment</button>
+          <button onClick={() => { setOpen(true); setReviewRequest(value => value + 1); }} data-testid={`pay-${inv.id}`} className="btn-secondary !py-1.5 !px-4 text-sm shrink-0">Record Payment</button>
         )}
       </div>
       {open && (
@@ -237,7 +237,7 @@ function InvoiceRow({ inv, onSend, onRecover, pendingRequest, sending, onChanged
           {inv.last_delivery && <p className="text-sm mb-2" data-testid={`invoice-notice-${inv.id}`}>{invoiceNoticeSummary(inv.last_delivery, inv.email_delivery)}</p>}
           {inv.last_delivery?.inbox_reconciliation_available && <button type="button"
             className="btn-secondary mb-2" disabled={repairBusy} data-testid={`repair-inbox-${inv.id}`} onClick={repairInbox}>
-            {repairBusy ? 'Checking in-app notice…' : 'Repair in-app notice'}
+            {repairBusy ? 'Checking In-App Notice…' : 'Repair In-App Notice'}
           </button>}
           {inv.last_delivery?.inbox_reconciliation_available && <p className="text-sm mb-2">Checks or creates only this original in-app notice. Email is not resent.</p>}
           {repairMessage && <p role="status" data-testid={`repair-inbox-result-${inv.id}`}>{repairMessage}</p>}
@@ -327,14 +327,14 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
   };
   return (
     <div className="rounded-xl border border-equine-hairline p-4 mb-4 flex flex-wrap items-center gap-3" role="dialog" ref={promptRef} tabIndex={-1} aria-labelledby={`send-date-title-${inv.id}`} data-testid={`send-date-prompt-${inv.id}`}>
-      <h2 id={`send-date-title-${inv.id}`} className="w-full text-[15px] font-medium">Review invoice {inv.invoice_number || ""} before sending</h2>
+      <h2 id={`send-date-title-${inv.id}`} className="w-full text-[15px] font-medium">Review Invoice {inv.invoice_number || ""}</h2>
       <div className="text-sm text-equine-ink flex-1 min-w-[200px]">
         {oldDraft ? `${inv.invoice_number} is dated ${fmtDate(originalIssue)}. Change the invoice date to today, the send date?` : needsDueDate ? `${inv.invoice_number} needs a due date before sending.` : `Review invoice ${inv.invoice_number || ""} before sending.`}
       </div>
       <RecoveryStatus recovery={recovery} />
       {needsBasis && <div className="basis-full text-sm" data-testid="invoice-aging-review">
         {!basis && !basisFailed && <p role="status">Loading facility timezone…</p>}
-        {basisFailed && <p role="alert">Could not verify the facility timezone. <button type="button" className="underline" onClick={() => setBasisAttempt(n => n + 1)}>Retry timezone review</button></p>}
+        {basisFailed && <p role="alert">Could not verify the facility timezone. <button type="button" className="underline" onClick={() => setBasisAttempt(n => n + 1)}>Retry Timezone Review</button></p>}
         {basis?.zone_missing && <BarnZoneMissing />}
         {basis && <><p>Due {isInvoiceDate(savedDue) ? savedDue : dueDate || (taxRequired && !terms ? "awaiting review" : "date required")} · {basis.status === "ready" ? `Facility timezone: ${basis.issuer_timezone}. This timezone will be saved when the invoice is issued.` : "Facility timezone unavailable. The invoice may be issued, but its overdue status will be unavailable."}</p>
           <label><input type="checkbox" checked={reviewed} onChange={event => setReviewed(event.target.checked)} aria-label="I reviewed the invoice due date and facility timezone" /> I reviewed the invoice due date and facility timezone.</label></>}
@@ -354,11 +354,11 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
           {terms.discount > 0 && <p>Invoice discount: {reviewMoney.format(terms.discount)}</p>}
           <InvoiceTaxDetails details={tax.tax_details} />
           <label><input type="checkbox" disabled={!payerLabel} checked={taxReady} onChange={e => setApprovedTax(e.target.checked ? tax.tax_review_version : null)} /> I reviewed the tax details.</label></>
-          : tax?.error ? <><p role="alert">{tax.error}</p><button type="button" onClick={() => setBasisAttempt(n => n + 1)}>Retry tax review</button></>
+          : tax?.error ? <><p role="alert">{tax.error}</p><button type="button" onClick={() => setBasisAttempt(n => n + 1)}>Retry Tax Review</button></>
           : <p role="status">Loading tax details…</p>}
       </div>}
-      {oldDraft && !taxRequired && <button disabled={sendDisabled} type="button" className="btn-primary text-sm" onClick={() => choose(todayIso(), dueDate || null)} data-testid={`send-date-today-${inv.id}`}>Date it today</button>}
-      <button disabled={sendDisabled} type="button" className="btn-secondary text-sm" onClick={() => choose(taxRequired ? selectedIssue : null, dueDate || null)} data-testid={`send-date-keep-${inv.id}`}>{oldDraft && !taxRequired ? `Keep ${fmtDate(inv.issue_date)}` : "Send invoice"}</button>
+      {oldDraft && !taxRequired && <button disabled={sendDisabled} type="button" className="btn-primary text-sm" onClick={() => choose(todayIso(), dueDate || null)} data-testid={`send-date-today-${inv.id}`}>Date It Today</button>}
+      <button disabled={sendDisabled} type="button" className="btn-secondary text-sm" onClick={() => choose(taxRequired ? selectedIssue : null, dueDate || null)} data-testid={`send-date-keep-${inv.id}`}>{oldDraft && !taxRequired ? `Keep ${fmtDate(inv.issue_date)}` : "Send Invoice"}</button>
       <button type="button" className="text-sm text-equine-inkMuted underline" onClick={() => recovery.guardLeave(onCancel)}>Cancel</button>
     </div>
   );
@@ -419,7 +419,7 @@ function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh, parentReady = t
   const input = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-sm";
   return (
     <div className="relative" data-testid="quick-add">
-      <button type="button" onClick={() => open ? recovery.guardLeave(() => setOpen(false)) : setOpen(true)} className="btn-secondary text-sm" aria-expanded={open} data-testid="quick-add-toggle">Quick add{picked.length ? ` (${picked.length})` : ""}</button>
+      <button type="button" onClick={() => open ? recovery.guardLeave(() => setOpen(false)) : setOpen(true)} className="btn-secondary text-sm" aria-expanded={open} data-testid="quick-add-toggle">Quick Add{picked.length ? ` (${picked.length})` : ""}</button>
       {open && (
         <div className="absolute z-20 mt-2 w-[min(92vw,420px)] rounded-xl border border-equine-hairline bg-equine-card shadow-lg p-3" data-testid="quick-add-menu">
           <RecoveryStatus recovery={recovery} />
@@ -434,17 +434,17 @@ function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh, parentReady = t
                   <span className="flex-1">{i.description}</span>
                   <span className="text-equine-inkMuted">{money(i.unit_amount)}</span>
                 </label>
-                <button type="button" disabled={!editable} onClick={() => onDelete(i.id)} className="text-sm text-equine-inkMuted underline" aria-label={`Remove ${i.description}`}>remove</button>
+                <button type="button" disabled={!editable} onClick={() => onDelete(i.id)} className="text-sm text-equine-inkMuted underline" aria-label={`Remove ${i.description}`}>Remove</button>
               </li>
             ))}
           </ul>
           <div className="flex items-center gap-2 pt-2 border-t border-equine-hairline mt-2">
             <input disabled={!editable} value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} placeholder="New quick item" className={`${input} flex-1 min-w-0`} data-testid="quick-item-new-desc" />
             <input disabled={!editable} type="text" inputMode="decimal" value={draft.unit_amount} onChange={(e) => setDraft({ ...draft, unit_amount: e.target.value })} placeholder="USD" className={`${input} w-24`} data-testid="quick-item-new-amount" />
-            <button type="button" disabled={busy || (!pendingCreate && (!parentReady || !recovery.ready))} onClick={create} className="text-sm text-equine-inkMuted underline" data-testid="quick-item-create">{pendingCreate ? "Check saved item" : "Save"}</button>
+            <button type="button" disabled={busy || (!pendingCreate && (!parentReady || !recovery.ready))} onClick={create} className="text-sm text-equine-inkMuted underline" data-testid="quick-item-create">{pendingCreate ? "Check Saved Item" : "Save"}</button>
           </div>
           <div className="pt-3 flex justify-end">
-            <button type="button" onClick={add} disabled={!editable || picked.length === 0} className="btn-primary text-sm disabled:opacity-50" data-testid="quick-add-selected">Add {picked.length || ""} selected</button>
+            <button type="button" onClick={add} disabled={!editable || picked.length === 0} className="btn-primary text-sm disabled:opacity-50" data-testid="quick-add-selected">Add {picked.length || ""} Selected</button>
           </div>
         </div>
       )}
@@ -453,7 +453,7 @@ function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh, parentReady = t
 }
 
 // B4 prep (29 Sep 2026) rewritten to the founder's 30 Sep notes: issue date
-// and due date, quick-add lines, Save draft and Send as separate acts.
+// and due date, quick-add lines, Save Draft and Send as separate acts.
 const emptyLine = (placeholder = false) => ({ id: sendRequestId(), description: "", quantity: "1", unit_amount: "", service_from: "", service_through: "", placeholder });
 const emptyInvoiceForm = () => ({ owner_id: "", horse_id: "", issue_date: todayIso(), due_date: "", service_from: "", service_through: "", notes: "" });
 const payerIdentificationHelp = "The displayed details cannot distinguish the payer. Review the eligible payer choices.";
@@ -672,12 +672,12 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
   const label = "text-sm uppercase tracking-[0.06em] text-equine-inkMuted mb-1 block";
   return (
     <div className="mb-8" data-testid="new-invoice">
-      <button type="button" onClick={() => open ? recovery.guardLeave(() => setOpen(false)) : setOpen(true)} className="btn-secondary text-sm" data-testid="new-invoice-toggle">{open ? "Close" : "New invoice"}</button>
+      <button type="button" onClick={() => open ? recovery.guardLeave(() => setOpen(false)) : setOpen(true)} className="btn-secondary text-sm" data-testid="new-invoice-toggle">{open ? "Close" : "New Invoice"}</button>
       {open && (
         <form noValidate onSubmit={(e) => { e.preventDefault(); submit(draftOnly ? "draft" : "send"); }} className="mt-4 grid grid-cols-1 md:grid-cols-4 gap-3 rounded-xl border border-equine-hairline p-4" data-testid="new-invoice-form">
           <RecoveryStatus recovery={recovery} className="md:col-span-4" />
           {pendingCreate && <div role="alert" className="md:col-span-4 rounded-lg border border-equine-hairline p-3 text-sm">This invoice submission needs confirmation. Checking it will not create or send another invoice.
-            <button type="button" disabled={saving} className="btn-secondary ml-2" onClick={reconcileCreation}>Check invoice creation</button>
+            <button type="button" disabled={saving} className="btn-secondary ml-2" onClick={reconcileCreation}>Check Invoice Creation</button>
           </div>}
           <fieldset disabled={!recovery.ready || saving || fileStatus.busy || Boolean(pendingCreate)} className="contents">
           <div className="md:col-span-2">
@@ -696,7 +696,7 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
               {payersAvailable && missingPayerSelection && <p>The saved payer selection is not in the current eligible list. Choose an available payer before creating or sending the invoice. Your other invoice inputs have not been changed.</p>}
             </div>
             {(payerStatus === "error" || (payerStatus === "ready" && (!payers.length || heldPayers))) &&
-              <button type="button" className="text-sm underline min-h-[44px]" onClick={() => setPayerRetry((value) => value + 1)}>Retry payer list</button>}
+              <button type="button" className="text-sm underline min-h-[44px]" onClick={() => setPayerRetry((value) => value + 1)}>Retry Payer List</button>}
           </div>
           <div className="md:col-span-2">
             <span className={label}>Horse (optional)</span>
@@ -752,7 +752,7 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
                 </label>
                 <div className="col-span-2 md:col-span-1"><span className={label}>Line total</span>
                   <output aria-label={`Line ${i + 1} total`} className="block py-2.5" data-testid={`new-invoice-line-total-${i}`}>{result.cents === null ? "—" : money(result.cents / 100)}</output>
-                  <button type="button" onClick={() => setLines((prev) => prev.filter((line) => line.id !== l.id))} className="text-sm underline min-h-[44px]" aria-label={`Remove line ${i + 1}`} data-testid={`new-invoice-remove-line-${i}`}>Remove line</button>
+                  <button type="button" onClick={() => setLines((prev) => prev.filter((line) => line.id !== l.id))} className="text-sm underline min-h-[44px]" aria-label={`Remove Line ${i + 1}`} data-testid={`new-invoice-remove-line-${i}`}>Remove Line</button>
                 </div>
                 {errors.amount && <p className="col-span-2 md:col-span-6 text-equine-clay text-sm">{errors.amount}</p>}
                 {[['service_from', 'Service from (optional override)'], ['service_through', 'Service through (optional override)']].map(([field, title]) => {
@@ -768,7 +768,7 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
             );
           })}
           <div className="md:col-span-4 flex items-center justify-between gap-3 flex-wrap">
-            <button type="button" onClick={() => setLines([...lines, emptyLine()])} className="text-sm text-equine-inkMuted underline" data-testid="new-invoice-add-line">Add a line</button>
+            <button type="button" onClick={() => setLines([...lines, emptyLine()])} className="text-sm text-equine-inkMuted underline" data-testid="new-invoice-add-line">Add a Line</button>
             <div className="text-sm text-equine-inkMuted" data-testid="new-invoice-subtotal">Line subtotal {subtotal === null ? "—" : money(subtotal)}</div>
           </div>
           <textarea value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Notes to the owner (optional)" rows={2} className={`${input} md:col-span-4`} data-testid="new-invoice-notes" />
@@ -777,8 +777,8 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
             disabled={!recovery.ready || saving || Boolean(pendingCreate)} />}
           {error && <div className="md:col-span-4 text-sm text-equine-clay" role="alert" data-testid="new-invoice-error">{error}</div>}
           <div className="md:col-span-4 flex flex-wrap items-center gap-3">
-            {!draftOnly && <button type="submit" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate) || !payersAvailable || missingPayerSelection} className="btn-primary text-sm disabled:opacity-50" data-testid="new-invoice-send">{saving ? "Working…" : "Send invoice"}</button>}
-            <button type="button" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate) || !payersAvailable || missingPayerSelection} onClick={() => submit("draft")} className="btn-secondary text-sm disabled:opacity-50" data-testid="new-invoice-submit">Save draft</button>
+            {!draftOnly && <button type="submit" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate) || !payersAvailable || missingPayerSelection} className="btn-primary text-sm disabled:opacity-50" data-testid="new-invoice-send">{saving ? "Working…" : "Send Invoice"}</button>}
+            <button type="button" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate) || !payersAvailable || missingPayerSelection} onClick={() => submit("draft")} className="btn-secondary text-sm disabled:opacity-50" data-testid="new-invoice-submit">Save Draft</button>
             {!draftOnly && attachmentRefs.length > 0 && <p className="text-sm basis-full">Send saves this draft first, then asks you to review its attachments and recipient. Nothing is shared before you approve.</p>}
             <span className="text-sm text-equine-inkMuted basis-full sm:basis-auto">{draftOnly ? "Preparation only. An authorized issuer must review and send this draft; it is not visible to the payer yet." : "A draft is not visible to the owner until you send it."}</span>
           </div>
@@ -850,7 +850,7 @@ function BillingWorkspace({ user }) {
     activeSends.current.add(inv.id);
     setSending((prev) => ({ ...prev, [inv.id]: true }));
     // Retain the same command after a lost response; a later deliberate
-    // Send again starts a new command only once a receipt was obtained.
+    // Send Again starts a new command only once a receipt was obtained.
     let submitted = false;
     const body = previousAttempt || { request_id: sendRequestId(), ...(issueDate ? { issue_date: issueDate } : {}), ...(dueDate ? { due_date: dueDate } : {}),
       ...(attachmentReviewHash ? { attachment_review_hash: attachmentReviewHash } : {}),
@@ -936,7 +936,7 @@ function BillingWorkspace({ user }) {
       {/* Barn Connect status (routes/billing.py): hidden for roles the backend refuses. */}
       <ConnectStatusPanel surface="barn" testid="barn-connect-status" className="!mb-8" />
 
-      {Object.keys(sendDraft).length > 0 && <div className="mb-4 rounded-lg border border-equine-hairline p-3 text-sm" role="status">An invoice notification outcome needs confirmation. Choose Check original Send receipt to look up the recorded outcome. Eligible unpaid invoices also offer Retry original Send.
+      {Object.keys(sendDraft).length > 0 && <div className="mb-4 rounded-lg border border-equine-hairline p-3 text-sm" role="status">An invoice notification outcome needs confirmation. Choose Check Original Send Receipt to look up the recorded outcome. Eligible unpaid invoices also offer Retry Original Send.
         <RecoveryStatus recovery={sendRecovery} />
       </div>}
       <NewInvoiceForm onCreated={load} onSendInvoice={send} catalogVersion={catalogVersion} />

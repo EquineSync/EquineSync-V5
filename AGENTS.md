@@ -2,7 +2,7 @@
 
 This repository is worked on by Claude and ChatGPT at the same time, under rules the founder approved on 21 Nov 2026. **Read [`docs/AGENT_WORKING_RULES.md`](docs/AGENT_WORKING_RULES.md) before starting any work**: it covers the board (GitHub issues), claiming an item, the handoff to the lead, and the test, copy, privacy and machine rules.
 
-The setup notes below follow `CLAUDE.md`, with three corrections checked on 21 Nov 2026: the `.env` file lives in `backend/`, the local MongoDB binds to localhost only, and the gate needs `--pytest-output`.
+The setup notes below follow `CLAUDE.md`, with corrections checked on 21 Nov 2026: the `.env` file lives in `backend/`, and the local MongoDB binds to localhost only. A third, that the gate needs `--pytest-output`, is now in `CLAUDE.md` too, and the known-failure gate section is the same in both.
 
 ---
 
@@ -101,17 +101,25 @@ locally when MongoDB is unreachable, but fail the whole run in CI
 
 ### Known-failure gate
 
-CI does not fail the backend job on pytest's exit code. It runs the full
-non-live suite, then `backend/tests/ci_known_failure_gate.py` compares the
-JUnit output against the reviewed baseline in
-`backend/tests/ci_known_failure_baseline.json`. Known failures may remain;
-new failures, new errors, reduced collection, or inventory drift fail the job.
+CI does not fail the backend job on pytest's exit code. It runs the non-live
+suite in eight shards (`backend/scripts/ci_shards.py split`), merges their
+reports (`ci_shards.py merge`, which refuses a missing shard), then
+`backend/tests/ci_known_failure_gate.py` compares the result against the
+reviewed baseline in `backend/tests/ci_known_failure_baseline.json`. The job
+fails on a failure or error in a node the baseline doesn't list, on lower
+collection counts, on a larger live allowlist, on more skipped tests than the
+baseline records, or when the JUnit and pytest totals disagree (`evaluate` in
+the gate script). The gate is skipped on draft pull requests (job
+`backend-tests` in `.github/workflows/ci.yml`). A shard cancelled by a newer
+push leaves its report missing, so that run's gate fails without any test
+having failed.
 
 The gate has six required arguments (`--baseline`, `--junit`,
 `--collect-log`, `--live-collect-log`, `--not-live-collect-log`,
-`--pytest-output`);
-`--pytest-exit-code-file` and `--summary-output` are optional. To reproduce
-CI's evaluation locally, produce the same inputs CI does, then run the gate:
+`--pytest-output`); `--pytest-exit-code-file` and `--summary-output` are
+optional. `--pytest-output` is pytest's terminal output, and its last line
+must be pytest's final summary line. To reproduce CI's evaluation locally,
+produce the same inputs CI does, then run the gate:
 
 ```bash
 python -m pytest backend/tests --collect-only -q 2>&1 | tee collect.log
@@ -128,15 +136,24 @@ python backend/tests/ci_known_failure_gate.py \
   --pytest-output pytest-output.txt
 ```
 
-**The baseline is stale.** `ci_known_failure_baseline.json` records
-`baseline_commit` `eebcc2d7784938f2dca1d2254f4ee067743a540c`, generated
-2026-09-01T22:10:17Z (1358 non-live selected, 298 failed, 0 errors). Since
-then `main` has moved on (44 commits as of 2026-09-07, changing 56 files
-under `backend/tests`), and the baseline file has only been adjusted by hand
-(see its `baseline_count_adjustments`). Expect a local gate run to report nodes as
-resolved since baseline or count drift that is not caused by your change.
-The baseline must never be expanded automatically; see the expansion policy
-in the JSON file and in `backend/tests/README.md`.
+**The baseline lists no known failures.** `ci_known_failure_baseline.json`
+was generated 2026-09-01T22:10:17Z at `baseline_commit`
+`eebcc2d7784938f2dca1d2254f4ee067743a540c` with 298 failures, and has since
+been changed only by hand (see its `baseline_count_adjustments`). A cleanup
+on 2026-09-14 took it to zero:
+- 102 nodes that already passed on `main` were removed;
+- 15 were fixed, then removed;
+- the last 141, Build-Next / RF18 / RF19 evidence assertions that need
+  closure packages produced in EquineSync-V4 and never imported into V5,
+  moved to the live allowlist under founder decision FD-2026-09-14-02. They
+  are deselected from CI, not fixed.
+
+Its counts now read 3222 collected, 1892 non-live selected, 1330 live
+deselected, 1892 passed, and 0 failed, errors and skipped. Because the
+baseline records no skipped tests, a local run in which any test skips (for
+example, with MongoDB unreachable or not a replica set) fails the gate even
+when nothing failed. The baseline must never be expanded automatically; see
+the expansion policy in the JSON file and in `backend/tests/README.md`.
 
 ### Sandbox without MongoDB: fixed ~280s startup cost
 

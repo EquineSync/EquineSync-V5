@@ -3,10 +3,13 @@
  *
  * Uses the EXISTING `POST /api/auth/login` and `POST /api/auth/mfa/verify`
  * (no separate admin auth backend, no admin password store). P01-C
- * (ADM-003 part 1): when the account has a second factor the page asks for
- * the code and completes the challenge; after sign-in it honours a safe
- * internal `?redirect=` (the path AdminLayout sends when an unauthenticated
- * visit is bounced here). This page never creates a remembered device.
+ * (ADM-003 part 1): when the account has a second factor the code is asked
+ * for on its own page, /admin/portal/login/verify (AdminLoginVerify.jsx),
+ * which gets the challenge and the safe redirect in router state only;
+ * after sign-in it honours a safe internal `?redirect=` (the path
+ * AdminLayout sends when an unauthenticated visit is bounced here). An
+ * expired, spent (401 "Sign in again") or locked (423) challenge comes back
+ * here with the message. Neither page ever creates a remembered device.
  * Since P01-D (decision D-03) the server ignores a saved device token for a
  * platform-role account and always challenges; the earlier note that the
  * server "may accept" a forwarded device token is historical.
@@ -32,31 +35,29 @@ import { isPlatformAdmin } from "../../lib/permissions";
 import { signInAgainText } from "../../lib/privilegedSession";
 import AdminForbidden from "./AdminForbidden";
 import { PasswordInput } from "../../components/PasswordInput";
+import { challengeEndedNotice, signInErrorText as errorMessage } from "../../lib/signInCodeStep";
 
 export const ADMIN_HOME = "/admin/portal/dashboard";
-const ADMIN_LOGIN = "/admin/portal/login";
+export const ADMIN_LOGIN = "/admin/portal/login";
+export const ADMIN_LOGIN_VERIFY = "/admin/portal/login/verify";
 // A redirect is honoured only when it is a plain path inside the portal:
 // no scheme, no host (so no "//"), no dot segments, no query or fragment,
-// and not the login page itself. Anything else lands on the dashboard.
+// and not the login page itself or its code page. Anything else lands on the dashboard.
 const SAFE_REDIRECT = /^\/admin\/portal(?:\/[A-Za-z0-9_-]+)*\/?$/;
 
 export function safeRedirectTarget(raw) {
   if (typeof raw !== "string" || !raw) return ADMIN_HOME;
   if (!SAFE_REDIRECT.test(raw) || raw.startsWith("//")) return ADMIN_HOME;
   const normalised = raw.length > 1 ? raw.replace(/\/+$/, "") : raw;
-  if (normalised === ADMIN_LOGIN || normalised === "/admin/portal") return ADMIN_HOME;
+  if (normalised === ADMIN_LOGIN || normalised.startsWith(`${ADMIN_LOGIN}/`) || normalised === "/admin/portal") return ADMIN_HOME;
   return normalised;
 }
 
-function errorMessage(err) {
-  const d = err?.response?.data?.detail;
-  if (typeof d === "string") return d;
-  if (Array.isArray(d)) return d.map((x) => x?.msg).filter(Boolean).join(", ") || "Sign in failed";
-  return "Sign in failed";
-}
+export const ADMIN_INPUT_CLASS =
+  "mt-2 w-full rounded-lg bg-equinesync-dark/60 border border-white/10 px-3.5 py-2.5 text-[14px] text-equinesync-onDark placeholder-equinesync-onDark/55 focus:outline-none focus:border-equinesync-lilac/40";
 
 export default function AdminLogin() {
-  const { login, verifyMfa, logout, user, loading: authLoading } = useAuth();
+  const { login, logout, user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const target = useMemo(
@@ -65,9 +66,8 @@ export default function AdminLogin() {
   );
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [mfa, setMfa] = useState(null); // { challenge } while the second factor is pending
-  const [code, setCode] = useState("");
-  const [err, setErr] = useState("");
+  // A code step whose challenge expired, was spent or locked comes back here with the server's text.
+  const [err, setErr] = useState(() => challengeEndedNotice(location.state));
   const [submitting, setSubmitting] = useState(false);
 
   // The server's verdict on the current sign-in, as /auth/me or the sign-in
@@ -99,29 +99,11 @@ export default function AdminLogin() {
     setSubmitting(false);
   };
 
-  // Abandon the challenge. Not while a verification is in flight: that request
-  // still owns the session it may establish, so the code step stays until it
-  // settles (Codex R-415-01).
-  const startOver = () => {
-    if (submitting) return;
-    setMfa(null);
-    setCode("");
-    setErr("");
-  };
-
   const submit = async (e) => {
     if (e?.preventDefault) e.preventDefault();
     setErr("");
     setSubmitting(true);
     try {
-      if (mfa) {
-        // Second step. This page never creates a remembered device (it passes
-        // remember_device=false); the server never accepts one for a platform
-        // role (D-03 (2)).
-        const u = await verifyMfa(mfa.challenge, code.trim(), false);
-        finish(u);
-        return;
-      }
       if (refusedCode) {
         // End the refused sign-in first (refresh token and privileged session
         // revoked server-side), so the sign-in below is a fresh session. A
@@ -135,51 +117,45 @@ export default function AdminLogin() {
       }
       const u = await login(email, password);
       if (u?.mfa_required) {
-        // The account has a second factor; no session yet.
-        setMfa({ challenge: u.challenge });
-        setCode("");
+        // The account has a second factor; no session yet. The code is asked
+        // for on its own page, which gets the challenge and where to go after
+        // in router state only (never the URL or storage). It takes this
+        // entry's place, so Back from it, or from where the sign-in lands,
+        // reaches the page before sign-in; Start over is the way back here.
         setSubmitting(false);
+        navigate(ADMIN_LOGIN_VERIFY, { replace: true, state: { challenge: u.challenge, redirect: target } });
         return;
       }
       finish(u);
     } catch (err2) {
-      const status = err2?.response?.status;
-      const msg = errorMessage(err2);
-      // An expired or spent challenge (401 "Sign in again") or a locked challenge
-      // (423) cannot be retried with another code: back to the first step.
-      if (mfa && (status === 423 || msg === "Sign in again")) {
-        setMfa(null);
-        setCode("");
-      }
-      setErr(msg);
+      setErr(errorMessage(err2));
       setSubmitting(false);
     }
   };
 
-  const inputClass =
-    "mt-2 w-full rounded-lg bg-equinesync-graphite/60 border border-white/10 px-3.5 py-2.5 text-[14px] text-equinesync-frost placeholder-equinesync-frost/55 focus:outline-none focus:border-equinesync-lilac/40";
+  const inputClass = ADMIN_INPUT_CLASS;
 
   return (
     <div
-      className="min-h-screen bg-equinesync-graphite text-equinesync-frost flex items-center justify-center px-4"
+      className="min-h-screen bg-equinesync-dark text-equinesync-onDark flex items-center justify-center px-4"
       data-testid="admin-login-page"
     >
       <div className="w-full max-w-md">
         <div className="text-center mb-8">
           <div
-            className="w-12 h-12 mx-auto rounded-full bg-equinesync-slate flex items-center justify-center"
+            className="w-12 h-12 mx-auto rounded-full bg-equinesync-darkLift flex items-center justify-center"
             aria-hidden="true"
           >
             <ShieldCheck className="w-5 h-5 text-equinesync-lilac" strokeWidth={1.6} />
           </div>
-          <div className="mt-5 text-[10px] tracking-[0.36em] text-equinesync-lilac">
+          <div className="mt-5 text-[14px] tracking-[0.36em] text-equinesync-lilac">
             EquineSync
           </div>
           {/* Its own colour: the global h1 rule sets --ink (dark), which measured 1.08:1 on this graphite page. */}
-          <h1 className="mt-2 font-display text-3xl tracking-tight font-medium text-equinesync-frost">
+          <h1 className="mt-2 font-display text-3xl tracking-tight font-medium text-equinesync-onDark">
             Admin Portal
           </h1>
-          <p className="mt-3 text-[13px] text-equinesync-frost/60 max-w-sm mx-auto">
+          <p className="mt-3 text-[14px] text-equinesync-onDark/60 max-w-sm mx-auto">
             Platform administration access. Standard barn-admin accounts
             cannot sign in here — only users with a platform role.
           </p>
@@ -188,99 +164,59 @@ export default function AdminLogin() {
         <form
           onSubmit={submit}
           data-testid="admin-login-form"
-          className="rounded-2xl bg-equinesync-slate/40 backdrop-blur p-6 border border-white/5 space-y-4"
+          className="rounded-2xl bg-equinesync-darkLift/40 backdrop-blur p-6 border border-white/5 space-y-4"
         >
-          {refusedCode && !mfa && (
+          {refusedCode && (
             <div role="status" data-testid="admin-login-reauth" data-code={refusedCode}
-                 className="rounded-lg border border-equinesync-lilac/30 bg-equinesync-graphite/40 px-3.5 py-3 text-[13px] text-equinesync-frost/80">
+                 className="rounded-lg border border-equinesync-lilac/30 bg-equinesync-dark/40 px-3.5 py-3 text-[14px] text-equinesync-onDark/80">
               {signInAgainText(refusedCode, "Your current sign-in cannot use the admin portal.")} Sign in again with your
               password and a code from your authenticator app; the current sign-in ends when you do.
             </div>
           )}
-          {!mfa && (
-            <>
-              <div>
-                <label
-                  htmlFor="admin-login-email"
-                  className="text-[11px] tracking-[0.22em] uppercase text-equinesync-frost/60"
-                >
-                  Work email
-                </label>
-                <input
-                  id="admin-login-email"
-                  type="email"
-                  required
-                  autoFocus
-                  autoComplete="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  data-testid="admin-login-email"
-                  className={inputClass}
-                  placeholder="you@equinesync.app"
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="admin-login-password"
-                  className="text-[11px] tracking-[0.22em] uppercase text-equinesync-frost/60"
-                >
-                  Password
-                </label>
-                <PasswordInput
-                  id="admin-login-password"
-                  toggleClassName="text-equinesync-frost/70 hover:text-equinesync-frost"
-                  required
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  data-testid="admin-login-password"
-                  className={inputClass}
-                  placeholder="••••••••"
-                />
-              </div>
-            </>
-          )}
-
-          {mfa && (
-            <div data-testid="admin-login-mfa">
-              <label
-                htmlFor="admin-login-mfa-code"
-                className="text-[11px] tracking-[0.22em] uppercase text-equinesync-frost/60"
-              >
-                Authenticator code
-              </label>
-              <input
-                id="admin-login-mfa-code"
-                type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                required
-                autoFocus
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                data-testid="admin-login-mfa-code"
-                className={inputClass}
-                placeholder="6 digits, or a recovery code"
-              />
-              <div className="mt-2 text-[12px] text-equinesync-frost/60">
-                Lost the app? A recovery code works once.{" "}
-                <button
-                  type="button"
-                  onClick={startOver}
-                  disabled={submitting}
-                  data-testid="admin-login-mfa-back"
-                  className="underline text-equinesync-lilac hover:text-equinesync-frost disabled:opacity-60 disabled:no-underline"
-                >
-                  Start over
-                </button>
-              </div>
-            </div>
-          )}
+          <div>
+            <label
+              htmlFor="admin-login-email"
+              className="text-[14px] tracking-[0.22em] uppercase text-equinesync-onDark/60"
+            >
+              Work email
+            </label>
+            <input
+              id="admin-login-email"
+              type="email"
+              required
+              autoFocus
+              autoComplete="username"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              data-testid="admin-login-email"
+              className={inputClass}
+              placeholder="you@equinesync.app"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="admin-login-password"
+              className="text-[14px] tracking-[0.22em] uppercase text-equinesync-onDark/60"
+            >
+              Password
+            </label>
+            <PasswordInput
+              id="admin-login-password"
+              toggleClassName="text-equinesync-onDark/70 hover:text-equinesync-onDark"
+              required
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              data-testid="admin-login-password"
+              className={inputClass}
+              placeholder="••••••••"
+            />
+          </div>
 
           {err && (
             <div
               data-testid="admin-login-error"
-              className="rounded-lg border border-white/10 bg-equinesync-graphite/60 px-3.5 py-2.5 text-[12.5px] text-equinesync-frost/85 inline-flex items-center gap-2"
+              className="rounded-lg border border-white/10 bg-equinesync-dark/60 px-3.5 py-2.5 text-[14px] text-equinesync-onDark/85 inline-flex items-center gap-2"
             >
               <AlertOctagon className="w-3.5 h-3.5 text-equinesync-lilac" />
               {err}
@@ -289,20 +225,20 @@ export default function AdminLogin() {
 
           <button
             type="submit"
-            disabled={submitting || (mfa && !code.trim())}
+            disabled={submitting}
             data-testid="admin-login-submit"
-            className="w-full rounded-lg bg-equinesync-lilac text-equinesync-graphite font-medium px-4 py-2.5 text-[13px] tracking-wide hover:bg-equinesync-lilac/90 disabled:opacity-60"
+            className="w-full rounded-lg bg-equinesync-lilac text-equinesync-onLilac font-medium px-4 py-2.5 text-[14px] tracking-wide hover:bg-equinesync-lilac/90 disabled:opacity-60"
           >
-            {submitting ? "Signing in…" : mfa ? "Verify code" : "Sign in to Admin Portal"}
+            {submitting ? "Signing in…" : "Sign in to Admin Portal"}
           </button>
         </form>
 
-        <div className="mt-6 text-center text-[11.5px] tracking-wide text-equinesync-frost/60">
+        <div className="mt-6 text-center text-[14px] tracking-wide text-equinesync-onDark/60">
           Not a platform admin?{" "}
           <a
             href="/login"
             data-testid="admin-login-customer-link"
-            className="text-equinesync-lilac hover:text-equinesync-frost"
+            className="text-equinesync-lilac hover:text-equinesync-onDark"
           >
             Customer sign-in →
           </a>

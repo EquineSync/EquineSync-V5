@@ -546,7 +546,7 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                 others = await db.recurring_charges.find(barn_filter(user, {"horse_id": body.horse_id, "active": True}), {"_id": 0, "items": 1}).to_list(length=201)
                 if len(others)>200 or any(item.get('catalog_item_id') in board_ids for existing in others for item in existing.get('items', [])):
                     await db.horses.update_one(barn_filter(user, {"id": body.horse_id, "board_move_command.id": board_claim}), {"$set": {"board_move_command": None}})
-                    raise HTTPException(409, "This horse already has a board charge; use Move board level to change it")
+                    raise HTTPException(409, "This horse already has a board charge; use Move Board Level to change it")
         await db.recurring_charges.insert_one(stamp_creation(doc))
         if board_claim:
             await db.horses.update_one(barn_filter(user, {"id": body.horse_id, "board_move_command.id": board_claim}), {"$set": {"board_move_command": None}})

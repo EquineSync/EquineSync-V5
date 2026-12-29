@@ -31,7 +31,7 @@ test("every template's agreement text can be reached, not only the first five", 
   wire(7);
   await show();
   expect(screen.getAllByTestId("agreement-text")).toHaveLength(5);
-  fireEvent.click(screen.getByRole("button", { name: "Show all 7 templates" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show All 7 Templates" }));
   expect(screen.getAllByTestId("agreement-text")).toHaveLength(7);
 });
 
@@ -40,7 +40,7 @@ const refresh = async () => { await act(async () => { fireEvent.click(screen.get
 test("once the list is open there is nothing to close it with", async () => {
   wire(7);
   await show();
-  fireEvent.click(screen.getByRole("button", { name: "Show all 7 templates" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show All 7 Templates" }));
   expect(within(screen.getByText("Template 1").closest("div.space-y-3")).queryAllByRole("button")).toHaveLength(0);
 });
 
@@ -69,7 +69,7 @@ test("every request can be reached too", async () => {
   wire(1, 7);
   await show();
   expect(screen.queryByText("Request 7")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Show all 7 requests" }));
+  fireEvent.click(screen.getByRole("button", { name: "Show All 7 Requests" }));
   expect(screen.getByText("Request 7")).toBeInTheDocument();
 });
 
@@ -140,7 +140,7 @@ test.each([
   expect(requestButton()).not.toHaveAccessibleDescription();
   expect(screen.getByLabelText("t1")).toBeInTheDocument();
   fireEvent.click(requestButton());
-  expect(screen.getByRole("dialog", { name: "Create document request" })).toHaveTextContent("t1");
+  expect(screen.getByRole("dialog", { name: "Create Document Request" })).toHaveTextContent("t1");
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -191,5 +191,5 @@ test("five templates or fewer need no button", async () => {
   wire(5);
   await show();
   expect(screen.getAllByTestId("agreement-text")).toHaveLength(5);
-  expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Show All/ })).toBeNull();
 });

@@ -5,6 +5,8 @@ import Settings from "./Settings";
 import PrivateDrafts from "./PrivateDrafts";
 import { activeBarn, api } from "../lib/api";
 import { decryptDraft, encryptDraft, importDraftKey } from "../lib/protectedDraftJournal";
+import { SETUP_ROUTE } from "../lib/roleLanding";
+import { getRoleNavigation } from "../lib/roleNavigation";
 
 let mockUser;
 let mockRealRecovery = false;
@@ -24,6 +26,7 @@ jest.mock("../components/MyQuietHoursCard", () => ({ __esModule: true, default: 
 jest.mock("../components/OwnerUpdateEmailCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/SmsProofCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/PushProofCard", () => ({ __esModule: true, default: () => null }));
+jest.mock("../components/PhoneNotificationsCard", () => ({ __esModule: true, default: () => <div data-testid="phone-notifications-card-mock" /> }));
 jest.mock("../components/PrivateCustodyControls", () => ({ __esModule: true, default: () => null }));
 jest.mock("../hooks/useProtectedDraft", () => options => mockRealRecovery
   ? jest.requireActual("../hooks/useProtectedDraft").default(options) : ({
@@ -82,6 +85,90 @@ test.each([["admin", "no"], ["barn_manager", "no"], ["trainer", "no"], ["groom",
     expect(cards[0]).toHaveAttribute("data-offers-only", offersOnly);
   });
 
+// FF-01-R008 clause 1: the card shows where the menu shows Setup: a setup role in this barn (admin, barn_owner and
+// barn_manager, the roles GET /onboarding/readiness and POST /onboarding/reset admit: BN16B_SETUP_ACCESS_ROLES in
+// routes/onboarding.py), and not a platform account with no barn chosen, whose menu is the platform one. Every other
+// role that may open Settings (accountSettings in App.js) gets no card.
+const SETTINGS_ROLES = ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student", "horse_owner", "parent",
+  "rider", "service_provider", "veterinarian", "farrier"];
+const SETUP_ROLES = ["admin", "barn_owner", "barn_manager"];
+
+test.each(SETTINGS_ROLES.map(role => [role, SETUP_ROLES.includes(role)]))("the Re-Open Setup card for %s: %p", async (role, shown) => {
+  mockUser = { id: "u", barn_id: "barn", role };
+  await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
+  expect(screen.queryAllByTestId("reopen-setup")).toHaveLength(shown ? 1 : 0);
+  expect(screen.queryAllByRole("heading", { name: "Re-Open Barn Setup Wizard" })).toHaveLength(shown ? 1 : 0);
+});
+
+test("a platform account working in a barn where it holds a setup role gets the Re-Open Setup card", async () => {
+  mockUser = { id: "u", barn_id: "barn", role: "admin", platform_role: "super_admin" };
+  const active = jest.spyOn(activeBarn, "get").mockReturnValue("barn");
+  try {
+    await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
+    expect(screen.getByTestId("reopen-setup")).toBeInTheDocument();
+  } finally {
+    active.mockRestore();
+  }
+});
+
+test("a platform account with no barn chosen gets no Re-Open Setup card", async () => {
+  mockUser = { id: "u", barn_id: "barn", role: "admin", platform_role: "super_admin" };
+  const active = jest.spyOn(activeBarn, "get").mockReturnValue(null);
+  try {
+    await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
+    expect(screen.queryByTestId("reopen-setup")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Re-Open Barn Setup Wizard" })).toBeNull();
+  } finally {
+    active.mockRestore();
+  }
+});
+
+// One rule for the card and the menu: for every role that may open Settings, the card shows exactly where
+// getRoleNavigation offers the setup route, so the two cannot drift apart.
+test.each([["a barn member", undefined, null, SETUP_ROLES], ["a platform account in a chosen barn", "super_admin", "barn", SETUP_ROLES],
+  ["a platform account with no barn chosen", "super_admin", null, []]])("the Re-Open Setup card shows where the menu shows Setup, for %s",
+  async (_who, platformRole, chosenBarn, expected) => {
+    const active = jest.spyOn(activeBarn, "get").mockReturnValue(chosenBarn);
+    try {
+      const rows = [];
+      for (const role of SETTINGS_ROLES) {
+        mockUser = { id: "u", barn_id: "barn", role, ...(platformRole ? { platform_role: platformRole } : {}) };
+        let view;
+        await act(async () => { view = render(<MemoryRouter><Settings /></MemoryRouter>); });
+        const card = screen.queryAllByTestId("reopen-setup").length === 1;
+        const menu = getRoleNavigation(mockUser).some(section => section.items.some(entry => entry.to === SETUP_ROUTE));
+        rows.push({ role, card, menu });
+        view.unmount();
+      }
+      expect(rows.filter(row => row.card !== row.menu)).toEqual([]);
+      expect(rows.filter(row => row.card).map(row => row.role)).toEqual(expected);
+    } finally {
+      active.mockRestore();
+    }
+  });
+
+test("a barn manager's Re-Open Setup resets setup and opens the setup route", async () => {
+  mockUser = { id: "u", barn_id: "barn", role: "barn_manager" };
+  api.post.mockResolvedValue({ data: { ok: true } });
+  await act(async () => {
+    render(<MemoryRouter initialEntries={["/settings"]}><Routes>
+      <Route path="/settings" element={<Settings />} />
+      <Route path={SETUP_ROUTE} element={<div data-testid="setup-page" />} />
+    </Routes></MemoryRouter>);
+  });
+  await act(async () => { fireEvent.click(screen.getByTestId("reopen-setup")); });
+  expect(api.post).toHaveBeenCalledWith("/onboarding/reset");
+  expect(await screen.findByTestId("setup-page")).toBeInTheDocument();
+});
+
+test("Settings leads to Your Data and Delete Account by the names the Privacy Policy gives", async () => {
+  mockUser = { id: "u", barn_id: "barn", role: "horse_owner" };
+  await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
+  expect(screen.getByRole("heading", { name: "Your Data" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Download Your Data" })).toHaveAttribute("href", "/settings/your-data");
+  expect(screen.getByRole("link", { name: "Delete Account" })).toHaveAttribute("href", "/settings/your-data");
+});
+
 test("a barn manager saves and reloads the paperwork renewal interval from Settings", async () => {
   mockUser = { id: "manager", barn_id: "barn", role: "barn_manager" };
   let storedDays = 365;
@@ -107,7 +194,7 @@ test("a barn manager saves and reloads the paperwork renewal interval from Setti
   const openSettings = () => render(<MemoryRouter><Settings /></MemoryRouter>);
   const saveInterval = async (days, sourceVersion, call) => {
     const input = await screen.findByRole("spinbutton", { name: "Paperwork renewal days" });
-    const save = screen.getByRole("button", { name: "Save paperwork renewal" });
+    const save = screen.getByRole("button", { name: "Save Paperwork Renewal" });
     fireEvent.change(input, { target: { value: String(days) } });
     await waitFor(() => expect(save).toBeEnabled());
     fireEvent.click(save);
@@ -175,7 +262,7 @@ test("a barn manager can save 730 again after a yearly reset without reopening S
   const choices = [730, 365, 730];
   for (const [index, days] of choices.entries()) {
     fireEvent.change(input, { target: { value: String(days) } });
-    const save = await screen.findByRole("button", { name: "Save paperwork renewal" });
+    const save = await screen.findByRole("button", { name: "Save Paperwork Renewal" });
     await waitFor(() => expect(save).toBeEnabled());
     fireEvent.click(save);
     await waitFor(() => expect(storedDays).toBe(days));
@@ -198,12 +285,12 @@ test("Settings hides paperwork renewal when its server offer is off", async () =
   });
   await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
   expect(screen.getByTestId("barn-clock-card")).toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "Paperwork renewal" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Save paperwork renewal" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Paperwork Renewal" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Save Paperwork Renewal" })).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
 
-test("Open editor returns a paperwork renewal draft to Settings in the current manager and barn scope", async () => {
+test("Open Editor returns a paperwork renewal draft to Settings in the current manager and barn scope", async () => {
   mockUser = { id: "manager", barn_id: "acct_owner_manager", role: "horse_owner" };
   const active = jest.spyOn(activeBarn, "get").mockReturnValue("active-barn");
   try {
@@ -223,7 +310,7 @@ test("Open editor returns a paperwork renewal draft to Settings in the current m
       <Route path="/account/private-drafts" element={<PrivateDrafts />} />
       <Route path="/settings" element={<Settings />} />
     </Routes></MemoryRouter>);
-    const link = await screen.findByRole("link", { name: "Open editor" });
+    const link = await screen.findByRole("link", { name: "Open Editor" });
     fireEvent.click(link);
     expect(await screen.findByRole("spinbutton", { name: "Paperwork renewal days" })).toHaveValue(730);
     const scope = { _expectedUser: "manager", _expectedBarn: "active-barn" };
@@ -250,7 +337,7 @@ describe("paperwork renewal recovery lifecycle", () => {
   });
   const serviceError = status => ({ response: { status } });
   const renderSettings = () => render(<MemoryRouter initialEntries={["/settings"]}><Settings /></MemoryRouter>);
-  const saveButton = () => screen.queryByRole("button", { name: "Save paperwork renewal" });
+  const saveButton = () => screen.queryByRole("button", { name: "Save Paperwork Renewal" });
   const expectSaveUnavailable = () => { if (saveButton()) expect(saveButton()).toBeDisabled(); };
   const receiptConfig = { _expectedUser: "manager", _expectedBarn: "barn" };
   let originals;
@@ -323,7 +410,7 @@ describe("paperwork renewal recovery lifecycle", () => {
       }
       await act(async () => { renderSettings(); });
       expect(screen.getByTestId("barn-clock-card")).toBeInTheDocument();
-      expect(screen.queryByRole("heading", { name: "Paperwork renewal" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Paperwork Renewal" })).not.toBeInTheDocument();
       expect([...api.get.mock.calls, ...api.post.mock.calls, ...api.put.mock.calls]
         .filter(([url]) => url.startsWith("/recovery-drafts"))).toEqual([]);
     },
@@ -359,7 +446,7 @@ describe("paperwork renewal recovery lifecycle", () => {
       expectSaveUnavailable();
       fireEvent.click(retry);
       const next = await waitFor(() => {
-        const action = screen.queryByRole("button", { name: "Continue with my entry" }) || saveButton();
+        const action = screen.queryByRole("button", { name: "Continue With My Entry" }) || saveButton();
         expect(action).toBeEnabled();
         return action;
       });
@@ -413,7 +500,7 @@ describe("paperwork renewal recovery lifecycle", () => {
     const input = await screen.findByRole("spinbutton", { name: "Paperwork renewal days" });
     fireEvent.change(input, { target: { value: "540" } });
     fireEvent.click(saveButton());
-    await screen.findByRole("button", { name: "Check action receipt" });
+    await screen.findByRole("button", { name: "Check Action Receipt" });
     expect(await screen.findByText("The save reply was lost.")).toBeInTheDocument();
     const submissions = api.post.mock.calls.filter(([url]) => url === save);
     expect(submissions).toHaveLength(1);
@@ -450,15 +537,15 @@ describe("paperwork renewal recovery lifecycle", () => {
       <Route path="/settings" element={<Settings />} />
     </Routes></MemoryRouter>);
     await screen.findByText(/no accessible active drafts/i);
-    expect(screen.queryByRole("link", { name: "Open editor" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open Editor" })).not.toBeInTheDocument();
     expect(api.post).toHaveBeenCalledTimes(postCount);
     fireEvent.click(await screen.findByRole("button", { name: /(?:find|check|recover).*this device/i }));
-    fireEvent.click(await screen.findByRole("link", { name: "Open editor" }));
-    const check = await screen.findByRole("button", { name: "Check action receipt" });
+    fireEvent.click(await screen.findByRole("link", { name: "Open Editor" }));
+    const check = await screen.findByRole("button", { name: "Check Action Receipt" });
     expect(checkReceipt).not.toHaveBeenCalled();
     expectSaveUnavailable();
     fireEvent.click(check);
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Check action receipt" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Check Action Receipt" })).not.toBeInTheDocument());
     expect(api.get).toHaveBeenCalledWith(`${save}/${submitted.request_id}`, receiptConfig);
     expect(checkReceipt).toHaveBeenCalledTimes(1);
     const recoveryOpens = api.post.mock.calls.slice(postCount).filter(([url]) => url === open);
@@ -481,10 +568,10 @@ describe("paperwork renewal recovery lifecycle", () => {
       <Route path="/account/private-drafts" element={<PrivateDrafts />} />
       <Route path="/settings" element={<Settings />} />
     </Routes></MemoryRouter>);
-    const link = await screen.findByRole("link", { name: "Open editor" });
+    const link = await screen.findByRole("link", { name: "Open Editor" });
     expect(api.post).not.toHaveBeenCalled();
     fireEvent.click(link);
-    const check = await screen.findByRole("button", { name: "Check action receipt" });
+    const check = await screen.findByRole("button", { name: "Check Action Receipt" });
     expect(api.post).toHaveBeenCalledWith(open, expect.objectContaining({ draft_id: binding.draft_id }), receiptConfig);
     expect(checkReceipt).not.toHaveBeenCalled();
     expectSaveUnavailable();
@@ -492,11 +579,20 @@ describe("paperwork renewal recovery lifecycle", () => {
     await screen.findByText(/still awaiting a verified receipt/);
     await waitFor(() => expect(check).toBeEnabled());
     fireEvent.click(check);
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Check action receipt" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Check Action Receipt" })).not.toBeInTheDocument());
     expect(api.get.mock.calls.filter(([url]) => url.startsWith(`${save}/`))).toEqual([
       [`${save}/${requestId}`, receiptConfig], [`${save}/${requestId}`, receiptConfig],
     ]);
     expect(api.post.mock.calls.some(([url]) => url === save)).toBe(false);
     expectSaveUnavailable();
   });
+});
+
+// Phone notifications PR 1: everyone may get notices on their phone, so the card is on Settings for every role. It
+// shows nothing until GET /notifications/phone answers, which it doesn't while COMMS_FEATURES omits phone_notifications.
+test.each(["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student", "horse_owner", "rider", "parent",
+  "veterinarian", "farrier"])("the phone notifications card is on Settings for %s", async (role) => {
+  mockUser = { id: "u", barn_id: "barn", role };
+  await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
+  expect(screen.queryAllByTestId("phone-notifications-card-mock")).toHaveLength(1);
 });

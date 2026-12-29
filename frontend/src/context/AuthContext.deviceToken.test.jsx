@@ -124,3 +124,21 @@ test("a Google challenge from before a cross-tab session change cannot submit it
     expect(localStorage.getItem("equine_mfa_device")).toBeNull();
   } finally { tokens.getAccess.mockReturnValue(null); }
 });
+
+// Sitting 15: the challenge's can_remember_device reaches the sign-in screen when the server sends it, and is
+// left out when it does not (an older server), so the screen keeps its box.
+test.each([[false], [true]])("a challenge passes on can_remember_device=%s", async (can) => {
+  api.post.mockResolvedValue({ data: { mfa_required: true, challenge: "chal-r", expires_in_seconds: 300, can_remember_device: can } });
+  render(<AuthProvider><Probe /></AuthProvider>);
+  fireEvent.click(screen.getByTestId("go"));
+  await waitFor(() => expect(screen.getByTestId("result")).toHaveTextContent("chal-r"));
+  expect(JSON.parse(screen.getByTestId("result").textContent)).toEqual({ mfa_required: true, challenge: "chal-r", can_remember_device: can });
+});
+
+test("a challenge from a server that sends no can_remember_device passes on none", async () => {
+  api.post.mockResolvedValue({ data: { mfa_required: true, challenge: "chal-old", expires_in_seconds: 300 } });
+  render(<AuthProvider><Probe /></AuthProvider>);
+  fireEvent.click(screen.getByTestId("go"));
+  await waitFor(() => expect(screen.getByTestId("result")).toHaveTextContent("chal-old"));
+  expect(JSON.parse(screen.getByTestId("result").textContent)).toEqual({ mfa_required: true, challenge: "chal-old" });
+});

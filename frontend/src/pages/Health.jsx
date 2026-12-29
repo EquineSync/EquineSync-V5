@@ -203,7 +203,7 @@ export default function Health() {
 
         <Card data-testid="farrier-history-card">
           <h2 className="font-display text-2xl mb-4 text-equine-ink flex items-center gap-2">
-            <Hammer className="w-4 h-4 text-equine-navy" /> Farrier history
+            <Hammer className="w-4 h-4 text-equine-navy" /> Farrier History
           </h2>
           <Listed items={farrier} failed={failed.farrier} what="farrier visits" onRetry={retry} empty={
             <div className="text-equine-inkMuted text-sm py-6 text-center italic">
@@ -238,7 +238,7 @@ export default function Health() {
 
         <Card className="lg:col-span-2">
           <h2 className="font-display text-2xl mb-4 text-equine-ink flex items-center gap-2">
-            <Activity className="w-4 h-4 text-equine-navy" /> Injuries & rehab
+            <Activity className="w-4 h-4 text-equine-navy" /> Injuries & Rehab
           </h2>
           <Listed items={injuries} failed={failed.injuries} what="injuries" onRetry={retry}
             empty={<div className="text-equine-inkMuted text-sm py-6 text-center">No active injuries.</div>}>
