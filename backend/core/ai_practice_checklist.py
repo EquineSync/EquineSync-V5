@@ -101,6 +101,10 @@ async def sources(db, reader, lesson_id):
     rider_id = _rider_id(lesson)
     if not rider_id:
         fail("This lesson has no rider to draft for.", 422)
+    from core import student_reach
+    withheld = await student_reach.withheld_from(db, user_id=reader.get("id"), unread=student_reach.RIDER_UNREAD)
+    if withheld.names(rider_id=rider_id):
+        fail("Lesson not found.", 404)   # a lesson of a rider whose student is withheld from this reader reads as missing
     rider = await pa._rider(db, reader, rider_id)
     await pa._require_author(db, reader, rider)
     await pa._guard_minor_contact(db, reader, rider)

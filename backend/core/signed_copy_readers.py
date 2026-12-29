@@ -236,6 +236,13 @@ async def reading(db, *, request: Dict[str, Any], copy: Dict[str, Any],
     return (TRAINER, footing) if footing is not None else (None, None)
 
 
+async def _staff_withheld(db, request: Dict[str, Any], user: Dict[str, Any]) -> bool:
+    """Whether the agreement's student is withheld from this management or trainer reader (core/student_reach): they
+    are answered as for anyone else, with NotFound. A signer's and a guardian's own copy are not read here."""
+    from core import student_reach
+    return await student_reach.request_withheld(db, user, request)
+
+
 async def _stored_bytes(key: Optional[str]) -> Optional[bytes]:
     import storage
     if not key:
@@ -258,7 +265,7 @@ async def open_part(db, *, request: Optional[Dict[str, Any]], user: Dict[str, An
         raise NotFound()
     copy = await kept_copy(db, request)
     kind, footing = await reading(db, request=request, copy=copy, user=user) if copy else (None, None)
-    if not kind:
+    if not kind or (kind in (MANAGEMENT, TRAINER) and await _staff_withheld(db, request, user)):
         raise NotFound()
     signed = copy.get(copies.FIELD) or {}
     recorded = signed.get(f"{part}_sha256")

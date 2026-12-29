@@ -17,6 +17,7 @@ from core import (
     rider_billing,
     rider_profile,
     rider_program_starters,
+    student_reach,
     training_features,
 )
 from core.barn_members import person_is_current
@@ -491,6 +492,7 @@ async def command(db, user, action, target, body):
     key = request_key(user, cmd.request_id, f"rider_program/{action}/{target}")
     digest = fingerprint(cmd.model_dump())
     new_id = uuid4().hex
+    withheld = await student_reach.withheld_from(db, user_id=user.get("id"), unread=student_reach.RIDER_UNREAD)
 
     async def execute(session):
         store = Store(db, session)
@@ -498,7 +500,7 @@ async def command(db, user, action, target, body):
         rider = None
         if action in {"enroll", "mark", "advance"}:
             rider = await _rider(store, owner, target)
-            if rider.get("trainer_id") != owner["id"]:
+            if rider.get("trainer_id") != owner["id"] or withheld.holds_rider(rider):
                 denied()
             await fence(store, "riders", rider)
             student = await _student(store, rider)

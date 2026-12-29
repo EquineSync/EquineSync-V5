@@ -78,9 +78,12 @@ async def _reader_rider(db, user, rider_id: str, *, staff_roles=RIDER_STAFF_ROLE
     if not isinstance(rider_id, str) or not rider_id or len(rider_id) > 100:
         raise HTTPException(404, "Rider not found")
     if user.get("role") in staff_roles:
+        from core import student_reach
         rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
         if not rider or rider.get("deleted_at"):
             raise HTTPException(404, "Rider not found")
+        # A rider whose student is withheld from this person reads as missing (db may be a snapshot session's store).
+        await student_reach.refuse_rider(db, user, rider, missing="Rider not found", unread=student_reach.RIDER_UNREAD)
         return rider, "staff"
     try:
         visible = await visible_riders(db, user)

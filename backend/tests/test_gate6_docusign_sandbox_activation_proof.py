@@ -176,6 +176,7 @@ class _FakeDB:
         self.student_profiles = _Collection([])
         self.digital_forms = _Collection([])
         self.audit_log = _Collection([])
+        self.safeguarding_reports = _Collection([])   # core/student_reach reads it on the staff document routes
 
     def __getitem__(self, name):
         return getattr(self, name)

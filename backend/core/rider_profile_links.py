@@ -6,7 +6,7 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
-from core import barn_scope, in_app_notices, quick_add_commands, student_profile_ties
+from core import barn_scope, in_app_notices, quick_add_commands, student_profile_ties, student_reach
 from core.account_memberships import principal_is_current
 from core.care_item_instructions import guardian_stands_for_minor
 from core.editor_commands import identity, version
@@ -28,8 +28,9 @@ def _record_identity(row):
     return {"id": row["id"], "name": name}
 
 
-async def _page(collection, user, fields, after, limit):
-    query = barn_filter(user, {"id": {"$type": "string", "$gt": after or ""}})
+async def _page(collection, user, fields, after, limit, clause):
+    # The fence is in the query, so a page and its cursor never count a fenced student's row.
+    query = student_reach.fenced(barn_filter(user, {"id": {"$type": "string", "$gt": after or ""}}), clause)
     rows = []
     async for row in collection.find(query, fields).sort("id", 1).batch_size(limit + 1):
         if is_live_record(row):
@@ -41,7 +42,9 @@ async def _page(collection, user, fields, after, limit):
 
 async def students(db, user, after, limit):
     barn_scope.require_barn_management(user)
-    rows, cursor = await _page(db.student_profiles, user, PROFILE_FIELDS, after, limit)
+    withheld = await student_reach.withheld_from(db, user_id=user.get("id"), unread=student_reach.RIDER_UNREAD)
+    rows, cursor = await _page(db.student_profiles, user, PROFILE_FIELDS, after, limit,
+                               student_reach.profiles_clause(withheld))
     return {"items": [_record_identity(row) for row in rows], "next_after": cursor}
 
 
@@ -56,19 +59,20 @@ async def link_provenance(db, barn_id, rider):
 
 async def directory(db, user, after, limit, rider_id=None):
     barn_scope.require_barn_lead(user)
+    withheld = await student_reach.withheld_from(db, user_id=user.get("id"), unread=student_reach.RIDER_UNREAD)
     # The visible link and its edit version must describe the same instant.
     async with await db.client.start_session(snapshot=True) as session:
-        return await _directory(Store(db, session), user, after, limit, rider_id)
+        return await _directory(Store(db, session), user, after, limit, rider_id, withheld)
 
 
-async def _directory(db, user, after, limit, rider_id):
+async def _directory(db, user, after, limit, rider_id, withheld):
     if rider_id:
         rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), RIDER_FIELDS)
-        if not rider or not is_live_record(rider):
+        if not rider or not is_live_record(rider) or withheld.holds_rider(rider):
             raise HTTPException(404, "Rider record not found.")
         rows, cursor = [rider], None
     else:
-        rows, cursor = await _page(db.riders, user, RIDER_FIELDS, after, limit)
+        rows, cursor = await _page(db.riders, user, RIDER_FIELDS, after, limit, student_reach.riders_clause(withheld))
     profiles = {p["id"]: _record_identity(p) async for p in db.student_profiles.find(
         barn_filter(user, {"id": {"$in": [r["student_profile_id"] for r in rows if r.get("student_profile_id")]}}),
         PROFILE_FIELDS) if is_live_record(p)}
@@ -144,6 +148,7 @@ async def write(db, user, rider_id, target, *, expected=0, request_id=None, new_
     """Create with its checked tie, or edit an existing rider. A receipt and all notices commit with the effect."""
     barn_scope.require_barn_management(user)
     barn_id = resolve_barn_id(user)
+    withheld = await student_reach.withheld_from(db, user_id=user.get("id"), unread=student_reach.RIDER_UNREAD)
     history_id = version([barn_id, rider_id])
     target = (target or "").strip() or None
     key = identity(user, "rider_profile_link", "change", request_id) if request_id else None
@@ -174,7 +179,7 @@ async def write(db, user, rider_id, target, *, expected=0, request_id=None, new_
         actor = next(row for collection, row in authority if collection == "users")
         barn = next(row for collection, row in authority if collection == "barns")
         rider = new_rider if new_rider is not None else await store.riders.find_one(barn_filter(user, {"id": rider_id}))
-        if not rider or not is_live_record(rider):
+        if not rider or not is_live_record(rider) or (new_rider is None and withheld.holds_rider(rider)):
             raise HTTPException(404, "Rider record not found.")
         history = await store[HISTORY].find_one({"_id": history_id})
         revision = history["version"] if history else 0

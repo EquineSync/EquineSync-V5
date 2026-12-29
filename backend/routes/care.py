@@ -34,6 +34,7 @@ from core import clinical_correction_requests, clinical_corrections, dose_correc
 from core.medication_orders import MedicationIn  # moved to the one order path; kept importable here
 from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core import audit, barn_scope, billing_access, care_task_outcomes, health_module_fence, rider_access
+from core import student_reach
 from core.care_task_outcomes import MED_OCCURRENCE_FIELD
 
 
@@ -472,7 +473,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if is_provider_user(user):
             return []
         if user.get("role") in rider_access.RIDER_MANAGE_ROLES:
-            rows = await db.riders.find(barn_filter(user), {"_id": 0}).sort("created_at", -1).to_list(length=500)
+            # A person withheld from a student doesn't see that student's rows (core/student_reach.py).
+            query = await student_reach.riders_read(db, user, barn_filter(user), unread=student_reach.RIDER_UNREAD)
+            rows = await db.riders.find(query, {"_id": 0}).sort("created_at", -1).to_list(length=500)
         else:
             related = await rider_access.riders_visible_to(
                 db, user, guardian_authority_as_of=datetime.now(timezone.utc),
@@ -498,8 +501,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if user.get("role") not in rider_access.RIDER_MANAGE_ROLES:
             raise HTTPException(403, "Only barn staff can edit rider records")
         rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
-        if not rider:
-            raise HTTPException(404, "Rider not found")
+        await student_reach.refuse_rider(db, user, rider, missing="Rider not found", unread=student_reach.RIDER_UNREAD)
         from core import barn_age_corrections as corrections
         from core.finance_editor_commands import assert_source_record, proven_update
         assert_source_record("riders", rider)

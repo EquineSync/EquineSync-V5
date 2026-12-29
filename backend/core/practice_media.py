@@ -17,7 +17,7 @@ from PIL import Image
 from pymongo.errors import DuplicateKeyError
 
 from core import barn_members, billing_responsibility, minor_safety as ms
-from core import own_lessons, practice_assignments as pa, training_events as te, training_features
+from core import own_lessons, practice_assignments as pa, student_reach, training_events as te, training_features
 from core.account_context import fallback_membership_for_user
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, SOURCE_USERS_MIRROR
 from core.active_barn import barns_for
@@ -112,6 +112,9 @@ async def _parties(db, actor, item, guardian_id, *, held=None):
                 or (held is None and item["status"] != "active")):
             deny()
         trainer = await _photo_member(db, actor, reviewer, {"trainer"})
+        # A reviewer the rider's student is withheld from gets no photo of them, and no grant names them.
+        if (await student_reach.withheld_from(db, user_id=reviewer, unread=student_reach.RIDER_UNREAD)).holds_rider(rider):
+            deny()
         await pa._require_author(db, trainer, rider)
         await pa._guard_minor_contact(db, trainer, rider)
         pairs = await ms.load_verified_guardian_linked_students(db, barn_id=barn, guardian_user_id=guardian_id,

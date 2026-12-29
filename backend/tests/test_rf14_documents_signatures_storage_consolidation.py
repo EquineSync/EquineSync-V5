@@ -163,6 +163,7 @@ class _FakeDB:
             },
         ])
         self.integration_connections = _Collection([])
+        self.safeguarding_reports = _Collection([])   # core/student_reach reads it on the staff document routes
 
     def __getitem__(self, name):
         return getattr(self, name)

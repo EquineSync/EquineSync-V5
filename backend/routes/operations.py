@@ -57,7 +57,7 @@ from core.leasee_grants import asks_from_an_owner_record, is_owner_of, lease_sto
 from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
 from core import audit, barn_grants, barn_scope, incident_owner_notices, incident_reading, lesson_reach
-from core import service_request_fence
+from core import service_request_fence, student_reach
 from core import minor_block_notice as block_notice
 from core import provider_messaging as pm
 from core.provider_messaging import compose_message
@@ -1557,8 +1557,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         fields = {"_id": 0, "id": 1, "name": 1, "full_name": 1, "safety_stop_active": 1, "suitability_status": 1}
         horses = await db.horses.find(horse_read_filter(user, marked), fields).sort(
             [("name", 1), ("id", 1)]).to_list(RECORD_FLAGS_MAX + 1)
-        riders = await db.riders.find(barn_filter(user, {**marked, "deleted_at": {"$exists": False}}), fields).sort(
-            [("full_name", 1), ("id", 1)]).to_list(RECORD_FLAGS_MAX + 1)
+        # A person withheld from a student isn't listed that student's rows (core/student_reach.py).
+        riders = await db.riders.find(await student_reach.riders_read(
+            db, user, barn_filter(user, {**marked, "deleted_at": {"$exists": False}}), unread=student_reach.RIDER_UNREAD),
+            fields).sort([("full_name", 1), ("id", 1)]).to_list(RECORD_FLAGS_MAX + 1)
         flags = []
         for kind, rows in (("horse", horses), ("rider", riders)):
             for row in rows[:RECORD_FLAGS_MAX]:   # the query selects only records with at least one mark

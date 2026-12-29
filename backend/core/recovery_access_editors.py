@@ -40,6 +40,11 @@ async def authorize(db, user, context):
         if name == 'access_guardian':
             from routes.student_guardians import _require_student_manager
             _require_student_manager(user)
+            # A person withheld from the student gets the same 404 as for a profile that isn't there.
+            from core import student_reach
+            if (await student_reach.withheld_from(db, user_id=user.get('id'), unread=student_reach.RIDER_UNREAD)).names(
+                    profile_id=subject):
+                deny(404)
         else:
             from core.minor_contact_restrictions import is_active_guardian_of
             if not await is_active_guardian_of(db, user['id'], subject): deny()
