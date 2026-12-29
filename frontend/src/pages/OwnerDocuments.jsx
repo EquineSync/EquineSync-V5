@@ -25,6 +25,12 @@ const KIND_LABEL = {
   local_acknowledgement: "Local acknowledgement",
 };
 
+// FF-30-R006: a signed change that isn't in effect, or that the barn ended (the list's `signed_change`).
+const SIGNED_CHANGE = {
+  checking: "This change isn't in effect yet. Its signed copy is still being checked.",
+  not_checked: "This change isn't in effect, because its signed copy could not be checked. The earlier signed agreement stands.",
+  lapsed: "Lapsed: this change's signed copy could not be checked, so it never took effect. The earlier signed agreement stands.",
+};
 const statusLabel = (status) => String(status || "pending").replace(/_/g, " ");
 
 // Inside the app's router: each new ?document= link (a notice opened while this page shows, NotificationsBell's
@@ -311,6 +317,9 @@ function DocumentCard({ doc, liveSigningEnabled, contexts, onChanged, linked, ch
         <p className="mt-3 text-[14px] text-equine-ink">
           No change is waiting for your decision on this agreement now. It may have been withdrawn or already decided.
         </p>
+      )}
+      {SIGNED_CHANGE[doc.signed_change] && (
+        <p className="mt-3 text-[14px] text-equine-ink">{SIGNED_CHANGE[doc.signed_change]}</p>
       )}
       <SignedCopyStatus doc={doc} />
     </Card>

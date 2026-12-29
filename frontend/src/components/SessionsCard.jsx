@@ -9,7 +9,7 @@
 import React, { useEffect, useState } from "react";
 import { LogOut } from "lucide-react";
 import { toast } from "sonner";
-import { api, fmtDateTime, tokens } from "../lib/api";
+import { api, fmtDate, fmtDateTime, tokens } from "../lib/api";
 import { askForCodeAtNextSignIn, tokenHint } from "../lib/deviceClear";
 import { useAuth } from "../context/AuthContext";
 import { Card } from "./Primitives";
@@ -22,6 +22,18 @@ const SIGN_IN_AGAIN = "Sign in again to report a device lost.";
 const clearingWords = (request) => (request.state === "cleared"
   ? `Cleared ${fmtDateTime(request.cleared_at)}: the device confirmed it.`
   : `Reported lost ${fmtDateTime(request.requested_at)}. Not cleared yet: until it next connects, a copy of what EquineSync kept on it may remain.`);
+
+// FF-03-R003 (IDENTITY_FEATURES=session_details): when and how a device signed in, and when it signs out if it isn't
+// used, from what the server serves. The first factor, then the second; one the server doesn't name adds nothing.
+const FIRST_FACTOR_WORDS = { pwd: " with a password", google: " with Google" };
+const SECOND_FACTOR_WORDS = { otp: " and a code", recovery: " and a recovery code", device: ", on a remembered device" };
+export const deviceDetailWords = (device) => {
+  const factors = Array.isArray(device.signed_in_with) ? device.signed_in_with : [];
+  const first = factors.map((f) => FIRST_FACTOR_WORDS[f]).find(Boolean) || "";
+  const second = first ? factors.map((f) => SECOND_FACTOR_WORDS[f]).find(Boolean) || "" : "";
+  const ends = device.ends_at ? ` Signs out on ${fmtDate(device.ends_at)} unless it's used before then.` : "";
+  return `Signed in ${fmtDateTime(device.signed_in_at)}${first}${second}.${ends}`;
+};
 
 export default function SessionsCard() {
   const { logout } = useAuth();
@@ -131,6 +143,9 @@ export default function SessionsCard() {
                     <div>
                       <p className="text-equine-ink text-[15px]">{device.label}{here ? " (this device)" : ""}</p>
                       <p className={detail}>{device.signed_in === false ? `Signed out. Last active ${fmtDateTime(device.active_at)}` : `Active ${fmtDateTime(device.active_at)}`}</p>
+                      {device.signed_in_at && (
+                        <p className={detail} data-testid={`sessions-device-details-${device.id}`}>{deviceDetailWords(device)}</p>
+                      )}
                     </div>
                     {!here && losing !== device.id && (
                       <button type="button" onClick={() => { setLosing(device.id); setSignInAgain(false); }} disabled={busy} data-testid={`sessions-lost-${device.id}`} className="btn-secondary min-h-[44px]">

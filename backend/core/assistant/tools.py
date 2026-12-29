@@ -12,7 +12,9 @@ A tool declares:
 - ``fields``: the only fields the model is given, per record or row.
 - ``person_fields``: every field that can hold a rider's id or an account's id, with its kind
   (``core.assistant.minors``). Every tool declares it, ``{}`` when it names no one; a row is withheld unless each
-  person it names is known to be an adult.
+  person in them is known to be an adult.
+- ``stored``: the collection the rows are records of, and the field holding their id. Every tool with person fields
+  declares it, so a row is also judged by the same fields of its stored record, which the answer may leave out.
 """
 from __future__ import annotations
 
@@ -36,6 +38,7 @@ class Tool:
     person_fields: Optional[Mapping[str, str]] = None
     person_names: Mapping[str, str] = field(default_factory=dict)   # a name field -> the id field naming that person
     other_names: Mapping[str, str] = field(default_factory=dict)    # a name field that names no rider -> what it names
+    stored: Optional[tuple[str, str]] = None                        # (collection, the rows' id field)
     method: str = "GET"
 
 
@@ -51,7 +54,7 @@ HORSE_FEED = Tool(
 LESSONS_ON_DAY = Tool(
     name="lessons_on_day",
     description=("Lessons as the lessons screen lists them for the person: barn staff get the barn's lessons on the "
-                 "barn-local day given (YYYY-MM-DD); a family gets every lesson of the riders it may act for."),
+                 "barn-local day given (YYYY-MM-DD); a family gets that day's lessons of the riders it may act for."),
     template="/api/lessons",
     query_params={"day": DATE},
     rows="",
@@ -62,8 +65,9 @@ LESSONS_ON_DAY = Tool(
     person_fields={"rider_id": "rider", "substitute_rider_id": "rider", "student_profile_id": "student"},
     person_names={"rider_name": "rider_id", "substitute_rider_name": "substitute_rider_id"},
     other_names={"trainer_name": "the lesson's trainer, barn staff", "horse_name": "a horse", "location_name": "a place"},
-    # A family's rows are core.own_lessons.FAMILY_LESSON_FIELDS: its own riders' ids, no name, no substitute and no
-    # profile tie, so for a family the filter reads rider_id alone, the only person those rows name.
+    # A family's rows are core.own_lessons.FAMILY_LESSON_FIELDS: its own riders' ids, no rider's name, no substitute
+    # and no profile tie. The filter reads those from the stored lesson.
+    stored=("lessons", "id"),
 )
 
 TOOLS: tuple[Tool, ...] = (HORSE_FEED, LESSONS_ON_DAY)
