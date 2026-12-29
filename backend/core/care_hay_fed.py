@@ -143,7 +143,7 @@ def kept_back(rows: List[Mapping[str, Any]], saves: List[Mapping[str, Any]], put
     """When each change was saved that a record kept from a feeding, of those not ``put_right`` since: ({id: those}, for
     each that is on the plan or stood down; {id: those}, for each a change had taken off it, since the ``day`` was given
     by one of them, and each such change that found it there planned nothing that day. Not one that found it off the plan
-    already: that one is not asked about it again). ``rows``: every feeding on that day, or found there by one of
+    already: for that record alone, no change is asked again). ``rows``: every feeding on that day, or found there by one of
     ``saves``; ``live``: {id: the status its records give it}, of each with one that stands; ``made``: {id: since when it
     has had a record without a break}, of those."""
     waited: Dict[str, set] = {}
@@ -216,7 +216,12 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
                    **({"window_start": said["window_start"]} if said else {})}
             # Whether it stands on another day now than it did then: whatever its record says since, that day got nothing.
             then, now_on = (w1.utc(r["scheduled_at"]).astimezone(zone).date() for r in (row, there[one]))
-            if one in acting:
+            if at and not on_day(at) and one in settled and on_day(there[one]["scheduled_at"]):
+                # Nothing is owed for it, and that save found it on another day, from where a person has moved it since.
+                # Here it stays as it is.
+                there[one] = settled[one]
+                row.update(status="due", cancel_reason=None)
+            elif one in acting:
                 # Whatever staff wrote on it since is nothing that save found.
                 row.update(notes=said["noted"] if said else None, community_review_state=None)
                 if said:
@@ -284,11 +289,11 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
         if version and bare and not any(on_day(found.get(one, there[one]["scheduled_at"])) for one in on):
             # Nothing can take its place: that time had gone by, or its feeding is on another day, where a person moved
             # it. The day keeps the last it had, with the new hay: of those that save had left there, whatever became of
-            # them since, and those on the plan now that have its hay, or else of those that save itself had taken off and
-            # that are on this day still. It goes by when each was then. One that a person brought here since counts only
-            # if it is on the plan now, or stood down for one, and only if that save took it off where it was.
+            # them since, or else of those that save itself had taken off and that are on this day still. It goes by when
+            # each was then. One that a person brought here since counts only while something is owed for it, and only if
+            # that save took it off where it was.
             here = {one: found[one] if on_day(found[one]) else r["scheduled_at"] for one, r in there.items()
-                    if on_day(r["scheduled_at"]) and (on_day(found[one]) or one in off and one in {*settled, *waited})}
+                    if on_day(r["scheduled_at"]) and (on_day(found[one]) or one in off and one in waited)}
 
             def stayed(r) -> bool:
                 """Whether that save had left it on this day: it has its hay, or that of a later one that found it here."""
@@ -298,9 +303,7 @@ def replayed(rows: List[Dict[str, Any]], saves: List[Dict[str, Any]], waited: Ma
             had = [r["_id"] for r in rows if stayed(r)]
             here.update({one: found[one] for one in had})
             took = {name for name, how in save["altered"].items() if how == "cancel"}
-            kept = had + [one for one, r in settled.items()
-                          if one in here and r["instruction_version_id"] == version["id"]]
-            taken = kept or [
+            taken = had or [
                 one for one, when in here.items()
                 if one not in settled and w1.utc(when) < w1.utc(version["effective_until"])
                 and (there[one].get("superseded_by_version_id") == version["id"] or there[one].get("id") in took)]
