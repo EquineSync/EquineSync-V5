@@ -6,6 +6,25 @@ import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
 import { isMinorAccount } from "../lib/billingAccess";
 
+// G-179: updates_count counts payload.owner_updates (owner_digest.py), so the card lists them, in the email's words:
+// update_title (core/owner_update_email.py), then " · " and the day as _fmt_short prints it (%b %-d, in UTC).
+// test_owner_digest_card_words.py fails if either side's words change.
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const updateTitle = (horseName, corrected) => {
+  const name = horseName || "your horse";
+  return corrected ? `Updated: ${name}` : `New update about ${name}`;
+};
+const shortUtcDay = (iso) => {
+  // A time with no zone is UTC, as the server reads it (owner_digest._parse).
+  const at = new Date(/T/.test(iso) && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? `${iso}Z` : iso);
+  return Number.isNaN(at.getTime()) ? "" : `${MONTHS[at.getUTCMonth()]} ${at.getUTCDate()}`;
+};
+const ownerUpdateLine = (item) => {
+  const title = updateTitle(item?.horse_name, Boolean(item?.corrected));
+  const when = item?.published_at ? shortUtcDay(String(item.published_at)) : "";
+  return when ? `${title} · ${when}` : title;
+};
+
 /**
  * Lightweight, owner-facing card that previews tomorrow morning's digest
  * and (optionally) this week's Sunday recap. Calm, composed — no analytics.
@@ -172,6 +191,16 @@ export default function OwnerDigestCard() {
                 ))}
               </div>
             ))}
+            {active.payload?.owner_updates?.length > 0 && (
+              <div className="border-t border-equine-hairline pt-2.5" data-testid="digest-owner-updates">
+                <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted mb-1">
+                  Owner Updates
+                </div>
+                {active.payload.owner_updates.map((item, i) => (
+                  <p key={item?.owner_update_id || i} className="text-[15px] text-equine-ink leading-snug">{ownerUpdateLine(item)}</p>
+                ))}
+              </div>
+            )}
             {tab === "weekly" && active.payload?.upcoming_count > 0 && (
               <div className="border-t border-equine-hairline pt-2.5">
                 <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted mb-1">
