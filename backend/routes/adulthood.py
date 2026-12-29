@@ -41,8 +41,14 @@ class BirthdateIn(BaseModel):
 
 def rider_age_missing(user: Dict[str, Any]) -> bool:
     """FF-04-R008: a rider account with no age of its own (an invited rider
-    recorded none before 31 Oct 2026). The shell asks for a date of birth."""
-    return (str(user.get("role") or "").strip().lower() == "rider"
+    recorded none before 31 Oct 2026). The shell asks for a date of birth.
+
+    FF-02-R005: judged on the person's own role (``home_role``, set for the request by core/active_barn), not on the
+    one they hold in the barn they stand in. The recipient rules classify the account by that role
+    (core/minor_communication._student_for_user reads the stored row), so a rider with no age is asked, and may answer,
+    wherever they stand, and an owner who rides elsewhere is never asked. Billing reads this same rule."""
+    role = user.get("home_role") or user.get("role")
+    return (str(role or "").strip().lower() == "rider"
             and not user.get("minor_status") and not user.get("birthdate"))
 
 

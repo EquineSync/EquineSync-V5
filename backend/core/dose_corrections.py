@@ -125,6 +125,18 @@ def record_plan(user: Dict[str, Any], existing: Dict[str, Any], entry: Dict[str,
                          reason={"text": entry["reason"]}, user=user, authority=authority, audit_action_id=audit_row_id)
 
 
+def void_record_plan(user: Dict[str, Any], completion: Dict[str, Any], reason: str) -> Dict[str, Any]:
+    """The correction record of a medication task's dose void (FF-43-R004 dose C; the owner's answers of 20 Dec, #1672
+    7880560922, point 4): its task completion, ``fields: ["voided"]``, ``before: {voided: false}``, ``after: {voided:
+    true}``, and its required reason, with what allowed it as require_corrector checks it. Built and checked before
+    anything is written; one that can't be completed raises core.corrections.CorrectionRecordInvalid."""
+    from core import corrections as records
+    return records.build(kind=RECORD_KIND, target={"resource_type": "task_completion", "id": completion["id"],
+                                                   "barn_id": completion.get("barn_id")},
+                         fields=["voided"], before={"voided": False}, after={"voided": True}, reason={"text": reason},
+                         user=user, authority=authority(user, recorded_by=completion.get("completed_by_user_id")))
+
+
 def entry(before: Dict[str, Any], after: Dict[str, Any], user: Dict[str, Any], *, action: str, reason: str,
           at: str, keys: Optional[Iterable[str]] = None) -> Dict[str, Any]:
     """One correction, kept beside the record it changed: what each changed field held before and holds after."""
