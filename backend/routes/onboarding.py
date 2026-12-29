@@ -121,12 +121,25 @@ class LocationIn(BaseModel):
 class FeedTemplateIn(BaseModel):
     meal: str
     hay_type: Optional[str] = None
-    hay_lbs: Optional[FiniteFloat] = 0
+    hay_lbs: Optional[FiniteFloat] = None   # FF-05-R002-A: a blank amount is stored as not set, never as 0
     grain_type: Optional[str] = None
-    grain_lbs: Optional[FiniteFloat] = 0
+    grain_lbs: Optional[FiniteFloat] = None
     supplements: Optional[str] = None
     med_timing: Optional[str] = None
     instructions: Optional[str] = None
+
+
+FEED_AMOUNT_LABELS = (("hay_lbs", "Hay (lbs)"), ("grain_lbs", "Grain (lbs)"))
+
+
+def feed_amount_refusal(body: FeedTemplateIn) -> Optional[str]:
+    """FF-05-R002-A (words approved 27 Dec, card Q28 A3): an amount, when given, is more than 0. The check is a
+    refusal with words, not a model constraint, so an older app that sends 0 shows these words, not a generic one."""
+    for key, label in FEED_AMOUNT_LABELS:
+        value = getattr(body, key)
+        if value is not None and value <= 0:
+            return f"{label} must be more than 0. Leave it blank if you don't know the amount yet."
+    return None
 
 
 class InventoryIn(BaseModel):
@@ -732,6 +745,9 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
     @router.post("/feed-templates")
     async def create_feed_template(body: FeedTemplateIn, user=Depends(get_current_user)):
         require_setup_role(user)  # audit findings 16 and 23: barn setup is management's
+        refusal = feed_amount_refusal(body)
+        if refusal:
+            raise HTTPException(422, refusal)
         doc = body.model_dump()
         doc.update({"id": new_id(), "barn_id": resolve_barn_id(user), "created_at": _iso(_now_utc())})
         await db.feed_templates.insert_one(doc)
@@ -1092,9 +1108,22 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
     commands.register_command(router, db=db, get_current_user=get_current_user, action="barn", model=BarnSettings,
                               execute=save_barn, preflight=check_barn,
                               data_fields={"name", "facility_type", "disciplines", "address", "timezone", "contact_email", "contact_phone", "logo_url"})
-    for action, model, callback in (("locations", LocationIn, create_location), ("feed_templates", FeedTemplateIn, create_feed_template), ("inventory", InventoryIn, create_inventory)):
+    for action, model, callback in (("locations", LocationIn, create_location),
+                                    ("inventory", InventoryIn, create_inventory)):
         commands.register_command(router, db=db, get_current_user=get_current_user, action=action, model=model,
                                   execute=commands.legacy_execute(callback))
+
+    async def check_feed_template(body, user, source_version):
+        # A preflight replaces the command's own check that a create starts from the empty editor, so it keeps it.
+        if source_version != "new":
+            raise HTTPException(409, "This create requires the current empty editor.")
+        refusal = feed_amount_refusal(body)
+        if refusal:   # refused before the command claims a receipt, so the editor keeps the form and can correct it
+            raise HTTPException(422, refusal)
+
+    commands.register_command(router, db=db, get_current_user=get_current_user, action="feed_templates",
+                              model=FeedTemplateIn, execute=commands.legacy_execute(create_feed_template),
+                              preflight=check_feed_template)
 
     def csv_preflight(expected_kind):
         async def check(body, user, source_version):

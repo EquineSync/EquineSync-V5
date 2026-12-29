@@ -760,6 +760,36 @@ def test_a_question_that_reads_a_tool(client, barn, model):
         assert "unknown_usage_requests" not in doc   # every request was answered
 
 
+@pytest.mark.parametrize("zone, old_record, today, expected", [
+    (None, None, "(America/New_York) is Sunday 2026-12-20.", "l_tonight"),
+    (None, "America/Los_Angeles", "(America/Los_Angeles) is Sunday 2026-12-20.", "l_tonight"),
+    ("America", None, "(UTC) is Monday 2026-12-21.", "l_tomorrow"),
+], ids=["no-time-zone", "time-zone-in-the-older-barn-record", "a-name-that-is-no-time-zone"])
+def test_an_evening_question_asks_the_lessons_tool_for_the_barns_own_day(client, barn, model, monkeypatch, zone,
+                                                                         old_record, today, expected):
+    """The day the model is told is the day GET /lessons reads, by the one helper (core/barn_clock.barn_zone): a barn
+    with no time zone has the default one, as on its lessons screen. At 01:30 UTC on Monday it is still Sunday evening
+    there. The model here takes its date from the line it was given."""
+    barn.barns.update_one({"id": BARN}, {"$set": {"timezone": zone}} if zone else {"$unset": {"timezone": ""}})
+    if old_record:
+        barn.barn.insert_one({"id": BARN, "timezone": old_record})
+    monkeypatch.setattr(counters, "now_utc", lambda: datetime(2026, 12, 21, 1, 30, tzinfo=timezone.utc))
+    barn.lessons.insert_many([_lesson("l_tonight", "r_adult", "Ada Adult", start="2026-12-20T20:45:00"),
+                              _lesson("l_tomorrow", "r_adult", "Ada Adult", start="2026-12-21T20:45:00")])
+
+    async def asks_for_the_day_it_was_told():
+        told = model.requests[-1].body["system"][1]["text"]
+        return reply(call("lessons_on_day", day=told.rstrip(".").rsplit(" ", 1)[1]), stop="tool_use")
+
+    model.script(asks_for_the_day_it_was_told, reply(words("One lesson.")))
+    answered = ask(client, "What lessons do we have today?")
+    assert answered.status_code == 200, answered.text
+    first, second = model.requests
+    assert first.body["system"][1]["text"] == f"Today where the barn is {today}"
+    [result] = results(second)
+    assert [row["id"] for row in result["content"]["data"]] == [expected]
+
+
 def test_no_young_riders_name_reaches_the_provider(client, barn, model):
     """The question, both roles' earlier turns and the tool's free text (the feed plan and a meal's instructions) all
     go through the name filter for the person's barn: a young rider's name becomes "the rider", an adult's stays."""

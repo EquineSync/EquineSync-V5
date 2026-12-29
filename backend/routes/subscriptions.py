@@ -525,9 +525,9 @@ SUBSCRIPTION_VIEW_FIELDS = frozenset({
 def _rider_age_unknown(user: dict) -> bool:
     """A rider account with no age on record. Judged on the person's own role, not the one they hold in the barn they
     are standing in: an owner with no age fields is an adult (the legacy rule) wherever they stand, and a rider with
-    none is not served by standing somewhere as something else."""
+    none is not served by standing somewhere as something else. The rule itself reads the home role (FF-02-R005)."""
     from routes.adulthood import rider_age_missing
-    return rider_age_missing({**user, "role": user.get("home_role") or user.get("role")})
+    return rider_age_missing(user)
 
 
 def _billing_scope(scope: Optional[str]) -> Optional[str]:

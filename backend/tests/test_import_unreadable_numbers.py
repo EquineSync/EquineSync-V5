@@ -54,7 +54,7 @@ def test_a_height_that_can_be_read_still_is(client, world, cell, stored):
 def test_feed_amounts_read_as_none_given(client, world):
     assert imported(client, "feed_templates", "meal,hay_lbs,grain_lbs\nmorning,inf,nan\n")["created"] == 1
     row = world.feed_templates.find_one({"meal": "morning"})
-    assert (row["hay_lbs"], row["grain_lbs"]) == (0, 0)
+    assert (row["hay_lbs"], row["grain_lbs"]) == (None, None)   # not set, never 0 (FF-05-R002-A)
 
 
 def test_inventory_numbers_read_as_none_given_and_a_cost_stays_unknown(client, world):
