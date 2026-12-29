@@ -200,9 +200,16 @@ def test_the_list_of_authority_kinds_is_closed():
 
 
 def test_a_reference_at_the_caps_is_kept_whole(on, in_request):
-    ref = {"resource_type": "user", "id": "k" * 500, "version": 2 ** 63 - 1, "fields": [f"f{i}" for i in range(50)]}
-    context = _entry(context={**GIVEN, "before": ref, "after": ref})["context"]
-    assert context["before"] == context["after"] == ref
+    # FF-43-R004 (1): the version's cap is the largest whole number the admin drawer shows exactly, 2^53 - 1.
+    ref = {"resource_type": "user", "id": "k" * 500, "version": 2 ** 53 - 1, "fields": [f"f{i}" for i in range(50)]}
+    context = _entry(context={**GIVEN, "before": ref, "after": {**ref, "version": -(2 ** 53 - 1)}})["context"]
+    assert (context["before"], context["after"]) == (ref, {**ref, "version": -(2 ** 53 - 1)})
+
+
+def test_the_stored_whole_number_range_stays_64_bit():
+    # Only a reference's version is kept to what the drawer shows exactly; core/corrections reuses the stored range.
+    from core import corrections
+    assert (audit._VERSION_RANGE, corrections._WHOLE_NUMBERS) == (range(-(2 ** 63), 2 ** 63),) * 2
 
 
 def test_the_reason_is_capped_as_metadata_strings_are(on, in_request):
@@ -249,6 +256,11 @@ INVALID = [
      SUPPORT, "after: at most 50 fields"),
     ("a version MongoDB can't store", {**GIVEN, "before": {**GIVEN["before"], "version": 2 ** 63}}, SUPPORT,
      "before: version must be a whole number"),
+    # FF-43-R004 (1): past 2^53 - 1 the admin drawer would show a different number, so it is refused as well.
+    ("a version the drawer can't show exactly", {**GIVEN, "before": {**GIVEN["before"], "version": 2 ** 53}}, SUPPORT,
+     "before: version must be a whole number"),
+    ("a negative one it can't show exactly", {**GIVEN, "after": {**GIVEN["after"], "version": -(2 ** 53)}}, SUPPORT,
+     "after: version must be a whole number"),
     ("a ref too long to keep whole", {"authority": {"kind": "self", "ref": "r" * 501}}, SUPPORT,
      "authority: ref must be at most 500 characters"),
     ("on behalf of too long to keep whole", {**GIVEN, "on_behalf_of": {"kind": "student_profile", "id": "s" * 501}},
