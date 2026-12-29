@@ -245,6 +245,16 @@ PROVIDER_CREDENTIALS: Tuple[Tuple[str, str], ...] = (
     ("ANTHROPIC_API_KEY", PROVIDER_CALL),   # the in-app AI assistant (core/assistant/provider), with AI_FEATURES
     ("GOOGLE_INBOX_CLIENT_SECRET", PROVIDER_CALL),
     ("ATTIO_API_KEY", PROVIDER_CALL),
+    # FF-44-R004: keys that let a request change what a provider holds. The media and AI-draft buckets: the app
+    # deletes objects in both (storage.py, services/ai_draft_extractor.py), and the AI bucket falls back to the media
+    # keys. DocuSign's private key, inline or by path (core/document_signing.py): it creates envelopes, which email
+    # their signers. Calendar sync's client secret (core/google_calendar_sync.py): it writes to and revokes on people's
+    # Google calendars.
+    ("STORAGE_SECRET_ACCESS_KEY", DATA_DELETE),
+    ("AI_STORAGE_SECRET_ACCESS_KEY", DATA_DELETE),
+    ("DOCUSIGN_PRIVATE_KEY", OUTBOUND_MESSAGE),
+    ("DOCUSIGN_PRIVATE_KEY_PATH", OUTBOUND_MESSAGE),
+    ("GOOGLE_CALENDAR_SYNC_CLIENT_SECRET", PROVIDER_CALL),
 )
 
 

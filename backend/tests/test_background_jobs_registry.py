@@ -131,6 +131,38 @@ def test_a_present_provider_credential_refuses_unless_admitted(tmp_path):
     assert "sk_test_value_not_printed" not in refused.stdout + admitted.stdout
 
 
+# FF-44-R004: the storage, DocuSign and Calendar-sync keys, each with the file that reads it.
+NEW_CREDENTIALS = {
+    "STORAGE_SECRET_ACCESS_KEY": "storage.py",
+    "AI_STORAGE_SECRET_ACCESS_KEY": "services/ai_draft_extractor.py",
+    "DOCUSIGN_PRIVATE_KEY": "core/document_signing.py",
+    "DOCUSIGN_PRIVATE_KEY_PATH": "core/document_signing.py",
+    "GOOGLE_CALENDAR_SYNC_CLIENT_SECRET": "core/google_calendar_sync.py",
+}
+
+
+def test_the_storage_docusign_and_calendar_keys_are_credentials_the_code_reads():
+    declared = dict(bj.PROVIDER_CREDENTIALS)
+    for name, reader in NEW_CREDENTIALS.items():
+        assert name in declared, name
+        assert f'"{name}"' in (BACKEND / reader).read_text(), (name, reader)
+    # Removing a stored file is a deletion; DocuSign's envelopes email their signers.
+    assert declared["STORAGE_SECRET_ACCESS_KEY"] == declared["AI_STORAGE_SECRET_ACCESS_KEY"] == bj.DATA_DELETE
+    assert declared["DOCUSIGN_PRIVATE_KEY"] == declared["DOCUSIGN_PRIVATE_KEY_PATH"] == bj.OUTBOUND_MESSAGE
+    assert declared["GOOGLE_CALENDAR_SYNC_CLIENT_SECRET"] == bj.PROVIDER_CALL
+
+
+def test_each_storage_docusign_or_calendar_key_refuses_unless_admitted(tmp_path):
+    for name in NEW_CREDENTIALS:
+        env_file = _all_off(tmp_path, [f"{name}=value-not-printed-{name.lower()}"])
+        refused = _preflight("--env-file", str(env_file))
+        assert refused.returncode == 1, name
+        assert name in refused.stdout.split("refusing:")[1], name
+        assert f"value-not-printed-{name.lower()}" not in refused.stdout + refused.stderr
+        admitted = _preflight("--env-file", str(env_file), "--allow-credential", name)
+        assert admitted.returncode == 0, (name, admitted.stdout)
+
+
 def test_preflight_passes_the_all_off_environment_it_prints(tmp_path):
     printed = _preflight("--print-disabled-env")
     assert printed.returncode == 0
