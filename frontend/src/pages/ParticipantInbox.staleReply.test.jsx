@@ -89,7 +89,7 @@ test("a preserved file with no text isn't left behind", async () => {
   await screen.findByText("Authorized private content");
   corrected();
   await read();
-  await screen.findByText(/This saved reply includes retained files/);
+  await screen.findByText(/This saved reply keeps 1 file\./);
   expect(mockRecoveryOptions.sourceVersion).toBe(V);
 });
 
