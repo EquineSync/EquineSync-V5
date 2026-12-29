@@ -42,6 +42,19 @@ def test_public_readiness_reports_only_configuration(monkeypatch, key, projectio
         provider.assert_not_called()
 
 
+def test_the_rehearsal_runbook_says_readiness_makes_no_stripe_call():
+    """FF-44-R001: the runbook said readiness "may look up the Stripe account on first request". It reads settings
+    only, as the test above shows, so the runbook says that, and names where it does."""
+    runbook = (os.path.join(os.path.dirname(__file__), "..", "..", "docs", "STAGING_REHEARSAL_RUNBOOK.md"))
+    with open(runbook, encoding="utf-8") as handle:
+        text = " ".join(handle.read().split())
+    assert "may look up the Stripe account" not in text
+    assert "The current `/api/health/ready` makes no provider call" in text
+    assert "its Stripe block is configuration only" in text and "`_stripe_configuration`" in text
+    # The login POST is still an effect to bind before a collector runs.
+    assert "The legacy collector optionally POSTs `/api/auth/login`, which is not assumed to be free of authentication effects" in text
+
+
 def test_billing_startup_incident_is_private_and_scoped(monkeypatch, caplog):
     from core import runtime_state
 

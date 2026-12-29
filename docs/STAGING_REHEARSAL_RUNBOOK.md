@@ -89,7 +89,7 @@ Before any process starts against restored data, run `python backend/scripts/res
 
 Worker switches do not suppress all startup effects: current startup includes email verification and membership/barn backfills, initial task materialization and catalog writes before background loops. A fresh application validation therefore needs an exact startup mutation manifest, independent expected state and an approved isolated fixture. Do not restart a retained or spent fixture as “read-only.”
 
-The current `/api/health/ready` may look up the Stripe account on first request. The legacy collector optionally POSTs `/api/auth/login`. Neither is assumed to be free of provider/authentication effects; bind the permitted actions before invocation. A test-mode key alone does not prove provider identity, safe replay or denied external effects.
+The current `/api/health/ready` makes no provider call: beside a database ping it reads settings only, and its Stripe block is configuration only, `configured` and a test or live mode taken from the key's prefix (`_stripe_configuration` in `backend/routes/system.py`). The legacy collector optionally POSTs `/api/auth/login`, which is not assumed to be free of authentication effects; bind the permitted actions before invocation. A test-mode key alone does not prove provider identity, safe replay or denied external effects.
 
 For zero-provider synthetic cases, use the existing owner's admitted finite effect-observation mechanism and fixtures. Do not copy a previously denied Finance profile, substitute hosts, relax restrictions or create an alternate harness. If the required environment capability is unavailable, retain the case as Not run and report the exact blocker.
 
