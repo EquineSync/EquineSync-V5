@@ -17,6 +17,7 @@ one device already stops that device's push (``notifications.disable_push_tokens
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -24,7 +25,7 @@ from typing import Any, Mapping, Optional
 
 from fastapi import HTTPException
 
-from core.privileged_session import STRONG_FACTORS
+from core.privileged_session import STRONG_FACTORS, holds_platform_role
 from core.session_epochs import epoch
 
 REQUESTS = "device_clear_requests"
@@ -42,6 +43,35 @@ LISTED_REQUESTS = 20
 RECENT_SIGN_IN = timedelta(minutes=15)
 SIGN_IN_AGAIN = "Sign in again to report a device lost."
 RECENT_SIGN_IN_REQUIRED = "recent_sign_in_required"
+
+# FF-03-R003 (IDENTITY_FEATURES=session_details): each device also says when it signed in, how, and when it signs out if
+# it isn't used. How comes from a closed list of the sign-in's factors (core/privileged_session's ``amr``): the first
+# factor, then the second; any other is left out. No address is ever served.
+ENV_VAR = "IDENTITY_FEATURES"
+DETAILS_FEATURE = "session_details"
+FIRST_FACTORS = ("pwd", "google")
+SECOND_FACTORS = ("otp", "recovery", "device")
+
+
+def details_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
+    return DETAILS_FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+def _details(row: dict, user: dict) -> dict:
+    """When this device signed in (its session's ``auth_time``, kept through renewals; the row's own start when the
+    session carries none), with which factors, and, but for a platform role holder, when it ends unless renewed. A
+    platform role's privileged session ends sooner, by its own idle and absolute limits, and the admin session bar
+    says when, so no date is given that might not hold."""
+    claims = row.get("session_claims") if isinstance(row.get("session_claims"), dict) else {}
+    began = claims.get("auth_time") if isinstance(claims.get("auth_time"), str) else row.get("created_at")
+    amr = claims.get("amr") if isinstance(claims.get("amr"), list) else []
+    factors = [f for f in FIRST_FACTORS if f in amr] + [f for f in SECOND_FACTORS if f in amr]
+    out = {"signed_in_at": began, "signed_in_with": factors}
+    if not holds_platform_role(user):
+        out["ends_at"] = row.get("expires_at")
+    return out
+
 
 _SYSTEMS = (
     (re.compile(r"iPhone"), "iPhone"), (re.compile(r"iPad"), "iPad"), (re.compile(r"Android"), "Android"),
@@ -104,10 +134,12 @@ async def live_sessions(db, user: dict) -> list:
     rows = await db.refresh_tokens.find(
         {"user_id": user["id"], **_REPORTABLE},
         {"_id": 0, "id": 1, "token_hash": 1, "user_agent": 1, "created_at": 1, "expires_at": 1, "revoked": 1,
-         "revoked_at": 1, "session_version": 1},
+         "revoked_at": 1, "session_version": 1, "session_claims": 1},
     ).sort("created_at", -1).to_list(50)
+    details = details_enabled()
     return [{"id": row["id"], "label": device_label(row.get("user_agent")), "active_at": row.get("created_at"),
-             "signed_in": _signed_in(row, user), "hint": row["token_hash"][:HINT_LENGTH]}
+             "signed_in": _signed_in(row, user), "hint": row["token_hash"][:HINT_LENGTH],
+             **(_details(row, user) if details else {})}
             for row in rows if row.get("id") and _live(row, now)]
 
 

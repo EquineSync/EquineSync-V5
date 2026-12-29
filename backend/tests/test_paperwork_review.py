@@ -1059,8 +1059,15 @@ def test_only_document_managers_may_review(monkeypatch, role):
 def test_manager_review_is_scoped_to_their_barn_private_and_404s_for_non_members(monkeypatch):
     client, calls, module, fake = _api({"id": "m", "role": "barn_manager", "barn_id": "barn"}, {"items": []})
     monkeypatch.setattr(module, "review", fake)
+    asked = []
+
+    async def within_reach(db, user_id, **student):   # core/student_reach.py, whose own tests need a database
+        asked.append((user_id, student))
+        return False
+    monkeypatch.setattr(module.student_reach, "out_of_reach", within_reach)
     response = client.get("/api/paperwork-review/rider-1")
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store, private"
+    assert asked == [("m", {"account_id": "rider-1"})]
     # The reader goes too: a staff reader who is a guardian on a request never reads its guardian staff flags (#2117).
     assert calls == [{"barn_id": "barn", "subject_user_id": "rider-1",
                       "reader": {"id": "m", "role": "barn_manager", "barn_id": "barn"}}]
@@ -1089,6 +1096,25 @@ def test_a_signed_amendment_counts_only_from_the_date_it_takes_effect():
     assert (in_force["finding"], in_force["reason"]) == ("match", "completed_on_current_version")
     today = pr.match([tpl], [signed_long_ago, amendment(NOW)], {"t-release": 1}, "adult", NOW)
     assert today["finding"] == "match"
+
+
+def test_an_amendment_waiting_for_its_signed_copy_counts_on_no_day():
+    # FF-30-R006: signed, its day reached, and not in effect (core/agreement_amendments.not_in_effect), whatever kind of
+    # requirement it is for: the agreement it amends decides, and the review still cites both.
+    from core import emergency_vet_form as form
+    horse = {"id": "horse-1", "name": "Bay"}
+    tpl = template("t-1", form.DOCUMENT_TYPE, expires_after_days=365)
+    old = request("r-1", "t-1", form.DOCUMENT_TYPE, "completed", **VET_FORM,
+                  updated_at=(NOW - timedelta(days=400)).isoformat())
+    change = request("r-2", "t-1", form.DOCUMENT_TYPE, "completed", **VET_FORM, updated_at=NOW.isoformat(),
+                     amends_request_id="r-1", amendment={"number": 2, "effective_from": NOW.date().isoformat()})
+    args = ([tpl], [old, change], {"t-1": 1}, "adult", NOW)
+    assert pr.match(*args)["finding"] == "match"
+    waits = pr.match(*args, waiting={"r-2"})
+    assert (waits["finding"], waits["reason"]) == ("gap", "completed_request_older_than_template_term")
+    assert [s["id"] for s in waits["sources"] if s["kind"] == "document_request"] == ["r-1", "r-2"]
+    assert pr.match_by_horse(*args, [horse])["finding"] == "match"
+    assert pr.match_by_horse(*args, [horse], waiting={"r-2"})["finding"] == "gap"
 
 
 def test_an_amendments_date_is_read_as_a_utc_day_even_on_the_barns_clock():

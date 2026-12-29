@@ -24,13 +24,14 @@ import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anthropic
 
 from core.ai_minor_names import scrub
 from core.assistant import counters, provider, runner, tools
 from core.assistant.counters import Spent
+from core.barn_clock import barn_zone
+from core.tenancy import resolve_barn_id
 
 logger = logging.getLogger("equinesync.assistant")
 
@@ -114,14 +115,10 @@ def tool_definitions(tool_list: Sequence[tools.Tool] = runner.TOOLS) -> list:
     return definitions
 
 
-async def barn_today(db, barn_id: Optional[str]) -> str:
-    """The line that tells the model today's date where the barn is (the lessons tool reads barn-local days)."""
-    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "timezone": 1}) if barn_id else None
-    name = (barn or {}).get("timezone")
-    try:
-        zone = ZoneInfo(name) if isinstance(name, str) and name else ZoneInfo("UTC")
-    except (ZoneInfoNotFoundError, ValueError):
-        zone = ZoneInfo("UTC")
+async def barn_today(db, reader: Mapping[str, Any]) -> str:
+    """The line that tells the model today's date where the barn is. The zone is the one GET /lessons reads the same
+    person's day in (barn_clock.barn_zone), so the day the model asks the lessons tool for is the barn's own."""
+    zone = await barn_zone(db, resolve_barn_id(reader))
     today = counters.now_utc().astimezone(zone)
     return f"Today where the barn is ({zone.key}) is {today.strftime('%A')} {today.date().isoformat()}."
 
@@ -240,7 +237,7 @@ async def ask(app, db, reader: Mapping[str, Any], outer: Mapping[str, Any], *, q
     request to the provider: once it says no, NoPermission is raised and nothing more is sent."""
     turn = runner.Turn(app, db, reader, outer)
     messages = opening_messages(earlier, question, clean)
-    system = [{"type": "text", "text": SYSTEM}, {"type": "text", "text": await barn_today(db, reader.get("barn_id"))}]
+    system = [{"type": "text", "text": SYSTEM}, {"type": "text", "text": await barn_today(db, reader)}]
     try:
         async with asyncio.timeout(QUESTION_DEADLINE_SECONDS):
             async with provider.client() as client:

@@ -17,13 +17,14 @@ from typing import Any, Dict, List
 
 from fastapi import HTTPException
 
-# FF-38-R009: decisions no AI lane may make or record. Each admitted lane's
-# effect is checked against this list by tests.
+# FF-38-R009: decisions no AI lane may make or record; settlement and adverse
+# action are FF-38-R008's. Each admitted lane's effect is checked against this
+# list by tests.
 RESERVED_DECISIONS = (
     "diagnosis", "treatment_or_dose_change", "safeguarding_adjudication",
     "identity_or_ownership_resolution", "legal_act", "liability_decision",
-    "payment_or_debt_decision", "message_send", "access_control_change",
-    "schedule_change", "health_score",
+    "payment_or_debt_decision", "settlement_decision", "adverse_action",
+    "message_send", "access_control_change", "schedule_change", "health_score",
 )
 # The only lanes that may reach a reserved decision, and how. Each lane declares what it
 # reaches in "reaches_reserved"; tests pin this table exactly, so widening it is a reviewed
