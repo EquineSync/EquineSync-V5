@@ -76,7 +76,7 @@ test("R006 an edited private brief on selected work publishes once on deliberate
   expect(writes()).toHaveLength(1);
   expect(screen.queryAllByRole("status").filter(node => /\bpublished\b/i.test(node.textContent))).toHaveLength(0);
   const [, body, config] = writes()[0];
-  expect(body).toEqual({ preview_version: preview.preview_version, request_id: expect.any(String) });
+  expect(body).toEqual({ preview_version: preview.preview_version, request_id: expect.any(String), goals_shown: true });
   expect(config).toMatchObject({ _expectedUser: "coach", _expectedBarn: "barn" });
   current = { ...current, completion: { ...current.completion, brief_update: {
     ...current.completion.brief_update, published: true, published_update_id: receipt.id,
@@ -137,7 +137,7 @@ test("R006 a selected work notes save preserves exact retry of its unconfirmed p
   fireEvent.click(retry);
   expect(await screen.findByText("Update published in EquineSync.")).toHaveFocus();
   const [first, replay] = api.post.mock.calls;
-  expect(first).toEqual([publishPath, { preview_version: preview.preview_version, request_id: expect.any(String) },
+  expect(first).toEqual([publishPath, { preview_version: preview.preview_version, request_id: expect.any(String), goals_shown: true },
     expect.objectContaining({ _expectedUser: "coach", _expectedBarn: "barn" })]);
   expect(replay).toEqual(first);
   expect(api.post).toHaveBeenCalledTimes(2);
@@ -192,7 +192,7 @@ test.each(["pending return", "notes conflict", "changed decision"])(
     fireEvent.click(screen.getByRole("button", { name: "Preview owner update" }));
     fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
     const [approval] = api.post.mock.calls;
-    expect(approval).toEqual([publishPath, { request_id: expect.any(String), preview_version: preview.preview_version },
+    expect(approval).toEqual([publishPath, { request_id: expect.any(String), preview_version: preview.preview_version, goals_shown: true },
       expect.objectContaining({ _expectedUser: "coach", _expectedBarn: "barn" })]);
 
     const loseResponse = () => act(async () => { lost.reject({ response: { status: 503 } }); });
@@ -296,7 +296,7 @@ test.each(["preview GET", "preview_changed"])(
     fireEvent.click(await screen.findByRole("button", { name: "Retry publication" }));
     expect(await screen.findByText("Update published in EquineSync.")).toHaveFocus();
     const [approval] = api.post.mock.calls.slice(beforeReread.length);
-    expect(approval).toEqual([publishPath, { request_id: expect.any(String), preview_version: nextPreview.preview_version },
+    expect(approval).toEqual([publishPath, { request_id: expect.any(String), preview_version: nextPreview.preview_version, goals_shown: true },
       expect.objectContaining({ _expectedUser: "coach", _expectedBarn: "barn" })]);
     if (beforeReread.length) expect(approval[1].request_id).not.toBe(beforeReread[0][1].request_id);
     expect(api.post.mock.calls.slice(beforeReread.length)).toEqual([approval, approval]);

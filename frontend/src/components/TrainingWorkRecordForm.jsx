@@ -142,3 +142,36 @@ export function GoalFields({ row, submit, busy, user, scope, onSignedOut }) {
     </fieldset>
   </form>;
 }
+
+// FF-13-R009: current items on the practice lists this session's trainer keeps. The session's goal links are sent
+// unchanged, so saving here changes only the practice links.
+export function PracticeFields({ row, submit, busy, scope, onSignedOut }) {
+  const { requestConfig, capture } = scope;
+  const existing = row.practice_links || [];
+  const [ids, setIds] = useState(() => existing.map(link => link.item_id));
+  const load = useCallback(async () => {
+    const { data } = await api.get(`/training-work/${encodeURIComponent(row.id)}/practice-options`, requestConfig);
+    if (typeof data?.available !== "boolean" || !Array.isArray(data.items)) throw new Error("Invalid practice items");
+    return data;
+  }, [requestConfig, row.id]);
+  const read = useWeekRead(load, capture, onSignedOut);
+  if (read.state !== "ready") return <WeekReadState {...read} name="practice items" />;
+  // A current link may no longer be offered. Keep it until the person explicitly removes it.
+  const options = new Map(existing.map(link => [link.item_id, link.text || link.item_id]));
+  read.data.items.forEach(item => options.set(item.id, item.rider_name ? `${item.rider_name}: ${item.text}` : item.text));
+  const changed = ids.length !== existing.length || existing.some(link => !ids.includes(link.item_id));
+  const goalIds = (row.goal_links || []).map(link => link.goal_id);
+  return <form onSubmit={e => { e.preventDefault(); submit({ goal_ids: goalIds, practice_item_ids: ids }); }}>
+    <fieldset disabled={busy} className="grid gap-2">
+      <legend className="font-medium">Practice items on this trainer's lists</legend>
+      {!read.data.available && <p>Practice lists are not turned on.</p>}
+      {read.data.available && !read.data.items.length && <p>No current practice items were returned for this session.</p>}
+      {read.data.more && <p>More practice items may exist.</p>}
+      {Array.from(options, ([id, label]) => <label key={id}>
+        <input type="checkbox" checked={ids.includes(id)} disabled={!ids.includes(id) && ids.length >= 20}
+          onChange={e => setIds(e.target.checked ? [...ids, id] : ids.filter(item => item !== id))} /> {label}
+      </label>)}
+      <button type="submit" className="btn-primary justify-self-start" disabled={!changed}>Save Practice Links</button>
+    </fieldset>
+  </form>;
+}
