@@ -1,0 +1,775 @@
+{
+ "head": "c308781fc49d505c4822855b80f7af2315d08be6",
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "file": "backend/core/training_days_off.py",
+   "old": "    return row.get(\"recorded_by\") == user.get(\"id\") or who[\"role\"] in barn_scope.BARN_MANAGEMENT_ROLES\n",
+   "new": "    return True\n",
+   "test": "planner_removes",
+   "what": "control: a real server fault (S8's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-server-docstring",
+   "file": "backend/core/training_days_off.py",
+   "old": "\"\"\"The planners' names as their accounts read now.",
+   "new": "\"\"\"The planners' names (r002c) as their accounts read now.",
+   "test": "closed",
+   "what": "control: a server docstring",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-server-real-import",
+   "file": "backend/core/training_days_off.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport string as _unused_r002c_c3  # noqa: F401\n",
+   "test": "owner_plans",
+   "what": "control: an import that exists",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "file": "backend/core/training_days_off.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport _equinesync_r002c_no_such_module  # noqa: F401\n",
+   "test": "owner_plans",
+   "what": "control: an import that does not exist",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-screen-real",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "`${name}${side ? ` (${side})` : \"\"}`",
+   "new": "`${name}`",
+   "test": "j_shown",
+   "what": "control: a real screen fault (J3's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C6-screen-comment",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "// FF-13-R002 C3: who planned a day off, by the side the server names.",
+   "new": "// FF-13-R002 C3 (r002c): who planned a day off, by the side the server names.",
+   "test": "j_shown",
+   "what": "control: a screen comment",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "S1_owner_side_ignored",
+   "file": "backend/core/training_days_off.py",
+   "old": "    if owner_side:\n        return \"owner\"\n",
+   "new": "",
+   "test": "owner_plans",
+   "what": "the horse's owner is on no side, so cannot plan a day off"
+  },
+  {
+   "id": "S2_minor_counts_as_owner",
+   "file": "backend/core/training_days_off.py",
+   "old": "    return await turnout_approvals.acting_owner_side(db, user, who[\"horse\"], who[\"horse\"][\"barn_id\"])\n",
+   "new": "    return who[\"owner\"]\n",
+   "test": "sides",
+   "what": "a minor's own account plans a day off as the owner side"
+  },
+  {
+   "id": "S3_unread_day_planned",
+   "file": "backend/core/training_days_off.py",
+   "old": "    if day not in who[\"visible_days\"]:\n        raise HTTPException(404, \"Horse not found\")\n",
+   "new": "",
+   "test": "trainer_days",
+   "what": "a day the week doesn't show this reader can be planned (answered as refused, not as not found)"
+  },
+  {
+   "id": "S4_past_day_planned",
+   "file": "backend/core/training_days_off.py",
+   "old": "    if day < who[\"today\"]:\n        raise HTTPException(422, PAST)\n",
+   "new": "",
+   "test": "today_later",
+   "what": "a day off is planned for a day that has passed"
+  },
+  {
+   "id": "S5_own_key_each",
+   "file": "backend/core/training_days_off.py",
+   "old": "\"date\": day, \"live_key\": LIVE,",
+   "new": "\"date\": day, \"live_key\": uuid.uuid4().hex,",
+   "test": "one_per_day",
+   "what": "each day off is stored under a key of its own, so a second for the same day is stored too"
+  },
+  {
+   "id": "S6_removal_not_kept",
+   "file": "backend/core/training_days_off.py",
+   "old": "\"removed_by\": user[\"id\"], \"removed_request_key\": key}})",
+   "new": "\"removed_request_key\": key}})",
+   "test": "planner_removes",
+   "what": "a removal doesn't keep who removed it"
+  },
+  {
+   "id": "S7_removal_frees_nothing",
+   "file": "backend/core/training_days_off.py",
+   "old": "\"live_key\": day_off_id, \"removed_at\"",
+   "new": "\"live_key\": LIVE, \"removed_at\"",
+   "test": "planner_removes",
+   "what": "a removed day off still shows on the week"
+  },
+  {
+   "id": "S8_anyone_removes",
+   "file": "backend/core/training_days_off.py",
+   "old": "    return row.get(\"recorded_by\") == user.get(\"id\") or who[\"role\"] in barn_scope.BARN_MANAGEMENT_ROLES\n",
+   "new": "    return True\n",
+   "test": "planner_removes",
+   "what": "any reader of the day removes another's day off"
+  },
+  {
+   "id": "S9_management_cannot_remove",
+   "file": "backend/core/training_days_off.py",
+   "old": "    return row.get(\"recorded_by\") == user.get(\"id\") or who[\"role\"] in barn_scope.BARN_MANAGEMENT_ROLES\n",
+   "new": "    return row.get(\"recorded_by\") == user.get(\"id\")\n",
+   "test": "barn_removes",
+   "what": "barn management can't remove a day off someone else planned"
+  },
+  {
+   "id": "S10_passed_day_removed",
+   "file": "backend/core/training_days_off.py",
+   "old": "    if day < who[\"today\"]:\n        raise HTTPException(409, PASSED)\n",
+   "new": "",
+   "test": "passed",
+   "what": "removing a day off that has passed is answered as not yours, not as passed"
+  },
+  {
+   "id": "S11_passed_day_offered",
+   "file": "backend/core/training_days_off.py",
+   "old": "    if row.get(\"date\", \"\") < today or planner is None:\n",
+   "new": "    if planner is None:\n",
+   "test": "passed",
+   "what": "the week offers Remove on a day off that has passed"
+  },
+  {
+   "id": "S12_closed_account_named",
+   "file": "backend/core/training_days_off.py",
+   "old": "        if isinstance(name, str) and name.strip() and not person.get(\"deleted_at\") \\\n                and person.get(\"account_status\") not in (\"deleted\", \"closed\"):\n",
+   "new": "        if isinstance(name, str) and name.strip() and not person.get(\"deleted_at\"):\n",
+   "test": "closed",
+   "what": "a deleted account's name is still shown on its day off"
+  },
+  {
+   "id": "S13_clash_unflagged",
+   "file": "backend/core/training_days_off.py",
+   "old": "    return day_off is not None and any(entry.get(\"counts_toward_review\") for entry in sessions)\n",
+   "new": "    return False\n",
+   "test": "clash",
+   "what": "a day off with a session on it is not flagged"
+  },
+  {
+   "id": "S14_no_show_counts",
+   "file": "backend/core/training_days_off.py",
+   "old": "any(entry.get(\"counts_toward_review\") for entry in sessions)",
+   "new": "bool(sessions)",
+   "test": "clash",
+   "what": "a no-show lesson on a day off flags the day, unlike on any other day"
+  },
+  {
+   "id": "S15_old_app_gets_days_off",
+   "file": "backend/routes/training_programs.py",
+   "old": "days_off_shown=days_off == \"shown\")",
+   "new": "days_off_shown=True)",
+   "test": "old_app",
+   "what": "an app that never asked for days off gets them"
+  },
+  {
+   "id": "S16_old_app_told_shown",
+   "file": "backend/core/training_program_week.py",
+   "old": "    limits[2] = DAYS_OFF_SHOWN if days_off_shown else DAYS_OFF_NOT_IN_THIS_APP\n",
+   "new": "    limits[2] = DAYS_OFF_SHOWN\n",
+   "test": "old_app",
+   "what": "an app that shows no days off is told they show here"
+  },
+  {
+   "id": "S17_plan_offered_off_side",
+   "file": "backend/core/training_program_week.py",
+   "old": "entry[\"may_plan_day_off\"] = row is None and planner is not None and entry[\"date\"] >= who[\"today\"]",
+   "new": "entry[\"may_plan_day_off\"] = row is None and entry[\"date\"] >= who[\"today\"]",
+   "test": "sides",
+   "what": "the week offers Plan Day Off to a reader on no side"
+  },
+  {
+   "id": "S18_plan_offered_on_past_day",
+   "file": "backend/core/training_program_week.py",
+   "old": "entry[\"may_plan_day_off\"] = row is None and planner is not None and entry[\"date\"] >= who[\"today\"]",
+   "new": "entry[\"may_plan_day_off\"] = row is None and planner is not None",
+   "test": "today_later",
+   "what": "the week offers Plan Day Off on a day that has passed"
+  },
+  {
+   "id": "S19_everyone_may_remove",
+   "file": "backend/core/training_program_week.py",
+   "old": "may_remove=days_off.may_remove(\n                user, who, row, who[\"today\"], planner)) if row else None",
+   "new": "may_remove=True) if row else None",
+   "test": "owner_plans",
+   "what": "the week offers Remove to every reader of the day"
+  },
+  {
+   "id": "S20_clash_not_shown",
+   "file": "backend/core/training_program_week.py",
+   "old": "            if days_off.clash(row, entry[\"sessions\"]):\n                entry[\"review\"] = DAY_OFF_CLASH\n",
+   "new": "",
+   "test": "clash",
+   "what": "the week never flags a day off with a session on it"
+  },
+  {
+   "id": "S21_reader_shows_every_day",
+   "file": "backend/core/training_program_week.py",
+   "old": "\"visible_days\": [day for day in days if who[\"owner\"] or who[\"management\"] or day in assigned_days]}",
+   "new": "\"visible_days\": list(days)}",
+   "test": "trainer_days",
+   "what": "a program trainer may write on a day outside their enrollment"
+  },
+  {
+   "id": "S22_switch_ignored",
+   "file": "backend/routes/training_programs.py",
+   "old": "    async def plan_day_off(horse_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):\n        _on()\n",
+   "new": "    async def plan_day_off(horse_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):\n",
+   "test": "switch",
+   "what": "a day off is planned while programs are off"
+  },
+  {
+   "id": "N1_management_reads_no_week",
+   "file": "backend/core/training_program_week.py",
+   "old": "        management = not guardian and role in barn_scope.BARN_MANAGEMENT_ROLES\n",
+   "new": "        management = False\n",
+   "test": "mgmt_masked",
+   "what": "barn management gets no week, so plans no day off"
+  },
+  {
+   "id": "N2_any_member_is_management",
+   "file": "backend/core/training_program_week.py",
+   "old": "        management = not guardian and role in barn_scope.BARN_MANAGEMENT_ROLES\n",
+   "new": "        management = not guardian\n",
+   "test": "delegation",
+   "what": "any member of the barn, a groom holding a delegation included, reads the week as management"
+  },
+  {
+   "id": "N3_management_in_an_old_app",
+   "file": "backend/core/training_program_week.py",
+   "old": "    if days_off_shown and not owner:\n",
+   "new": "    if not owner:\n",
+   "test": "mgmt_masked",
+   "what": "an app that asks for no days off gives barn management and the guardian a week they never had"
+  },
+  {
+   "id": "N4_masked_sessions_dropped",
+   "file": "backend/core/training_program_week.py",
+   "old": "    elif assigned or present_only:\n",
+   "new": "    elif assigned:\n",
+   "test": "mgmt_masked",
+   "what": "barn management's week leaves out other trainers' sessions, so a day looks free"
+  },
+  {
+   "id": "N5_other_trainers_shown_in_detail",
+   "file": "backend/core/training_program_week.py",
+   "old": "        (assigned and trainer in detail_trainers) or (present_only and trainer == reader_id))",
+   "new": "        (assigned and trainer in detail_trainers) or present_only)",
+   "test": "mgmt_masked",
+   "what": "barn management reads every other trainer's session in full"
+  },
+  {
+   "id": "N6_own_session_masked",
+   "file": "backend/core/training_program_week.py",
+   "old": "        (assigned and trainer in detail_trainers) or (present_only and trainer == reader_id))",
+   "new": "        (assigned and trainer in detail_trainers) or (present_only and False))",
+   "test": "mgmt_own",
+   "what": "a manager's own session reads as another trainer's"
+  },
+  {
+   "id": "N7_masked_ride_with_length",
+   "file": "backend/core/training_program_week.py",
+   "old": "    if day in presence_days:\n        return day, {\"kind\": \"ride_entry\", \"duration_min\": None, \"counts_toward_review\": True}\n",
+   "new": "",
+   "test": "mgmt_rides",
+   "what": "barn management reads a ride's length and id on a day it reads only as present"
+  },
+  {
+   "id": "N8_trainer_side_skipped",
+   "file": "backend/core/training_days_off.py",
+   "old": "    if day in who[\"assigned_days\"]:\n        return \"trainer\"\n",
+   "new": "",
+   "test": "mgr_trainer",
+   "what": "a manager enrolled as the program trainer plans on their own days as barn management, not as the trainer"
+  },
+  {
+   "id": "N9_guardian_reads_nothing",
+   "file": "backend/core/training_program_week.py",
+   "old": "        guardian = await turnout_approvals.acting_owner_side(db, user, horse, horse[\"barn_id\"])\n",
+   "new": "        guardian = False\n",
+   "test": "guardian",
+   "what": "a minor owner's verified guardian gets no week"
+  },
+  {
+   "id": "N10_minor_sentence_dropped",
+   "file": "backend/core/training_days_off.py",
+   "old": "    return HTTPException(403, MINOR if minor else otherwise)",
+   "new": "    return HTTPException(403, otherwise)",
+   "test": "minor",
+   "what": "a minor's refused change gets the general sentence, not its own"
+  },
+  {
+   "id": "N11_own_work_opens",
+   "file": "backend/core/training_program_week.py",
+   "old": "            del entry[\"id\"]\n",
+   "new": "            pass\n",
+   "test": "mgmt_own",
+   "what": "barn management's own program work outside its enrollment carries its id, so the week opens a work record for it"
+  },
+  {
+   "id": "R1_replay_not_found",
+   "file": "backend/core/training_days_off.py",
+   "old": "    prior = await db[COLLECTION].find_one({\"_id\": key, \"recorded_by\": user[\"id\"]}, {\"_id\": 0})\n",
+   "new": "    prior = None\n",
+   "test": "plan_replay",
+   "what": "a plan sent again with its request id is refused as a second day off"
+  },
+  {
+   "id": "R10_replay_judged_again",
+   "file": "backend/core/training_days_off.py",
+   "old": "    if key and (again := await _planned_again(db, user, horse, day, key)) is not None:\n        return again\n    planner",
+   "new": "    planner",
+   "test": "late_replay",
+   "what": "a plan sent again after its day has passed is refused as past, not answered as the first"
+  },
+  {
+   "id": "R2_replay_on_another_day",
+   "file": "backend/core/training_days_off.py",
+   "old": "    if prior.get(\"horse_id\") != horse[\"id\"] or prior.get(\"date\") != day:\n        raise HTTPException(409, OTHER_REQUEST)\n",
+   "new": "",
+   "test": "plan_replay",
+   "what": "a request id answers a plan for another day with the first day's day off"
+  },
+  {
+   "id": "R3_removed_plan_replayed_as_live",
+   "file": "backend/core/training_days_off.py",
+   "old": "    if prior.get(\"live_key\") != LIVE:\n        raise HTTPException(409, GONE)\n    return {\"date\": day, \"day_off\": view(prior",
+   "new": "    return {\"date\": day, \"day_off\": view(prior",
+   "test": "plan_replay",
+   "what": "a plan answered after its day off was removed says it is planned"
+  },
+  {
+   "id": "R4_request_key_shared",
+   "file": "backend/core/training_days_off.py",
+   "old": "json.dumps([\"training_day_off\", action, user.get(\"id\"), request_id]",
+   "new": "json.dumps([\"training_day_off\", action, request_id]",
+   "test": "plan_replay",
+   "what": "two people's requests with one id are taken as one, so the second is refused"
+  },
+  {
+   "id": "R5_replay_audited_again",
+   "file": "backend/routes/training_programs.py",
+   "old": "        if not out.pop(\"replayed\"):   # a request sent again is answered as the first was, with no second audit row\n",
+   "new": "        if out.pop(\"replayed\") or True:\n",
+   "test": "plan_replay",
+   "what": "a plan sent again writes a second audit row"
+  },
+  {
+   "id": "R6_removal_replay_refused",
+   "file": "backend/core/training_days_off.py",
+   "old": "    if key and row.get(\"removed_request_key\") == key and row.get(\"removed_by\") == user.get(\"id\"):\n",
+   "new": "    if False:\n",
+   "test": "remove_replay",
+   "what": "a removal sent again with its request id is refused as already removed"
+  },
+  {
+   "id": "R7_removal_request_not_kept",
+   "file": "backend/core/training_days_off.py",
+   "old": ", \"removed_request_key\": key}})",
+   "new": "}})",
+   "test": "remove_replay",
+   "what": "a removal doesn't keep its request id, so sent again it is refused"
+  },
+  {
+   "id": "R8_any_removal_replayed",
+   "file": "backend/core/training_days_off.py",
+   "old": "    if key and row.get(\"removed_request_key\") == key and row.get(\"removed_by\") == user.get(\"id\"):\n",
+   "new": "    if True:\n",
+   "test": "remove_replay",
+   "what": "any removal of a removed day off is answered as done"
+  },
+  {
+   "id": "R9_loose_request_id",
+   "file": "backend/core/training_days_off.py",
+   "old": "    if not isinstance(request_id, str) or not _REQUEST_ID.match(request_id):\n",
+   "new": "    if not isinstance(request_id, str):\n",
+   "test": "plan_replay",
+   "what": "a request id outside 6 to 128 letters, digits, - or _ is taken"
+  },
+  {
+   "id": "M1_removed_day_off_moves",
+   "file": "backend/core/horse_merge_registry.py",
+   "old": "    \"training_days_off\": {\"only\": {\"live_key\": \"live\"}, \"ahead\": \"date\", \"whole_day\": True},",
+   "new": "    \"training_days_off\": {\"ahead\": \"date\", \"whole_day\": True},",
+   "test": "merge",
+   "what": "a merge moves a removed day off to the kept horse"
+  },
+  {
+   "id": "M2_passed_day_off_moves",
+   "file": "backend/core/horse_merge_registry.py",
+   "old": "    \"training_days_off\": {\"only\": {\"live_key\": \"live\"}, \"ahead\": \"date\", \"whole_day\": True},",
+   "new": "    \"training_days_off\": {\"only\": {\"live_key\": \"live\"}},",
+   "test": "merge",
+   "what": "a merge moves a day off that has passed"
+  },
+  {
+   "id": "M3_days_off_unclassified",
+   "file": "backend/core/horse_merge_registry.py",
+   "old": "    \"training_days_off\": (\"work\", (\"horse_id\",)),   # FF-13-R002 C3: a planned day off (core/training_days_off.py)\n",
+   "new": "",
+   "test": "classified",
+   "what": "a merge says nothing of days off, so they stay on the merged-away horse"
+  },
+  {
+   "id": "M4_day_off_date_unread",
+   "file": "backend/core/horse_merge_run.py",
+   "old": "            reads[ahead] = 1\n",
+   "new": "            pass\n",
+   "test": "merge",
+   "what": "a merge reads a day off without its date, so one still ahead is left behind"
+  },
+  {
+   "id": "M5_todays_day_off_left",
+   "file": "backend/core/horse_merge_preview.py",
+   "old": "    if not registry.MOVE_SCOPES.get(collection, {}).get(\"whole_day\"):\n",
+   "new": "    if True:\n",
+   "test": "merge_today",
+   "what": "a merge judges a day off as a session, so today's is left behind"
+  },
+  {
+   "id": "J1_days_off_not_asked",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "{ rides: \"shown\", days_off: \"shown\" } :",
+   "new": "{ rides: \"shown\" } :",
+   "test": "j_shown",
+   "what": "the current week never asks for days off"
+  },
+  {
+   "id": "J2_dated_week_without_days_off",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "{ week_of: requestedWeek, rides: \"shown\", days_off: \"shown\" } });",
+   "new": "{ week_of: requestedWeek, rides: \"shown\" } });",
+   "test": "j_plan",
+   "what": "the week read again after a change asks for no days off"
+  },
+  {
+   "id": "J3_side_left_out",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "`${name}${side ? ` (${side})` : \"\"}`",
+   "new": "`${name}`",
+   "test": "j_shown",
+   "what": "a day off names who planned it but not their side"
+  },
+  {
+   "id": "J4_remove_for_anyone",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "{off && off.may_remove === true && <button",
+   "new": "{off && <button",
+   "test": "j_shown",
+   "what": "Remove Day Off shows to a reader the server doesn't let remove it"
+  },
+  {
+   "id": "J5_plan_on_loose_leave",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "if (!off && day.may_plan_day_off !== true) return null;",
+   "new": "if (!off && !day.may_plan_day_off) return null;",
+   "test": "j_shape",
+   "what": "Plan Day Off shows on a may-plan the server never sends"
+  },
+  {
+   "id": "J6_day_off_shape_trusted",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "  return off && typeof off === \"object\" && !Array.isArray(off) && typeof off.id === \"string\" && off.id ? off : null;\n",
+   "new": "  return off || null;\n",
+   "test": "j_shape",
+   "what": "a day off in a shape the server never sends is shown"
+  },
+  {
+   "id": "J7_remove_route",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "/days-off/${encodeURIComponent(off.id)}/remove`",
+   "new": "/days-off/${encodeURIComponent(off.id)}`",
+   "test": "j_remove",
+   "what": "Remove Day Off posts to a route that doesn't exist"
+  },
+  {
+   "id": "J8_no_read_after_change",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "    if (current()) read.refresh(displayedMonday);\n  };\n",
+   "new": "  };\n",
+   "test": "j_plan",
+   "what": "a change doesn't read the week again"
+  },
+  {
+   "id": "J9_refusal_words_dropped",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "status && status < 500 && typeof detail === \"string\" && detail.trim() ? detail.trim() :",
+   "new": "false ? detail.trim() :",
+   "test": "j_refusal",
+   "what": "a refusal shows a general sentence, not the server's reason"
+  },
+  {
+   "id": "J10_failure_words_shown",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "status && status < 500 && typeof detail === \"string\"",
+   "new": "status && typeof detail === \"string\"",
+   "test": "j_failed",
+   "what": "a server failure's own words are shown"
+  },
+  {
+   "id": "J11_remove_open_while_saving",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "off.may_remove === true && <button type=\"button\" className=\"btn-secondary min-h-[44px]\" disabled={Boolean(working)}",
+   "new": "off.may_remove === true && <button type=\"button\" className=\"btn-secondary min-h-[44px]\"",
+   "test": "j_one",
+   "what": "Remove Day Off stays open while another change saves"
+  },
+  {
+   "id": "J13_plan_without_request_id",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "{ date, request_id }, requestConfig);",
+   "new": "{ date }, requestConfig);",
+   "test": "j_plan",
+   "what": "Plan Day Off sends no request id, so a change sent again is made twice"
+  },
+  {
+   "id": "J14_new_id_each_send",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "    if (dayOffAttempt.current?.change !== change) dayOffAttempt.current = { change, id: newRequestId() };\n",
+   "new": "    dayOffAttempt.current = { change, id: newRequestId() };\n",
+   "test": "j_retry",
+   "what": "a change sent again after a lost answer carries a new request id"
+  },
+  {
+   "id": "J15_id_kept_after_refusal",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "      if (error?.response?.status && error.response.status < 500) dayOffAttempt.current = null;\n",
+   "new": "",
+   "test": "j_retry",
+   "what": "a change after a refusal reuses the refused request's id"
+  },
+  {
+   "id": "J16_remove_without_request_id",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "/remove`, { request_id }, requestConfig);",
+   "new": "/remove`, {}, requestConfig);",
+   "test": "j_remove",
+   "what": "Remove Day Off sends no request id"
+  },
+  {
+   "id": "J17_masked_session_hidden",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "      return <>Another trainer\u2019s session</>;\n",
+   "new": "      return null;\n",
+   "test": "j_mgmt",
+   "what": "another trainer's session shows as nothing, so a day looks free"
+  },
+  {
+   "id": "J18_work_without_id_opens",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "{canOpenWork && typeof item.id === \"string\" && item.id && <button",
+   "new": "{canOpenWork && <button",
+   "test": "j_mgmt",
+   "what": "View work record shows on program work the server sent with no id"
+  },
+  {
+   "id": "J12_signed_out_reads_again",
+   "file": "frontend/src/components/TrainingWeekPanel.jsx",
+   "old": "        signedOut();\n        return;\n      }\n",
+   "new": "        signedOut();\n      }\n",
+   "test": "j_signed_out",
+   "what": "an ended sign-in still reads the week again and shows a notice over the sign-in"
+  }
+ ],
+ "tests": {
+  "owner_plans": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_an_owner_plans_a_day_off_and_every_reader_of_the_day_sees_who_planned_it"
+  },
+  "trainer_days": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_the_assigned_trainer_plans_only_the_days_the_week_shows_them"
+  },
+  "clash": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_a_day_off_with_a_session_on_it_is_flagged_and_neither_is_blocked"
+  },
+  "one_per_day": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_one_day_off_per_horse_per_day"
+  },
+  "today_later": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_a_day_off_is_planned_for_today_or_a_later_day"
+  },
+  "sides": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_only_those_who_read_the_day_and_are_on_a_side_plan_one"
+  },
+  "planner_removes": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_the_planner_removes_it_another_reader_cannot_and_the_removal_is_kept"
+  },
+  "barn_removes": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_barn_management_removes_a_day_off_it_did_not_plan_on_a_day_it_reads"
+  },
+  "passed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_a_day_off_that_has_passed_stays_as_it_was_recorded"
+  },
+  "closed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_a_closed_account_shows_only_the_side_that_planned_it"
+  },
+  "old_app": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_an_app_that_does_not_ask_for_days_off_sees_none_and_is_told_so"
+  },
+  "switch": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_the_programs_switch_hides_both_routes"
+  },
+  "merge": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_a_merge_moves_a_day_off_still_ahead_and_leaves_the_rest"
+  },
+  "merge_today": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_a_merge_moves_todays_day_off_until_the_barns_day_ends"
+  },
+  "mgmt_masked": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_barn_management_reads_every_day_with_other_trainers_sessions_masked_and_plans_there"
+  },
+  "mgmt_own": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_barn_management_reads_its_own_session_as_its_own"
+  },
+  "mgr_trainer": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_a_manager_who_is_the_program_trainer_plans_as_the_trainer_on_their_days"
+  },
+  "delegation": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_a_delegation_or_another_barn_makes_nobody_management"
+  },
+  "guardian": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_a_minor_owners_guardian_reads_the_week_as_the_owner_does_and_plans_a_day_off"
+  },
+  "minor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_the_minor_reads_their_horses_week_and_is_refused_a_change_with_its_own_sentence"
+  },
+  "plan_replay": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_a_plan_sent_again_with_its_request_id_is_made_once"
+  },
+  "late_replay": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_a_plan_sent_again_after_its_day_has_passed_is_answered_as_the_first"
+  },
+  "remove_replay": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_days_off.py",
+   "name": "test_a_removal_sent_again_with_its_request_id_answers_once"
+  },
+  "mgmt_rides": {
+   "runner": "pytest",
+   "file": "backend/tests/test_training_program_week_rides.py",
+   "name": "test_barn_management_sees_a_ride_on_a_day_it_reads_only_as_a_ride"
+  },
+  "classified": {
+   "runner": "pytest",
+   "file": "backend/tests/test_c81_merge_registry.py",
+   "name": "test_every_collection_read_by_a_horse_id_is_classified"
+  },
+  "j_shown": {
+   "runner": "jest",
+   "file": "src/components/TrainingWeekPanel.daysOff.test.jsx",
+   "name": "a planned day off says who planned it, and the week asks for days off"
+  },
+  "j_plan": {
+   "runner": "jest",
+   "file": "src/components/TrainingWeekPanel.daysOff.test.jsx",
+   "name": "Plan Day Off sends that day, says so, and reads the week again"
+  },
+  "j_remove": {
+   "runner": "jest",
+   "file": "src/components/TrainingWeekPanel.daysOff.test.jsx",
+   "name": "Remove Day Off sends the removal of that day off and reads the week again"
+  },
+  "j_refusal": {
+   "runner": "jest",
+   "file": "src/components/TrainingWeekPanel.daysOff.test.jsx",
+   "name": "a refusal says the server's sentence and reads the week again"
+  },
+  "j_failed": {
+   "runner": "jest",
+   "file": "src/components/TrainingWeekPanel.daysOff.test.jsx",
+   "name": "a failed save says so without the server's words and reads the week again"
+  },
+  "j_one": {
+   "runner": "jest",
+   "file": "src/components/TrainingWeekPanel.daysOff.test.jsx",
+   "name": "one change at a time: while one saves, no day-off button sends another"
+  },
+  "j_signed_out": {
+   "runner": "jest",
+   "file": "src/components/TrainingWeekPanel.daysOff.test.jsx",
+   "name": "an ended sign-in on a save says sign in again and reads nothing more"
+  },
+  "j_shape": {
+   "runner": "jest",
+   "file": "src/components/TrainingWeekPanel.daysOff.test.jsx",
+   "name": "a day off or a plan in a shape the server never sends is not shown"
+  },
+  "j_retry": {
+   "runner": "jest",
+   "file": "src/components/TrainingWeekPanel.daysOff.test.jsx",
+   "name": "a change whose answer was lost goes again with the same request id; an answered one starts a new id"
+  },
+  "j_mgmt": {
+   "runner": "jest",
+   "file": "src/components/TrainingWeekPanel.daysOff.test.jsx",
+   "name": "barn management's week shows other trainers' sessions as such, with days off and no session actions"
+  }
+ },
+ "jest_files": [
+  "src/components/TrainingWeekPanel.daysOff.test.jsx",
+  "src/components/TrainingWeekPanel.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_training_days_off.py",
+  "backend/tests/test_c81_merge_registry.py",
+  "backend/tests/test_training_program_week_rides.py"
+ ]
+}
