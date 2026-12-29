@@ -5,7 +5,7 @@ import { readFailure } from "../lib/readFailure";
 import { useRequestIds } from "../lib/riderAssessments";
 import { StatusPill } from "./Primitives";
 import { useWeekRead, WeekReadState } from "./TrainingWeekRead";
-import { CorrectionFields, ExceptionFields, GoalFields, segmentText, words } from "./TrainingWorkRecordForm";
+import { CorrectionFields, ExceptionFields, GoalFields, PracticeFields, segmentText, words } from "./TrainingWorkRecordForm";
 
 function History({ entries, zone }) {
   if (!entries?.length) return <p>No corrections recorded.</p>;
@@ -99,7 +99,8 @@ function Record({ row, scope, user, zone, busy, begin, onSignedOut, onConfirmed,
     try {
       const payload = { ...fields, version: row.version };
       const request_id = idFor([row.id, form, payload]);
-      const { data } = await api.post(`/training-work/${encodeURIComponent(row.id)}/${form}`,
+      // Practice links save through the goal-link route (FF-13-R009).
+      const { data } = await api.post(`/training-work/${encodeURIComponent(row.id)}/${form === "practice" ? "goals" : form}`,
         { ...payload, request_id }, scope.requestConfig);
       if (!current()) return;
       if (data?.id !== row.id || data.horse_id !== row.horse_id || data.date !== row.date ||
@@ -120,6 +121,7 @@ function Record({ row, scope, user, zone, busy, begin, onSignedOut, onConfirmed,
   const props = { submit: send, busy, user, scope, row, onSignedOut };
   const actual = row.state === "completed" ? row.completion : null;
   const exception = row.state === "exception" ? row.exception : null;
+  const practice = Array.isArray(row.practice_links);  // sent only while practice lists are on
   const policy = exception?.policy;
   const hasPolicy = Number.isInteger(policy?.terms_version) && policy.terms_version > 0 &&
     typeof policy.text === "string" && policy.text.trim().length > 0;
@@ -142,14 +144,20 @@ function Record({ row, scope, user, zone, busy, begin, onSignedOut, onConfirmed,
       {row.goal_links?.length ? <ul>{row.goal_links.map(link => <li key={link.goal_id}>{link.goal || link.goal_id}</li>)}</ul> :
         <p>No training goals linked to this session.</p>}
     </section>}
+    {actual && practice && <section><h4 className="font-medium">Linked Practice Items</h4>
+      {row.practice_links.length ? <ul>{row.practice_links.map(link => <li key={link.item_id}>{link.text || link.item_id}</li>)}</ul> :
+        <p>No practice items linked to this session.</p>}
+    </section>}
     {(actual || exception) && <History entries={row.corrections} zone={zone} />}
     {!form && <div className="flex flex-wrap gap-2">
       {row.state === "open" && <button type="button" className="btn-secondary" onClick={() => setForm("exception")}>Record exception</button>}
       {actual && <button type="button" className="btn-secondary" onClick={() => setForm("goals")}>Edit linked goals</button>}
+      {actual && practice && <button type="button" className="btn-secondary" onClick={() => setForm("practice")}>Link Practice Items</button>}
       {(actual || exception) && <button type="button" className="btn-secondary" onClick={() => setForm("correction")}>Correct record</button>}
     </div>}
     {form === "exception" && <ExceptionFields {...props} />}
     {form === "goals" && <GoalFields {...props} />}
+    {form === "practice" && <PracticeFields {...props} />}
     {form === "correction" && <CorrectionFields {...props} />}
     {form && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setForm("")}>Cancel edit</button>}
   </section>;
