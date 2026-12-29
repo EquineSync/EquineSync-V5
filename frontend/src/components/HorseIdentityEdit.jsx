@@ -197,7 +197,8 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
         </ul>
       </div>}
       {(data.closed_requests?.length > 0 || canAsk) && <div className="space-y-2" data-testid="identity-change-requests">
-        <h3 className="font-medium">Change Requests</h3>
+        {/* Q68: not "Change Requests", the title of the horse's other request list (OwnerCareLedger.jsx), so this isn't read as its closed half. */}
+        <h3 className="font-medium">Closed Detail Requests</h3>
         {data.closed_requests?.length > 0
           ? <ul className="space-y-3">{data.closed_requests.map((row) => <IdentityRequestReceipt key={row.id} row={row}>
             {/* FF-06-R007: apart from the decision, whether the person who asked was told it, for whoever may try again. */}
@@ -208,7 +209,7 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
                 data-testid={`identity-outcome-retry-${row.id}`}>Tell Them Again</button>
             </div>}
           </IdentityRequestReceipt>)}</ul>
-          : <p className="text-sm text-equine-inkMuted">No decided requests yet.</p>}
+          : <p className="text-sm text-equine-inkMuted">No closed detail requests yet.</p>}
         {canAsk && <a href="/my-requests" className="text-sm underline" data-testid="identity-my-requests-link">All My Requests</a>}
       </div>}
       <form onSubmit={save} onChange={() => { editing.current = true; operation.current = null; }} className="space-y-3">
