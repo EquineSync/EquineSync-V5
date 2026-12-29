@@ -202,8 +202,10 @@ def test_the_list_of_authority_kinds_is_closed():
 def test_a_reference_at_the_caps_is_kept_whole(on, in_request):
     # FF-43-R004 (1): the version's cap is the largest whole number the admin drawer shows exactly, 2^53 - 1.
     ref = {"resource_type": "user", "id": "k" * 500, "version": 2 ** 53 - 1, "fields": [f"f{i}" for i in range(50)]}
-    context = _entry(context={**GIVEN, "before": ref, "after": {**ref, "version": -(2 ** 53 - 1)}})["context"]
-    assert (context["before"], context["after"]) == (ref, {**ref, "version": -(2 ** 53 - 1)})
+    entry = _entry(context={**GIVEN, "before": ref, "after": {**ref, "version": -(2 ** 53 - 1)}})
+    context = entry.get("context", {})
+    assert (entry.get("context_invalid"), context.get("before"), context.get("after")) == (
+        None, ref, {**ref, "version": -(2 ** 53 - 1)})
 
 
 def test_the_stored_whole_number_range_stays_64_bit():
