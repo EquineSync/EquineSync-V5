@@ -376,9 +376,9 @@ REQUESTER_NOTICES = {
         "subject": "{name} declined the request to use their testimonial.",
         "guardian": "A guardian declined the request to use {name}'s testimonial.",
     }),
-    # B5 (the lead, 8135494029): a consent in force that the subject's account deletion revoked
-    # (end_for_deleted_account).
-    "ended": ("testimonial_consent.ended", "A testimonial consent was revoked", {
+    # B5 (the lead, 8135494029; its title as approved in the product answer of 29 Dec 2026, 8175279150): a consent
+    # in force that the subject's account deletion revoked (end_for_deleted_account).
+    "ended": ("testimonial_consent.ended", "A testimonial consent ended", {
         SYSTEM_ROLE: "A testimonial consent ended because the account was closed. Take it down wherever it appears.",
     }),
 }

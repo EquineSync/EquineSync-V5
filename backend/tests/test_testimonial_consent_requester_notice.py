@@ -3,6 +3,8 @@ subject or a guardian revokes or declines it, behind PROVIDER_FEATURES=testimoni
 
 - A revoke: "A testimonial consent was revoked", and the words ask for it to be taken down wherever it appears.
 - A decline: "A testimonial request was declined".
+- With no name recorded, the words say "The person" (the person's own revoke or decline) or "the person" (a guardian's).
+- A deletion that ends a consent in force: "A testimonial consent ended" (B5).
 - A guardian is never named; the words name the child, as the guardian's other notices do.
 - Staff revoking or withdrawing tell no one here: they are the ones acting.
 - A notice that can't be written never stops the revoke or the decline.
@@ -76,6 +78,22 @@ def test_a_guardian_is_not_named_and_the_child_is(client, isolated_app_database,
     assert not any("Tc-Parent" in summary for summary in told.values())
 
 
+def test_with_no_name_recorded_the_words_say_the_person(client, isolated_app_database, enabled):
+    # The product answer of 29 Dec 2026 (8175279150, card 2): "The person" in B1 and B3, "the person" in B2 and B4.
+    db = tcs.seed(isolated_app_database)
+    adult_active, adult_waiting = _active(client), _requested(client)
+    kid_active, kid_waiting = _active(client, subject=KID), _requested(client, subject=KID)
+    db.testimonial_consents.update_many({}, {"$unset": {"subject_name": ""}})
+    for row, uid, action in ((adult_active, ADULT, "revoke"), (adult_waiting, ADULT, "decline"),
+                             (kid_active, PARENT, "revoke"), (kid_waiting, PARENT, "decline")):
+        assert _party(client, row, uid, action).status_code == 200
+    assert sorted(n["summary"] for n in _notices(db)) == sorted([
+        "The person revoked their permission to use their testimonial. Take it down wherever it appears.",
+        "The person declined the request to use their testimonial.",
+        "A guardian revoked the permission to use the person's testimonial. Take it down wherever it appears.",
+        "A guardian declined the request to use the person's testimonial."])
+
+
 def test_staff_revoking_or_withdrawing_tell_no_one_here(client, isolated_app_database, enabled):
     db = tcs.seed(isolated_app_database)
     active = _active(client)
@@ -115,7 +133,7 @@ def test_a_deletion_that_ends_a_consent_in_force_tells_the_requester(monkeypatch
         assert await tc.end_for_deleted_account(db, "gone", at="2026-12-28T00:00:00+00:00") == 2
         notices = await db.notifications.find({"user_id": STAFF}, {"_id": 0}).to_list(None)
         assert [(n["event_id"], n["event_type"], n["title"], n["summary"], n["link"]) for n in notices] == [
-            ("c-active", "testimonial_consent.ended", "A testimonial consent was revoked", B5, None)]
+            ("c-active", "testimonial_consent.ended", "A testimonial consent ended", B5, None)]
     run_db(check)
 
 
