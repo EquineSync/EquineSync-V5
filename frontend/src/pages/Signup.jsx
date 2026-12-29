@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams, Link } from "react-router-dom";
 import { GUARDIAN_SIGNUP, selfSignupRefusal } from "../lib/signupBirthdate";
 import { useAuth } from "../context/AuthContext";
@@ -491,6 +491,8 @@ export default function Signup() {
   const pagePath = `${here.pathname}${here.search}`;
   const [refused, setRefused] = useState(() => (refusalHolds() ? refusedHere : null));
   const [unconfirmed, setUnconfirmed] = useState(null);
+  // Set once the account is created: the page can stay for the membership step, and nothing on it warns again.
+  const created = useRef(false);
   const [ahead, setAhead] = useState(null);
   const [keptNote, setKeptNote] = useState(null);       // which note: "current" or "password"
   useEffect(() => {
@@ -538,16 +540,22 @@ export default function Signup() {
     // FF-02-R009 (IDENTITY_FEATURES=account_terms): the catalog names the pair sign-up checks. A page that shows an older
     // version says so now, as a page reloaded after a refusal does (`unconfirmed`), and the server still checks at
     // submit. Read again when the tab comes back into view, so a tab left open across a version change hears of it.
-    const read = () => Promise.resolve().then(() => api.get("/auth/signup/profile-types"))
-      .then((r) => {
-        if (!alive) return;
-        setBirthdateRequired(r?.data?.birthdate_required === true);
-        const server = serverVersionsOf(r?.data);
-        if (pageBehind(server)) setUnconfirmed((shown) => shown || { server });
-      })
-      .catch(() => {});
+    // Each read is numbered: the latest pair the server names is the one kept (a reload is judged against it), and a
+    // read that comes back after a later one is ignored. None warns once the account is created.
+    let latest = 0;
+    const read = () => {
+      const n = ++latest;
+      return Promise.resolve().then(() => api.get("/auth/signup/profile-types"))
+        .then((r) => {
+          if (!alive || n !== latest || created.current) return;
+          setBirthdateRequired(r?.data?.birthdate_required === true);
+          const server = serverVersionsOf(r?.data);
+          if (pageBehind(server)) setUnconfirmed({ server });
+        })
+        .catch(() => {});
+    };
     read();
-    const back = () => { if (document.visibilityState === "visible") read(); };
+    const back = () => { if (document.visibilityState === "visible" && !created.current) read(); };
     document.addEventListener("visibilitychange", back);
     return () => { alive = false; document.removeEventListener("visibilitychange", back); };
   }, []);
@@ -637,6 +645,7 @@ export default function Signup() {
         birthdate: form.birthdate || null,
       };
       const { data } = await api.post("/auth/signup", payload);
+      created.current = true;
       setUnconfirmed(null);
       forgetKept();
       if (data.pending_verification) {

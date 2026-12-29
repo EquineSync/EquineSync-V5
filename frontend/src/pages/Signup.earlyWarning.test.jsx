@@ -1,0 +1,102 @@
+// FF-02-R009, the early warning's follow-up (the lead's 8173044493): with IDENTITY_FEATURES=account_terms on, sign-up
+// reads the pair the server checks on arrival and when the tab comes back, and says so before it sends if the page shows
+// an older one. Two things about those reads:
+// - once the account is created (the page can stay for the membership step), none warns again or keeps the form;
+// - the pair kept for a reload is the latest the server named, not the first, and a read that comes back after a later
+//   one is ignored.
+import React from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import Signup, { SIGNUP_KEPT_KEY, __forgetRefusalForTests } from "./Signup";
+import { api } from "../lib/api";
+import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
+
+jest.mock("../context/AuthContext", () => {
+  const auth = { setSession: jest.fn(), refreshMe: jest.fn(), user: null };
+  return { useAuth: () => auth };
+});
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, tokens: { set: jest.fn() } }));
+jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));
+
+const CURRENT = { terms_version: TERMS_VERSION, privacy_version: PRIVACY_VERSION };
+const B = { terms_version: "2099-01-01", privacy_version: "2099-01-02" };
+const C = { terms_version: "2099-02-01", privacy_version: "2099-02-02" };
+const PLANS = [{ tier_code: "individual_owner", name: "Individual Owner", monthly_price_cents: 1499 }];
+let served = CURRENT;
+const catalog = (pair) => ({ data: { profile_types: [], birthdate_required: false, ...pair } });
+
+beforeEach(() => {
+  window.sessionStorage.clear();
+  __forgetRefusalForTests();
+  served = CURRENT;
+  api.get.mockReset();
+  api.post.mockReset();
+  api.get.mockImplementation(async (url) => (url === "/auth/signup/profile-types" ? catalog(served)
+    : { data: url === "/billing/plans" ? PLANS : [] }));
+  api.post.mockImplementation(async (_url, body) => ({ data: { token: "t", refresh_token: "r", user: { id: "u", role: body.role } } }));
+});
+
+const PAGE = "/signup?role=horse_owner";
+const open = () => render(<MemoryRouter initialEntries={[PAGE]}><Signup /></MemoryRouter>);
+const catalogReads = () => api.get.mock.calls.filter(([url]) => url === "/auth/signup/profile-types").length;
+const type = (id, value) => fireEvent.change(screen.getByTestId(id), { target: { value } });
+const comeBack = () => act(() => {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+  document.dispatchEvent(new Event("visibilitychange"));
+});
+const keptPair = () => JSON.parse(window.sessionStorage.getItem(SIGNUP_KEPT_KEY) || "null")?.server;
+
+test("once the account is created, a tab that comes back says nothing and keeps nothing", async () => {
+  open();
+  await waitFor(() => expect(catalogReads()).toBe(1));
+  type("signup-first-name", "Ada");
+  type("signup-last-name", "Lovelace");
+  type("signup-email", "ada@example.test");
+  type("signup-phone", "5555550100");
+  type("signup-state", "Missouri");
+  type("signup-password", "securepass1");
+  type("signup-password-confirm", "securepass1");
+  fireEvent.click(screen.getByTestId("signup-step-next"));
+  type("signup-profile-horse_name", "Hay");
+  type("signup-profile-horse_relationship", "owner");
+  fireEvent.click(screen.getByTestId("signup-accept-terms"));
+  fireEvent.click(screen.getByTestId("signup-accept-privacy"));
+  fireEvent.click(screen.getByTestId("signup-step-next"));
+  await screen.findByTestId("signup-step-membership");
+  served = B;
+  comeBack();
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(screen.queryByTestId("signup-error")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("signup-error-next")).not.toBeInTheDocument();
+  expect(window.sessionStorage.getItem(SIGNUP_KEPT_KEY)).toBeNull();
+  expect(catalogReads()).toBe(1);
+});
+
+test("the pair kept for a reload is the latest the server named", async () => {
+  open();
+  await waitFor(() => expect(catalogReads()).toBe(1));
+  served = B;
+  comeBack();
+  await screen.findByTestId("signup-error");
+  await waitFor(() => expect(keptPair()).toEqual(B));
+  served = C;
+  comeBack();
+  await waitFor(() => expect(catalogReads()).toBe(3));
+  await waitFor(() => expect(keptPair()).toEqual(C));
+});
+
+test("a read that comes back after a later one is ignored", async () => {
+  open();
+  await waitFor(() => expect(catalogReads()).toBe(1));
+  const answers = [];
+  api.get.mockImplementation((url) => (url === "/auth/signup/profile-types"
+    ? new Promise((resolve) => { answers.push(resolve); }) : Promise.resolve({ data: [] })));
+  comeBack();
+  comeBack();
+  await waitFor(() => expect(answers).toHaveLength(2));
+  await act(async () => { answers[1](catalog(C)); });
+  await waitFor(() => expect(keptPair()).toEqual(C));
+  await act(async () => { answers[0](catalog(B)); });
+  await act(async () => { await Promise.resolve(); });
+  expect(keptPair()).toEqual(C);
+});
