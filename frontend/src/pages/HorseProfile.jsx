@@ -31,7 +31,8 @@ import HorseIdentityEdit from "../components/HorseIdentityEdit";
 import HorsePhotoControl from "../components/HorsePhotoControl";
 import CareLedgerTab from "./CareLedgerTab";
 import { useAuth } from "../context/AuthContext";
-import { ownerNeeded, seesOwnerNeeded } from "../lib/ownerNeeded";
+import { OWNER_FIELDS, ownerNeeded, seesOwnerNeeded } from "../lib/ownerNeeded";
+import { isBarnLead } from "../lib/barnLeads";
 import { ROLE_GROUPS, can } from "../lib/permissions";
 import ContextualAssistantAvailability from "../components/ContextualAssistantAvailability";
 import LifeEventsPanel from "../components/LifeEventsPanel";
@@ -50,6 +51,30 @@ import { RowCorrectionRequests, StaffCorrectionRequestsProvider } from "../compo
 const TAB_SLUGS = { "Care Ledger": "care", "Leasee Access": "leasee", "Ledger Access": "ledger" };
 const tabSlug = (t) => TAB_SLUGS[t] || t.toLowerCase();
 const BASE_TABS = ["Overview", "Care Ledger", "Timeline", "Feed", "Training", "Health", "Injuries", "Medications", "Wellness", "Billing", "Owner"];
+
+// G-180: the Owner tab names the owner, never a raw id. Only a barn lead (lib/barnLeads.js, the roles
+// require_barn_lead admits) asks for the owner list the Horses page reads; the first of the horse's owner fields
+// with a label there names the owner. The horse's own owner reads "Me", and management reads "Owner needed" on a horse
+// with no owner set. Anyone else, or a lead whose list failed or doesn't name this owner, reads "Not shown here." (Q66).
+function OwnerName({ horse, user, requestConfig }) {
+  const lead = isBarnLead(user);
+  const [options, setOptions] = useState(null);
+  useEffect(() => {
+    if (!lead) return undefined;
+    let live = true;
+    api.get("/horses/owner-options", requestConfig)
+      .then((r) => { if (live) setOptions(Array.isArray(r.data) ? r.data : []); })
+      .catch(() => { if (live) setOptions([]); });   // a failed list shows no error: the line says "Not shown here."
+    return () => { live = false; };
+  }, [lead, requestConfig]);
+  const owners = OWNER_FIELDS.map((field) => horse[field]).filter(Boolean);
+  if (ownerNeeded(horse) && seesOwnerNeeded(user)) return "Owner needed";
+  if (lead) {
+    if (options === null) return null;   // the list is on its way
+    return owners.map((owner) => options.find((option) => option?.id === owner)?.label).find(Boolean) || "Not shown here.";
+  }
+  return user?.id && owners.includes(user.id) ? "Me" : "Not shown here.";
+}
 
 export default function HorseProfile() {
   const { id } = useParams();
@@ -347,7 +372,7 @@ function HorseProfileBody({id,user}) {
       {tab === "Feed" && <><HorseFeedPanel key={id} horseId={id} canManage={canManage || user?.role === "barn_owner"} />
         <CarePreparationsPanel key={`prep-${id}`} horseId={id} role={user?.role} merged={horse.lifecycle_state === "merged" || Boolean(horse.merged)} /></>}
       {tab === "Billing" && <Card hover={false}><p className="text-equine-inkMuted">See <Link to="/billing" className="text-equine-deepIce underline underline-offset-2">Billing</Link> for full invoice history.</p></Card>}
-      {tab === "Owner" && <><Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p>
+      {tab === "Owner" && <><Card><div className="label-eyebrow mb-2">Owner</div><p className="text-equine-silver/80" data-testid="horse-owner-name"><OwnerName horse={horse} user={user} requestConfig={requestConfig} /></p>
         {["admin", "barn_manager"].includes(user?.role) && (
           <Link to={`/horse-transfers?horse_id=${encodeURIComponent(id)}`} className="inline-block mt-3 text-equine-deepIce underline min-h-[44px] py-2"
             data-testid="horse-transfers-link">Transfers for this horse</Link>
