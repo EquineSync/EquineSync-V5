@@ -1,7 +1,7 @@
 // FF-07-R009: the Transfers page has a way home and back, keeps them when a read fails, and narrows to one horse
 // when the horse's page links here.
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { NavigationOriginTracker, resetNavigationOrigins } from "../lib/navigationOrigin";
 
@@ -105,4 +105,113 @@ test("FF-07-AC009: from the horse's page into its transfers, the title goes home
   expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/horses/h1");
   fireEvent.click(screen.getByTestId("app-back"));
   expect(screen.getByTestId("where")).toHaveTextContent("/horses/h1");
+});
+
+// G-181: opened for one horse, the line names the horse from the horse's own read, so it names it with nothing
+// pending. The order: the horse read's name, then the first transfer's, then "one horse".
+const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+const transfer = (horseName) => ({ id: "t1", horse_id: "h1", horse_name: horseName, status: "pending_acceptance" });
+const twoHorses = () => render(<MemoryRouter initialEntries={["/horse-transfers?horse_id=h1"]}>
+  <HorseTransfers /><Link to="/horse-transfers?horse_id=h2">Another horse</Link>
+</MemoryRouter>);
+
+test("G-181: with nothing pending, it names the horse from the horse's own read", async () => {
+  api.get.mockImplementation((url) => {
+    if (url === "/horses/h1") return Promise.resolve({ data: { id: "h1", name: "Bella" } });
+    return Promise.resolve({ data: { items: [] } });
+  });
+  mount("/horse-transfers?horse_id=h1");
+  expect(await screen.findByTestId("horse-transfers-empty")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId("horse-transfers-filter")).toHaveTextContent("For Bella only. Show every transfer"));
+  expect(api.get).toHaveBeenCalledWith("/horses/h1");
+});
+
+test("G-181: the horse's own name comes before the name on its first transfer", async () => {
+  api.get.mockImplementation((url) => url === "/horses/h1"
+    ? Promise.resolve({ data: { id: "h1", name: "Bella" } })
+    : Promise.resolve({ data: { items: [transfer("Bella's old name")] } }));
+  mount("/horse-transfers?horse_id=h1");
+  await waitFor(() => expect(screen.getByTestId("horse-transfers-filter")).toHaveTextContent("For Bella only."));
+  expect(screen.getByTestId("horse-transfers-filter")).not.toHaveTextContent("old name");
+});
+
+test.each([
+  ["a pending transfer", [transfer("Comet")], "For Comet only."],
+  ["nothing pending", [], "For one horse only."],
+])("G-181: a refused horse read shows no error and falls back, with %s", async (_, items, words) => {
+  api.get.mockImplementation((url) => url === "/horses/h1"
+    ? Promise.reject({ response: { status: 404, data: { detail: "Horse not found" } } })
+    : Promise.resolve({ data: { items } }));
+  mount("/horse-transfers?horse_id=h1");
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/horses/h1"));
+  expect(await screen.findByTestId("horse-transfers-filter")).toHaveTextContent(words);
+  await act(async () => {});   // let the refused read settle
+  expect(screen.getByTestId("horse-transfers-filter")).toHaveTextContent(words);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText(/Horse not found/)).toBeNull();
+});
+
+test("G-181: a horse read for an earlier horse is dropped when it comes back late", async () => {
+  const late = deferred();
+  api.get.mockImplementation((url) => {
+    if (url === "/horses/h1") return late.promise;
+    if (url === "/horses/h2") return Promise.resolve({ data: { id: "h2", name: "Comet" } });
+    return Promise.resolve({ data: { items: [] } });
+  });
+  twoHorses();
+  expect(await screen.findByTestId("horse-transfers-empty")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("Another horse"));
+  await waitFor(() => expect(screen.getByTestId("horse-transfers-filter")).toHaveTextContent("For Comet only."));
+  await act(async () => { late.resolve({ data: { id: "h1", name: "Bella" } }); });
+  expect(screen.getByTestId("horse-transfers-filter")).toHaveTextContent("For Comet only.");
+  expect(screen.getByTestId("horse-transfers-filter")).not.toHaveTextContent("Bella");
+});
+
+test("G-181: moved to another horse whose name hasn't come back, the last horse's name isn't shown", async () => {
+  const slow = deferred();
+  api.get.mockImplementation((url) => {
+    if (url === "/horses/h1") return Promise.resolve({ data: { id: "h1", name: "Bella" } });
+    if (url === "/horses/h2") return slow.promise;
+    return Promise.resolve({ data: { items: [] } });
+  });
+  twoHorses();
+  await waitFor(() => expect(screen.getByTestId("horse-transfers-filter")).toHaveTextContent("For Bella only."));
+  fireEvent.click(screen.getByText("Another horse"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/horse-transfers/pending", { params: { horse_id: "h2" } }));
+  expect(await screen.findByTestId("horse-transfers-empty")).toBeInTheDocument();
+  expect(screen.getByTestId("horse-transfers-filter")).toHaveTextContent("For one horse only.");
+  expect(screen.getByTestId("horse-transfers-filter")).not.toHaveTextContent("Bella");
+  await act(async () => { slow.resolve({ data: { id: "h2", name: "Comet" } }); });
+  expect(screen.getByTestId("horse-transfers-filter")).toHaveTextContent("For Comet only.");
+});
+
+test("G-181: opened from the menu, it asks for no horse", async () => {
+  api.get.mockResolvedValue({ data: { items: [] } });
+  mount();
+  expect(await screen.findByTestId("horse-transfers-empty")).toBeInTheDocument();
+  expect(api.get.mock.calls.some(([url]) => url.startsWith("/horses/"))).toBe(false);
+});
+
+test("G-181: when the horse is read again and that read is refused, the name falls back", async () => {
+  let horseReads = 0;
+  let pendingReads = 0;
+  api.get.mockImplementation((url) => {
+    if (url === "/horses/h1") {
+      horseReads += 1;
+      return horseReads === 1 ? Promise.resolve({ data: { id: "h1", name: "Bella" } })
+        : Promise.reject({ response: { status: 404, data: { detail: "Horse not found" } } });
+    }
+    if (url !== "/horse-transfers/pending") return Promise.resolve({ data: {} });
+    pendingReads += 1;
+    return pendingReads === 1 ? Promise.reject({ response: { status: 503 } }) : Promise.resolve({ data: { items: [] } });
+  });
+  mount("/horse-transfers?horse_id=h1");
+  expect(await screen.findByRole("alert")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId("horse-transfers-filter")).toHaveTextContent("For Bella only."));
+  fireEvent.click(screen.getByTestId("horse-transfers-retry"));
+  expect(await screen.findByTestId("horse-transfers-empty")).toBeInTheDocument();
+  await waitFor(() => expect(horseReads).toBe(2));
+  await act(async () => {});
+  expect(screen.getByTestId("horse-transfers-filter")).toHaveTextContent("For one horse only.");
+  expect(screen.queryByRole("alert")).toBeNull();
 });

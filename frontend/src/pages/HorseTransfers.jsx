@@ -433,11 +433,22 @@ export default function HorseTransfers() {
   const horseId = params.get("horse_id");
 
   const readEpoch = useRef(0);   // a reply for an earlier filter never overwrites the current one
+  // G-181: the horse's own name, so the line names it with nothing pending. Kept with its id: another horse's never shows.
+  const [namedHorse, setNamedHorse] = useState(null);
   const refetch = () => {
     const epoch = ++readEpoch.current;
     setLoading(true);
     setError(null);
     setItems([]);   // FF-07-R009: nothing of the last read (another horse's name, say) outlives it
+    if (horseId) {
+      // A refused or failed read shows nothing new: the line falls back to the transfer's name, then to "one horse".
+      api.get(`/horses/${encodeURIComponent(horseId)}`)
+        .then((response) => {
+          if (epoch !== readEpoch.current) return;
+          setNamedHorse(response.data?.name ? { id: horseId, name: response.data.name } : null);
+        })
+        .catch(() => { if (epoch === readEpoch.current) setNamedHorse(null); });
+    }
     api.get("/horse-transfers/pending", horseId ? { params: { horse_id: horseId } } : undefined)
       .then((response) => {
         if (epoch !== readEpoch.current) return;
@@ -473,7 +484,7 @@ export default function HorseTransfers() {
         <h1 className="text-3xl sm:text-4xl font-serif text-equine-inkMuted"><FeatureHomeTitle>Pending Transfers</FeatureHomeTitle></h1>
         {horseId && (
           <p className="text-sm text-equine-inkMuted" data-testid="horse-transfers-filter">
-            For {items[0]?.horse_name || "one horse"} only. <Link to="/horse-transfers" className="underline">Show every transfer</Link>
+            For {(namedHorse?.id === horseId && namedHorse.name) || items[0]?.horse_name || "one horse"} only. <Link to="/horse-transfers" className="underline">Show every transfer</Link>
           </p>
         )}
       </header>
