@@ -102,7 +102,7 @@ function HorseHistory({ horseId }) {
       {withdrawal.message && <div>
         <p role="status">{withdrawal.message}</p>
         {withdrawal.needsCheck && <button type="button" className="btn-secondary" onClick={withdrawal.refresh}>
-          Check withdrawal status
+          Check Withdrawal Status
         </button>}
       </div>}
       {readable && <OwnerTemporaryRequestSubmission horseId={horseId} path={path} refreshHistory={load} />}
@@ -121,7 +121,8 @@ function HistoryResult({ result, retry, withdrawal }) {
     <ul className="divide-y divide-equine-hairline">
       {result.rows.map(row => (
         <li key={row.id} className="space-y-1 py-3">
-          <p className="font-semibold">{row.status[0].toUpperCase() + row.status.slice(1).replace(/_/g, " ")}</p>
+          <p className="font-semibold">{row.status[0].toUpperCase() + row.status.slice(1).replace(/_/g, " ")}
+            {row.endedService && <span data-testid={`temporary-request-${row.id}-ended`}>{" · Ended"}</span>}</p>
           {row.needsCareApproval && (
             <p>Staff sent this change for care approval. If it is approved, the barn records it in the horse's care plan. Nothing here changed the horse's instructions.</p>
           )}
@@ -142,7 +143,7 @@ function HistoryResult({ result, retry, withdrawal }) {
           <Detail label="Approved arrangement">{row.arrangement}</Detail>
           <Detail label={row.status === "declined" ? "Reason for declining" : "Staff's reason"}>{row.reason}</Detail>
           {withdrawal.canWithdraw(row) && <button type="button" className="btn-secondary" id={`temporary-request-${row.id}-withdraw`}
-            aria-describedby={`temporary-request-${row.id} temporary-request-${row.id}-asked`} onClick={() => withdrawal.withdraw(row)}>Withdraw request</button>}
+            aria-describedby={`temporary-request-${row.id} temporary-request-${row.id}-asked`} onClick={() => withdrawal.withdraw(row)}>Withdraw Request</button>}
         </li>
       ))}
     </ul>
@@ -156,7 +157,7 @@ export default function OwnerTemporaryRequestHistory({ horses }) {
   const selectedId = owned.some(horse => horse.id === selection) ? selection : "";
   return (
     <section aria-labelledby="owner-temporary-history-title" className="space-y-3 rounded-xl border border-equine-hairline bg-equine-card p-5">
-      <h2 id="owner-temporary-history-title" className="font-display text-2xl">Temporary request history</h2>
+      <h2 id="owner-temporary-history-title" className="font-display text-2xl">Temporary Request History</h2>
       <label className="grid gap-1">Horse
         <select className="rounded border border-equine-hairline p-2" value={selectedId}
           onChange={event => setSelection(event.target.value)}>

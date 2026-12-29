@@ -3,7 +3,7 @@ import { DOCUMENT_REMOVAL_NOTICE } from "../lib/documentRemoval";
 
 // Asks before a document is removed and says what removing really does (FF-31-R008).
 // `verb` is the action's own label ("Remove" or "Archive"), so the confirm button matches the button that opened it.
-// Focus: the question takes focus when it opens; "Keep it" gives focus back to the button that opened it. After a
+// Focus: the question takes focus when it opens; "Keep It" gives focus back to the button that opened it. After a
 // removal that row is gone, so the caller moves focus (see `onConfirm`). Key this panel by the document's id so
 // opening it for another document moves focus to the new question.
 export default function DocumentRemovalConfirm({ name, verb = "Remove", busy = false, onConfirm, onCancel, testid }) {
@@ -35,7 +35,7 @@ export default function DocumentRemovalConfirm({ name, verb = "Remove", busy = f
       ))}
       <div className="flex gap-2 mt-3">
         <button type="button" disabled={busy} onClick={onConfirm} className="btn-primary text-sm disabled:opacity-40" data-testid={`${testid}-confirm`}>{verb}</button>
-        <button type="button" disabled={busy} onClick={cancel} className="btn-secondary text-sm" data-testid={`${testid}-cancel`}>Keep it</button>
+        <button type="button" disabled={busy} onClick={cancel} className="btn-secondary text-sm" data-testid={`${testid}-cancel`}>Keep It</button>
       </div>
     </div>
   );

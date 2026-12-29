@@ -15,7 +15,7 @@ export const Field = ({ label, value, onChange, placeholder, type = "text", inpu
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}
       data-testid={testid}
-      className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] transition-colors"
+      className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] transition-colors"
     />
   </label>
 );
@@ -27,16 +27,16 @@ export const Select = ({ label, value, onChange, options, testid, contentClassNa
     <ShadSelect value={value || ""} onValueChange={(v) => onChange(v)}>
       <SelectTrigger
         data-testid={testid}
-        className="w-full bg-equine-soft border border-equine-field rounded-lg px-3 py-2.5 text-equine-ivory hover:border-equine-inkMuted focus:border-equine-lilac text-[15px] h-auto"
+        className="w-full bg-equine-soft border border-equine-field rounded-lg px-3 py-2.5 text-equine-ink hover:border-equine-inkMuted focus:border-equine-lilac text-[15px] h-auto"
       >
         <SelectValue placeholder="Choose…" />
       </SelectTrigger>
-      <SelectContent className={`bg-equine-card border-equine-graphite/60 text-equine-ivory ${contentClassName || ""}`}>
+      <SelectContent className={`bg-equine-card border-equine-graphite/60 text-equine-ink ${contentClassName || ""}`}>
         {options.map((o) => (
           <SelectItem
             key={o.v}
             value={o.v}
-            className="capitalize focus:bg-equine-soft focus:text-equine-ivory"
+            className="capitalize focus:bg-equine-soft focus:text-equine-ink"
           >
             {o.l}
           </SelectItem>

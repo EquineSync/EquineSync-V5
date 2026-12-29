@@ -82,7 +82,7 @@ export default function Incidents() {
   return (
     <div data-testid="incidents-page">
       <PendingWrites kinds={["incident"]} testid="incidents-pending-writes" />
-      <SyncConflictsCard title="Incident reports flagged as possible duplicates" />
+      <SyncConflictsCard title="Incident Reports Flagged as Possible Duplicates" />
       {/* G1 WS-E (HLF-115): protected reporting, read by safeguarding leads only */}
       <ProtectedReportCard className="mb-6" />
       <PageHeader
@@ -95,7 +95,7 @@ export default function Incidents() {
             data-testid="incidents-add-btn"
             className="btn-primary inline-flex items-center gap-2"
           >
-            <Plus className="w-4 h-4" /> Report incident
+            <Plus className="w-4 h-4" /> Report Incident
           </button>
         }
       />
@@ -103,10 +103,10 @@ export default function Incidents() {
       {items.length === 0 ? (
         <Empty>
           <AlertTriangle strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-inkMuted" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No incidents reported</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No incidents reported</div>
           <div className="text-sm text-equine-inkMuted mb-4">A clean record is a good thing. Report any safety event — even minor — to build a trustworthy timeline.</div>
           <button onClick={() => setAddOpen(true)} data-testid="incidents-empty-add" className="btn-primary inline-flex items-center gap-2">
-            <Plus className="w-4 h-4" /> Report first incident
+            <Plus className="w-4 h-4" /> Report First Incident
           </button>
         </Empty>
       ) : (
@@ -114,7 +114,7 @@ export default function Incidents() {
           {items.map((i) => (
             <div key={i.id} data-testid={`incident-${i.id}`} className="py-4 hairline">
               <div className="flex items-center justify-between gap-3 mb-1 flex-wrap">
-                <div className="font-display text-xl text-equine-ivory">{i.title}</div>
+                <div className="font-display text-xl text-equine-ink">{i.title}</div>
                 <div className="flex items-center gap-2 flex-wrap">
                   {i.status && i.status !== "open" && <StatusPill tone={i.status === "resolved" ? "success" : "critical"} data-testid={`incident-status-${i.id}`}>{i.status === "escalated" ? `escalated · ${String(i.escalation_level || "").replace(/_/g, " ")}` : i.status}</StatusPill>}
                   {i.preserved_at && <StatusPill tone="neutral">evidence preserved</StatusPill>}
@@ -128,12 +128,12 @@ export default function Incidents() {
                 {i.horse_name ? ` · ${i.horse_name}` : " · Facility"}
                 {i.reported_by ? ` · Reported by ${i.reported_by}` : ""}
               </div>
-              <div className="text-equine-silver/80 text-[15px] mt-2">{i.description}</div>
+              <div className="text-equine-inkMuted/80 text-[15px] mt-2">{i.description}</div>
               {i.follow_up && <div className="text-sm text-equine-ink mt-2">Follow-up: {i.follow_up}</div>}
               {i.medication_error && <div className="text-sm text-equine-inkMuted mt-1">Medication error: {i.medication_error.medication_name} · given {i.medication_error.dose_given || "?"}{i.medication_error.dose_expected ? `, due ${i.medication_error.dose_expected}` : ""}{i.medication_error.route ? ` · ${i.medication_error.route}` : ""}</div>}
               {i.loose_horse && <div className="text-sm text-equine-inkMuted mt-1">Loose horse: last seen {i.loose_horse.last_seen_location} · {String(i.loose_horse.containment || "unknown").replace(/_/g, " ")}</div>}
               <button type="button" onClick={() => setOpenId(openId === i.id ? null : i.id)} data-testid={`incident-open-${i.id}`} className="btn-secondary text-sm !py-1.5 !px-3 mt-3">
-                {openId === i.id ? "Close" : "Contacts, escalation and evidence"}
+                {openId === i.id ? "Close" : "Contacts, Escalation and Evidence"}
               </button>
               {openId === i.id && <IncidentDetail key={i.id} incidentId={i.id} onChanged={load} />}
             </div>
@@ -144,7 +144,7 @@ export default function Incidents() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Report incident"
+        title="Report Incident"
         eyebrow="Safety"
         fields={fields}
         endpoint="/incidents"
@@ -154,12 +154,12 @@ export default function Incidents() {
         transform={transform}
         renderTop={(form, { fill }) => <>
           {/* FF-41-R003 PR 1: the horse's owner side reads the report, its follow-up and how it was resolved. */}
-          {form.horse_id && form.horse_id !== "__none__" && <p className="text-sm text-equine-ivory mb-3"
+          {form.horse_id && form.horse_id !== "__none__" && <p className="text-sm text-equine-ink mb-3"
             data-testid="incidents-add-owner-note">
             {`${horses.find((h) => h.id === form.horse_id)?.name || "This horse"}'s owner can read this report.`}</p>}
           <IncidentDraft horseId={form.horse_id} fill={fill} />
         </>}
-        submitLabel="Save report"
+        submitLabel="Save Report"
         testidPrefix="incidents-add"
         onCreated={load}
       />
@@ -170,7 +170,7 @@ export default function Incidents() {
         onClick={() => setAddOpen(true)}
         className="fab lg:hidden"
         data-testid="incidents-fab"
-        aria-label="Report incident"
+        aria-label="Report Incident"
       >
         <Plus strokeWidth={1.8} className="w-7 h-7" />
       </button>

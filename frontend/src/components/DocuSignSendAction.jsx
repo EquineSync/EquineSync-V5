@@ -15,7 +15,7 @@ export function copiesNotSent(request) {
 }
 
 const ACTION_LABELS = {
-  send: "Send for signature", check: "Check earlier envelope", remaining: "Send the remaining copies",
+  send: "Send for Signature", check: "Check Earlier Envelope", remaining: "Send the Remaining Copies",
 };
 
 export function sendActions(request, sendMode, boardingTermsOn) {
@@ -146,7 +146,7 @@ export default function DocuSignSendAction({ request, actions, mode, boardingTer
   const confirming = actions.includes(action)
     && (!request.boarding_offer || (listsCurrent && confirmation.version === listVersion));
   const checkOnly = action === "check";
-  const confirmLabel = checkOnly ? "Check earlier envelope" : "Send now";
+  const confirmLabel = checkOnly ? "Check Earlier Envelope" : "Send Now";
   const progressLabel = checkOnly ? "Checking…" : "Sending…";
   const name = request.display_name || "this agreement";
   const reviewed = confirmation?.text || null;
@@ -251,7 +251,7 @@ export default function DocuSignSendAction({ request, actions, mode, boardingTer
         </div>
       ) : (
         <div ref={panel} tabIndex={-1} role="group" aria-label={`${ACTION_LABELS[action]}: ${name}`}
-          className="rounded-lg border border-equine-hairline bg-white/70 p-3 space-y-2 focus:outline-none">
+          className="rounded-lg border border-equine-hairline bg-equine-surface/70 p-3 space-y-2 focus:outline-none">
           <div className="text-sm text-equine-ink">{confirmText(request, checkOnly, boardingTermsOn)}</div>
           {reviewed && (
             <div className="text-sm text-equine-ink" data-testid="docusign-send-text-version">

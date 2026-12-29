@@ -45,10 +45,11 @@ def _bearer(uid, role, barn=BARN):
     return f"Bearer {create_token(uid, role, barn)}"
 
 
-def _outer(uid, role, barn=BARN, extra=()):
-    """The chat request's ASGI scope, as the runner is given it."""
+def _outer(uid, role, barn=BARN, extra=(), bearer=None):
+    """The chat request's ASGI scope, as the runner is given it. A test that checks the Authorization value passes its
+    own ``bearer``: a token holds the second it was minted, so one minted later can differ."""
     return {"type": "http", "scheme": "http", "client": PEER, "server": ("testserver", 80),
-            "headers": [(b"authorization", _bearer(uid, role, barn).encode()),
+            "headers": [(b"authorization", (bearer or _bearer(uid, role, barn)).encode()),
                         (b"x-forwarded-for", FORWARDED_FOR.encode()), *extra]}
 
 
@@ -222,11 +223,12 @@ def test_exactly_four_headers_reach_the_tool_request():
                     (b"x-client-origin", b"siri"), (b"user-agent", b"chat-browser"), (b"host", b"evil.example"),
                     (b"x-forwarded-host", b"evil.example"), (b"content-type", b"application/json"),
                     (b"x-request-id", b"chat-own-id"), (b"X-Active-Barn", b"barn_two"), (b"accept", b"*/*")]
-    outer = _outer("manager", "barn_manager", extra=chat_headers)
+    bearer = _bearer("manager", "barn_manager")
+    outer = _outer("manager", "barn_manager", extra=chat_headers, bearer=bearer)
     answer = asyncio.run(call_tool(_echo_app(), None, {}, outer, ECHO, {"item_id": "a"}, request_id="chatreq-1a-0001"))
     assert answer.ok
     assert answer.data["headers"] == [["host", "assistant-tool.internal"],
-                                      ["authorization", _bearer("manager", "barn_manager")],
+                                      ["authorization", bearer],
                                       ["x-forwarded-for", FORWARDED_FOR], ["x-active-barn", "barn_two"],
                                       ["x-request-id", "chatreq-1a-0001"]]
     assert len(answer.data["headers"]) - 1 == len(runner.FORWARDED) + 1 == 4
@@ -730,13 +732,14 @@ def test_a_route_the_rules_do_not_allow_fails_start_up(mini, match):
      "declare the pair"),
     ({"fields": ("item_id", "horse_name"), "person_fields": {"rider_id": "rider"}, "other_names": {"horse_name": "a horse"},
       "person_names": {"horse_name": "rider_id"}}, "names someone or something"),
+    ({"person_fields": {"rider_id": "rider"}}, "declare where its rows are stored"),
     ({"path_params": {"item_id": r"[^?#]+"}}, "admits"),
     ({"path_params": {"item_id": r".{1,64}"}}, "admits"),
     ({"path_params": {}}, "do not match"),
     ({"fields": ()}, "no fields"),
 ], ids=["not_get", "no_person_fields", "unknown_person_kind", "account_kind_not_in_step_1", "name_without_its_id",
         "undeclared_name", "name_with_no_person_field", "rider_name_called_no_person", "name_declared_twice",
-        "pattern_admits_slash", "pattern_admits_anything",
+        "people_with_no_stored_record", "pattern_admits_slash", "pattern_admits_anything",
         "patterns_not_the_templates", "no_fields"])
 def test_a_tool_declaration_the_rules_do_not_allow_fails_start_up(change, match):
     """Conditions 1 and 6: GET only, a pattern for every path value that admits no hostile value, declared fields."""
@@ -795,6 +798,76 @@ def test_a_young_riders_row_never_comes_back(client, app, barn):
     assert sorted(r["id"] for r in result.data) == ["l_adult", "l_sub_adult", "l_tied_adult"]
     assert all(set(r) <= set(tools.LESSONS_ON_DAY.fields) for r in result.data)
     assert "Mia Minor" not in repr(result) and "a trainer's private note" not in repr(result)
+
+
+def _as_owner(client, app, barn, day=DAY):
+    """The day's lessons as the horse owner's screen gets them, and as the tool answers for the same person."""
+    over_http = _http(client, f"/api/lessons?day={day}", "owner", "horse_owner")
+    assert over_http.status_code == 200, over_http.text
+    return over_http.json(), _run(client, app, _reader(barn, "owner"), _outer("owner", "horse_owner"),
+                                  tools.LESSONS_ON_DAY, {"day": day})
+
+
+def test_a_familys_lesson_is_judged_by_everyone_its_record_names(client, app, barn):
+    """Condition 6 for a horse owner: a family's lesson leaves out its substitute and its profile tie, so the filter
+    reads them from the stored lesson. The owner's own rider is an adult in every row here; a lesson whose substitute
+    or tied profile is a minor or of unknown age is withheld, and one naming only adults is kept."""
+    barn.riders.update_one({"id": "r_adult"}, {"$set": {"account_user_id": "owner"}})
+    barn.lessons.insert_many([
+        _lesson("l_plain", "r_adult", "Ada Adult"),
+        _lesson("l_sub_minor", "r_adult", "Ada Adult", start=f"{DAY}T11:00:00", substitute_rider_id="r_minor",
+                substitute_rider_name="Mia Minor"),
+        _lesson("l_sub_unknown", "r_adult", "Ada Adult", start=f"{DAY}T12:00:00", substitute_rider_id="r_unknown"),
+        _lesson("l_sub_unnamed", "r_adult", "Ada Adult", start=f"{DAY}T13:00:00", substitute_rider_name="Mia Minor"),
+        _lesson("l_tied_minor", "r_adult", "Ada Adult", start=f"{DAY}T14:00:00", student_profile_id="sp_minor"),
+        _lesson("l_sub_adult", "r_adult", "Ada Adult", start=f"{DAY}T15:00:00", substitute_rider_id="r_adult_2",
+                substitute_rider_name="Abe Adult"),
+        _lesson("l_tied_adult", "r_adult", "Ada Adult", start=f"{DAY}T16:00:00", student_profile_id="sp_adult"),
+    ])
+    screen, result = _as_owner(client, app, barn)
+    assert len(screen) == 7 and {r["rider_id"] for r in screen} == {"r_adult"}
+    left_out = {"substitute_rider_id", "substitute_rider_name", "student_profile_id"}
+    assert not any(left_out & set(r) for r in screen)   # the family's own screen is not given them, before or now
+    assert result.ok and [r["id"] for r in result.data] == ["l_plain", "l_sub_adult", "l_tied_adult"]
+    assert result.withheld == 4 and "Minor" not in repr(result)
+
+
+def test_a_family_gets_the_day_it_asks_for_however_many_lessons_came_before(client, app, barn):
+    """A horse owner with more earlier lessons than MAX_ROWS still gets the day asked for, and only that day."""
+    barn.riders.update_one({"id": "r_adult"}, {"$set": {"account_user_id": "owner"}})
+    barn.lessons.insert_many([_lesson(f"l_old_{i:02}", "r_adult", "Ada Adult", start=f"2026-10-{1 + i % 28:02}T{8 + i // 28:02}:00:00")
+                              for i in range(runner.MAX_ROWS + 5)])
+    barn.lessons.insert_many([_lesson("l_today", "r_adult", "Ada Adult"),
+                              _lesson("l_tomorrow", "r_adult", "Ada Adult", start="2026-12-21T10:00:00")])
+    screen, result = _as_owner(client, app, barn)
+    assert [r["id"] for r in screen] == ["l_today"]
+    assert result.ok and [r["id"] for r in result.data] == ["l_today"] and not result.truncated and result.withheld == 0
+    assert [r["id"] for r in _as_owner(client, app, barn, "2026-12-21")[1].data] == ["l_tomorrow"]
+
+
+def test_a_row_is_withheld_without_its_stored_record_in_the_readers_barn(client, barn):
+    """The filter with a stored record: a row is judged by the answer and by every record stored under its id in the
+    reader's barn. A record that is gone, one only another barn holds, a row with no readable id, and a second record
+    naming a minor each withhold the row; the answer's own person fields still count."""
+    from core.db import db as app_db
+    barn.lessons.insert_many([
+        _lesson("l_kept", "r_adult", "Ada Adult"),
+        {**_lesson("l_elsewhere", "r_adult", "Ada Adult"), "barn_id": OTHER_BARN},
+        _lesson("l_twice", "r_adult", "Ada Adult"),
+        _lesson("l_twice", "r_adult", "Ada Adult", substitute_rider_id="r_minor"),
+        _lesson("l_answer_minor", "r_adult", "Ada Adult"),
+    ])
+    rows = [{"id": "l_kept", "rider_id": "r_adult"}, {"id": "l_gone", "rider_id": "r_adult"},
+            {"id": "l_elsewhere", "rider_id": "r_adult"}, {"id": "l_twice", "rider_id": "r_adult"},
+            {"id": "l_answer_minor", "rider_id": "r_minor"}, {"id": None, "rider_id": "r_adult"},
+            {"id": ["l_kept"], "rider_id": "r_adult"}, {"rider_id": "r_adult"}]
+    tool = tools.LESSONS_ON_DAY
+
+    async def go():
+        return await minors.withhold(app_db, _reader(barn, "manager"), rows, tool.person_fields, tool.person_names,
+                                     tool.stored)
+    kept, withheld = client.portal.call(go)
+    assert kept == [rows[0]] and withheld == 7
 
 
 def test_a_list_read_returns_at_most_fifty_rows(client, app, barn):

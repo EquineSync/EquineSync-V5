@@ -33,7 +33,7 @@ export default function ProviderLocationRoster() {
   if (refusal) {
     return (
       <Card hover={false} className="mb-6" data-testid="provider-roster">
-        <h2 className="text-equine-ink font-display text-xl">Horses by location</h2>
+        <h2 className="text-equine-ink font-display text-xl">Horses by Location</h2>
         <p role="alert" className="text-sm text-equine-inkMuted mt-2" data-testid="provider-roster-too-large">{refusal}</p>
       </Card>
     );
@@ -48,7 +48,7 @@ export default function ProviderLocationRoster() {
   }
   return (
     <Card hover={false} className="mb-6" data-testid="provider-roster">
-      <h2 className="text-equine-ink font-display text-xl">Horses by location</h2>
+      <h2 className="text-equine-ink font-display text-xl">Horses by Location</h2>
       <p className="text-sm text-equine-inkMuted mt-1">
         Every horse currently shared with you, under the barn it is in now (or apart, if it is not at a barn), with what
         you are shared for. A horse that has left the barn its access was granted for is not listed.

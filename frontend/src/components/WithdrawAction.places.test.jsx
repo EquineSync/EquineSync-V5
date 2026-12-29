@@ -8,7 +8,7 @@ import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
 jest.mock("../context/InputRecoveryContext", () => ({ RecoveryStatus: () => null }));
 const editor = (more = {}) => ({ recovery: { status: "ready" }, pending: true, canWithdraw: true, busy: false, locked: false,
   error: "", check: jest.fn(), withdraw: jest.fn(), ...more });
-const button = () => screen.queryByRole("button", { name: "Withdraw this action" });
+const button = () => screen.queryByRole("button", { name: "Withdraw This Action" });
 const PLACES = [["care editors", CareEditorStatus], ["finance editors", FinanceRecovery], ["onboarding and workspace editors", OperationalRecoveryStatus]];
 
 test.each(PLACES)("%s: offered beside the check, and asks the editor once", (_name, Place) => {

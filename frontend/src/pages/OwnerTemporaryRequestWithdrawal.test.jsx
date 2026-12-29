@@ -25,11 +25,11 @@ const refusal = status => ({ response: { status, data: { detail: "Synthetic priv
 let read;
 const page = () => <MemoryRouter><OwnerHorses /></MemoryRouter>;
 async function select(id = "fern") {
-  const panel = await screen.findByRole("region", { name: "Temporary request history" });
+  const panel = await screen.findByRole("region", { name: "Temporary Request History" });
   fireEvent.change(within(panel).getByLabelText("Horse"), { target: { value: id } });
   return within(panel);
 }
-const action = panel => panel.findByRole("button", { name: "Withdraw request" });
+const action = panel => panel.findByRole("button", { name: "Withdraw Request" });
 
 beforeEach(() => {
   jest.resetAllMocks();
@@ -54,7 +54,7 @@ test("the requester withdraws once and confirms the exact row on the selected ho
   render(page());
   const panel = await select();
   const button = await action(panel);
-  expect(panel.getAllByRole("button", { name: "Withdraw request" })).toHaveLength(1);
+  expect(panel.getAllByRole("button", { name: "Withdraw Request" })).toHaveLength(1);
   expect(panel.queryByText(/synthetic-requester|synthetic-co-owner/)).toBeNull();
   fireEvent.click(button);
   fireEvent.click(button);
@@ -74,7 +74,7 @@ test("each of two pending requests for the same dates has a withdrawal that says
   render(page());
   const panel = await select();
   await panel.findByText("Hoof check", { exact: false });
-  const buttons = panel.getAllByRole("button", { name: "Withdraw request" });
+  const buttons = panel.getAllByRole("button", { name: "Withdraw Request" });
   expect(buttons.map(button => button)).toHaveLength(2);
   expect(buttons[0]).toHaveAccessibleDescription("Temporary service Hoof check");
   expect(buttons[1]).toHaveAccessibleDescription("Care change Night turnout");
@@ -88,7 +88,7 @@ test("two requests that read the same are told apart by when each was asked", as
   read.mockResolvedValue(reply(times.map((created_at, n) => ({ ...mine, id: `same-${n}`, kind: "service", requested: "Hoof check", created_at }))));
   render(page());
   const panel = await select();
-  const buttons = await panel.findAllByRole("button", { name: "Withdraw request" });
+  const buttons = await panel.findAllByRole("button", { name: "Withdraw Request" });
   expect(buttons).toHaveLength(2);
   const shown = time => new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
     .format(new Date(time)).replace(/\s+/g, " ");
@@ -113,7 +113,7 @@ test("other requesters, missing requester and all nonpending statuses have no ac
   render(page());
   const panel = await select();
   await panel.findByText("Unrecognized");
-  expect(panel.queryByRole("button", { name: "Withdraw request" })).toBeNull();
+  expect(panel.queryByRole("button", { name: "Withdraw Request" })).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -123,7 +123,7 @@ test("missing signed-in identity never grants an action", async () => {
   render(page());
   const panel = await select();
   await panel.findAllByText("Pending");
-  expect(panel.queryByRole("button", { name: "Withdraw request" })).toBeNull();
+  expect(panel.queryByRole("button", { name: "Withdraw Request" })).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -132,7 +132,7 @@ test.each([403, 404])("an initial %s withholds the action and private detail", a
   render(page());
   const panel = await select();
   await panel.findByText(/aren't available/i);
-  expect(panel.queryByRole("button", { name: "Withdraw request" })).toBeNull();
+  expect(panel.queryByRole("button", { name: "Withdraw Request" })).toBeNull();
   expect(panel.queryByText(/Synthetic private detail/)).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
 });
@@ -145,7 +145,7 @@ test("a decision wins a 409 race and history shows its result without a withdraw
   fireEvent.click(await action(panel));
   expect(await panel.findByText("Approved")).toBeInTheDocument();
   expect(panel.queryByText("Withdrawal confirmed in history.")).toBeNull();
-  expect(panel.queryByRole("button", { name: "Withdraw request" })).toBeNull();
+  expect(panel.queryByRole("button", { name: "Withdraw Request" })).toBeNull();
   expect(read.mock.calls.map(([url]) => url)).toEqual([path, path]);
   expect(api.post).toHaveBeenCalledTimes(1);
 });
@@ -158,7 +158,7 @@ test.each(["applied", "unchanged", "unavailable"])("lost response uses GET-only 
   render(page());
   const panel = await select();
   fireEvent.click(await action(panel));
-  fireEvent.click(await panel.findByRole("button", { name: "Check withdrawal status" }));
+  fireEvent.click(await panel.findByRole("button", { name: "Check Withdrawal Status" }));
   const expected = { applied: "Withdrawal confirmed in history.", unchanged: "This request is still pending.",
     unavailable: "Withdrawal status is unavailable." };
   expect(await panel.findByText(expected[outcome])).toBeInTheDocument();

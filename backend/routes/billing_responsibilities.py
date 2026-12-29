@@ -163,6 +163,14 @@ def build_router(*, db, get_current_user):
         await br.require_adult(db, user, user['id'])
         return await db[br.COLLECTION].find(barn_filter(user, {'payer_user_id': user['id']}), {'_id': 0}).sort('created_at', -1).to_list(length=None)
 
+    @router.get('/billing/guardian-access-notice')
+    async def guardian_access_notice(response: Response, user=Depends(get_current_user)):
+        # Turning 18 (#1672, approved 25 Dec 2026): whether the acceptance screens tell this login, before it
+        # accepts here, that accepting can end a guardian's access. True only while billing_takeover_ends_link is on.
+        response.headers['Cache-Control'] = 'no-store'
+        from core import billing_takeover
+        return {'show': await billing_takeover.notice_applies(db, user_id=user['id'], barn_id=resolve_barn_id(user))}
+
     async def require_related_access(user):
         br.billing_access.require_not_minor(user)
         if user.get('role') not in br.billing_access.PAYER_ROLES:
@@ -264,6 +272,10 @@ def build_router(*, db, get_current_user):
             'acceptance_statement': 'I reviewed and accept responsibility for the listed services and terms'}})
         if not result.matched_count:
             raise HTTPException(409, 'Responsibility changed; review the current version')
+        # Turning 18 PR 3 (#1672): the rider's own acceptance may end a guardian link (IDENTITY_FEATURES=
+        # billing_takeover_ends_link); the acceptance stands whatever that finds.
+        from core import billing_takeover
+        await billing_takeover.after_acceptance(db, barn_id=row.get('barn_id'), payer_user_id=user['id'])
         return await db[br.COLLECTION].find_one(scope, {'_id': 0})
 
     @router.post('/billing/responsibilities/{assignment_id}/revoke')

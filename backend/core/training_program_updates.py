@@ -406,7 +406,7 @@ async def _family_rows(db, query, minor, direct_owner, ward_ids):
     from core import owner_update_readers as readers
 
     visible = []
-    hidden = 0
+    hidden = restricted = 0
     author_cache = {}
     barn_id = query["barn_id"]
     cursor = db[UPDATES].find(query, {"_id": 0}).sort(HISTORY_ORDER).batch_size(HISTORY_LIMIT)
@@ -421,8 +421,10 @@ async def _family_rows(db, query, minor, direct_owner, ward_ids):
             for row in batch:
                 if row["id"] in replaced:
                     continue
-                if minor and not await readers.minor_may_read_update(db, row, "published_by_user_id", author_cache):
-                    hidden += 1
+                why = await readers.minor_hides(db, minor, row, "published_by_user_id", author_cache)
+                if why is not None:
+                    restricted += why == readers.RESTRICTED
+                    hidden += why == readers.POLICY
                     continue
                 if not _addressed_directly(row, direct_owner) and ward_ids.isdisjoint(row["audience_user_ids"]):
                     continue
@@ -431,7 +433,7 @@ async def _family_rows(db, query, minor, direct_owner, ward_ids):
                     break
     finally:
         await cursor.close()
-    return visible, hidden
+    return visible, hidden, restricted
 
 
 async def owner_updates(db, user, horse_id: str, *, family: bool = False) -> Dict[str, Any]:
@@ -468,11 +470,11 @@ async def owner_updates(db, user, horse_id: str, *, family: bool = False) -> Dic
             raise HTTPException(404, "Horse not found")
         query = {"barn_id": horse["barn_id"], "horse_id": horse["id"],
                  "superseded_by": None, "audience_user_ids": {"$in": addressed}}
-        minor = readers.in_effect() and await readers.is_minor_reader(store, user)
-        rows, hidden = await _family_rows(store, query, minor, direct_owner, {uid for uid, _ in wards})
+        minor = await readers.minor_row(store, user)   # G-113: a contact restriction is read with C47 on or off
+        rows, hidden, restricted = await _family_rows(store, query, minor, direct_owner, {uid for uid, _ in wards})
         history = await _history_view(store, horse, rows, staff=False, direct_owner=direct_owner, wards=wards)
-    if hidden:
-        await readers.record_hidden_updates(db, horse["barn_id"], "training", hidden, len(rows))
+    if hidden or restricted:
+        await readers.record_hidden_updates(db, horse["barn_id"], "training", hidden, len(rows), restricted)
     return history
 
 

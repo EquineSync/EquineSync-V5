@@ -90,9 +90,9 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
         {line}
         {/* aria-disabled, not disabled, while it is sent: a disabled button would drop keyboard focus. */}
         <button type="button" onClick={tellAgain} aria-disabled={busy || undefined}
-          aria-label={`${busy ? "Telling them in the app" : "Tell them in the app"}: ${request.display_name}`}
+          aria-label={`${busy ? "Telling Them in the App" : "Tell Them in the App"}: ${request.display_name}`}
           className="btn-secondary text-sm py-2 px-4 min-h-11 aria-disabled:opacity-50">
-          {busy ? "Telling them in the app…" : "Tell them in the app"}
+          {busy ? "Telling Them in the App…" : "Tell Them in the App"}
         </button>
         {alert}
       </div>
@@ -136,8 +136,8 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
   };
   return (
     <div ref={container} className="mt-2 space-y-1">
-      <button type="button" onClick={offer} disabled={busy} aria-label={`Offer in the app: ${request.display_name}`}
-        className="btn-secondary text-sm py-2 px-4 min-h-11 disabled:opacity-50">Offer in the app</button>
+      <button type="button" onClick={offer} disabled={busy} aria-label={`Offer in the App: ${request.display_name}`}
+        className="btn-secondary text-sm py-2 px-4 min-h-11 disabled:opacity-50">Offer in the App</button>
       {error && <div role="alert" className="text-sm text-equine-clay">{error}</div>}
     </div>
   );

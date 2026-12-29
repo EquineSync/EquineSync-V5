@@ -5,6 +5,7 @@ consume lesson credits or route a program invoice through the barn account.
 """
 import calendar
 import hashlib
+import logging
 import os
 from datetime import date, timedelta
 from fastapi import HTTPException
@@ -12,6 +13,11 @@ from pymongo.errors import DuplicateKeyError
 from core import trainer_billing_authority as tba, financial_journal
 from core.trainer_program_commands import authority_lock
 from core.tenancy import barn_filter, resolve_barn_id
+
+logger = logging.getLogger(__name__)
+# Holds of a run that read a schedule someone then edited or disabled; the next run reads the edit (G-108).
+SCHEDULE_CHANGED = 'The schedule was changed'
+SCHEDULE_AUTHORITY_CHANGED = 'The scheduled-run authority changed'
 
 
 def period(version, start, end):
@@ -58,7 +64,7 @@ async def issue(db, user, body):
         await drafts.check_issue(db, user, body, resolved)
         if body.get('_schedule_id'):
             active = await db.trainer_invoice_schedules.find_one({'id': body['_schedule_id'], 'version': body['_schedule_revision'], 'enabled': True})
-            if not active: raise HTTPException(409, 'The scheduled-run authority changed')
+            if not active: raise HTTPException(409, SCHEDULE_AUTHORITY_CHANGED)
             await tba.require_action(db, user, body['program_id'], 'manage_recurring')
         version, program = resolved['version'], resolved['program']
         trainer = await tba.br.require_adult(db, user, program['trainer_user_id'])
@@ -177,7 +183,7 @@ async def run_scheduled(db, *, today=None):
             actor = {**actor, 'barn_id': row['barn_id']}
             await tba.require_action(db, actor, row['program_id'], 'manage_recurring')
             current = await db.trainer_invoice_schedules.find_one({'id': row['id'], 'enabled': True, 'version': row['version']}, {'_id': 0})
-            if not current: raise HTTPException(409, 'The schedule was changed')
+            if not current: raise HTTPException(409, SCHEDULE_CHANGED)
             outcome = await issue(db, actor, {'request_id': f"schedule-{row['id']}-{start.isoformat()}", 'program_id': row['program_id'], 'agreement_id': row['agreement_id'],
                 'agreement_version': row['agreement_version'], 'service_from': start.isoformat(), 'service_through': end.isoformat(),
                 'due_date': start.replace(day=min(row['due_day'], end.day)).isoformat(), 'confirmed': True, '_schedule_id': row['id'], '_schedule_revision': row['version']})
@@ -186,4 +192,59 @@ async def run_scheduled(db, *, today=None):
         except HTTPException as error:
             result['held'] += 1
             await db.trainer_invoice_schedules.update_one({'id': row['id'], 'version': row['version']}, {'$set': {'last_state': 'held', 'last_reason': str(error.detail), 'last_checked_at': tba.now()}})
+            if error.detail not in (SCHEDULE_CHANGED, SCHEDULE_AUTHORITY_CHANGED):
+                await _tell_hold(db, row, start, end)
     return result
+
+
+def _hold_summary(agreement, row, start, end):
+    """The terms wording only while an accepted version other than the schedule's is in force in the month."""
+    month = start.strftime('%B %Y')
+    in_force = {v['version'] for v in (tba.version_at(agreement, start.isoformat()),
+                                       tba.version_at(agreement, end.isoformat())) if v}
+    if agreement.get('status') == 'active' and in_force - {row['agreement_version']}:
+        return (f"The {month} invoice was not sent because the accepted terms changed. Set the schedule again from the "
+                "new terms' first month. For a month already past, issue its invoice by hand.")
+    return f"The {month} invoice was not sent automatically. Open the schedule to see why it is held."
+
+
+async def _tell_hold(db, row, start, end):
+    """G-108: a held month is told to the program's trainer and to whoever set the schedule, each only while they
+    may still manage it and open the page the notice links to (read_issuer). One notice per person, schedule and
+    month: its fixed id is the claim, so a rerun writes nothing new and a lost write lands on the next run. The id is
+    hashed to stay under the bell's id limit (routes/notification_reads.MAX_ID_LENGTH). The notice carries the
+    schedule's barn, so the bell opens the page there. A notice that can't be written is logged; the hold stands."""
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    try:
+        program = await db[tba.PROGRAMS].find_one({'id': row['program_id'], 'barn_id': row['barn_id']}, {'_id': 0})
+        agreement = await db[tba.AGREEMENTS].find_one({'id': row['agreement_id'], 'barn_id': row['barn_id']}, {'_id': 0})
+        version = next(v for v in agreement['versions'] if v['version'] == row['agreement_version'])
+        title = f"Monthly invoice not sent: {program['name']} for {version['beneficiary_name']}"
+        summary = _hold_summary(agreement, row, start, end)
+        people = dict.fromkeys((program['trainer_user_id'], row['activated_by']))
+    except Exception:
+        logger.warning('Held schedule %s for %s: nobody told; its records could not be read', row['id'],
+                       start.isoformat(), exc_info=True)
+        return
+    for user_id in people:
+        try:
+            person = await db.users.find_one({'id': user_id}, {'_id': 0})
+            if not person:
+                continue
+            try:
+                manager = {**person, 'barn_id': row['barn_id']}
+                for action in ('manage_recurring', 'read_issuer'):
+                    await tba.require_action(db, manager, row['program_id'], action)
+            except HTTPException:
+                continue
+            at = tba.now()
+            key = hashlib.sha256(f"{row['id']}:{start:%Y-%m}:{user_id}".encode()).hexdigest()
+            notice = {'id': f'trainer-invoice-schedule-held-{key}', 'user_id': user_id, 'barn_id': row['barn_id'],
+                'event_id': row['id'], 'event_type': 'trainer_invoice.schedule_held', 'category': 'billing',
+                'title': title, 'summary': summary,
+                'link': '/billing/trainer-agreements', 'link_label': 'Review Schedule',
+                'task_id': None, 'subject_horse_ids': [], 'occurred_at': at, 'read_at': None, 'created_at': at}
+            await in_app_notices.update_one(db, {'_id': notice['id']}, {'$setOnInsert': notice}, upsert=True)
+        except Exception:
+            logger.warning('Held schedule %s for %s: a notice was not written', row['id'], start.isoformat(),
+                           exc_info=True)

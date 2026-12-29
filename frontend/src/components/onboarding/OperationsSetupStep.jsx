@@ -11,7 +11,7 @@ import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
 const QUICK_MODULES = [
   {
     key: "stall-map",
-    title: "Stall list",
+    title: "Stall List",
     endpoint: "/feature-modules/stall-map",
     icon: CheckCircle2,
     fields: [
@@ -24,7 +24,7 @@ const QUICK_MODULES = [
   },
   {
     key: "pasture-schedule",
-    title: "Pasture map",
+    title: "Pasture Map",
     endpoint: "/feature-modules/pasture-schedule",
     icon: Eye,
     fields: [
@@ -139,7 +139,7 @@ function QuickModuleEditor({ mod, onAnyChange }) {
     </fieldset>
     <div className="space-y-2">{loaded && !rows.length && <p className="text-sm">No records yet.</p>}{rows.slice(0, 4).map(row => <div key={row.id} className="flex items-center justify-between py-2.5 px-3 rounded-lg bg-equine-soft border border-equine-graphite/40">
       <div className="text-sm truncate">{mod.display(row.data || {})}</div>
-      <button type="button" disabled={editor.disabled} onClick={() => removeRecord(row)} data-testid={`${mod.key}-remove-${row.id}`} className="p-1.5" aria-label="Delete saved record"><Trash2 className="w-4 h-4" /></button>
+      <button type="button" disabled={editor.disabled} onClick={() => removeRecord(row)} data-testid={`${mod.key}-remove-${row.id}`} className="p-1.5" aria-label="Delete Saved Record"><Trash2 className="w-4 h-4" /></button>
     </div>)}</div>
   </Card>;
 }
@@ -181,8 +181,8 @@ function LocationShareEditor({ onAnyChange }) {
         <Field label="Share note" value={form.note} onChange={value => { setForm(current => ({ ...current, note: value })); onAnyChange?.(); }} testid="location-share-note" />
       </div>
       <p className="text-sm">Restoring these details does not share the board. Choose its visibility when you are ready.</p>
-      <div className="flex gap-2"><button type="button" onClick={() => saveShare(false)} data-testid="location-share-disable" className="btn-secondary">Private</button><button type="button" onClick={() => saveShare(true)} data-testid="location-share-enable" className="btn-primary">Share board</button></div>
-      <button type="button" className="btn-secondary" onClick={reviewSource}>Review current sharing values</button>
+      <div className="flex gap-2"><button type="button" onClick={() => saveShare(false)} data-testid="location-share-disable" className="btn-secondary">Private</button><button type="button" onClick={() => saveShare(true)} data-testid="location-share-enable" className="btn-primary">Share Board</button></div>
+      <button type="button" className="btn-secondary" onClick={reviewSource}>Review Current Sharing Values</button>
     </fieldset>
     {share && <p className="text-sm mt-3">Current saved status: {share.enabled ? "shared" : "private"} · {share.share_path || "/barn-locations"}</p>}
     {currentSource && <div className="border rounded p-3 space-y-2"><p>Current saved board: {currentSource.data?.title} · {currentSource.data?.enabled ? "shared" : "private"}</p><p className="whitespace-pre-wrap break-words">{currentSource.data?.note}</p>
@@ -190,8 +190,8 @@ function LocationShareEditor({ onAnyChange }) {
         const current = capture();
         try { await editor.recovery.preserve({ form, baseVersion: currentSource.source_version, pendingCreate: null }); if (current()) { setBaseVersion(currentSource.source_version); setCurrentSource(null); } }
         catch (error) { if (current()) editor.setError(error.message); }
-      }}>Keep my edits against this version</button>
-      <p className="text-sm">Then choose Private or Share board to save. This review does not change visibility.</p>
+      }}>Keep My Edits Against This Version</button>
+      <p className="text-sm">Then choose Private or Share Board to save. This review does not change visibility.</p>
     </div>}
   </Card>;
 }

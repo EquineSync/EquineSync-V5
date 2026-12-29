@@ -309,8 +309,11 @@ def test_cancel_includes_guardian_pending_requests_and_leaves_other_events_alone
     event = populated(client, db)
     other = make_event(client, rid="wd-other")
     enter(client, other, "entry-other", "r1", "h1")
+    db.student_profiles.insert_one({"id": "sp4", "barn_id": BARN, "full_name": "Rider 4", "minor_status": "minor_13_to_17",
+                                    "linked_user_id": "rider4_wd"})
+    db.riders.insert_one({"id": "r4", "barn_id": BARN, "full_name": "Rider 4", "student_profile_id": "sp4"})
     db[te.ENTRIES].insert_one({"id": "tee_pending", "barn_id": BARN, "event_id": event["id"], "division_id": event["divisions"][0]["id"],
-                               "rider_id": "r2", "horse_id": None, "horse_key": "", "state": "requested", "active": True, "version": 1,
+                               "rider_id": "r4", "horse_id": None, "horse_key": "", "state": "requested", "active": True, "version": 1,
                                "confirmation": {"state": "not_recorded"}, "created_at": "x", "create_request_id": "seed-pending"})
     preview = ok(client.get(f"{ROOT}/{event['id']}/withdrawal-preview", headers=h()))
     assert preview["counts"]["requested"] == 1

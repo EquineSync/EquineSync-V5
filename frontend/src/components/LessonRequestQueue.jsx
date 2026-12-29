@@ -101,11 +101,11 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
   const decline = (row) => send(`decline:${row.id}`, { decision: "decline", reason: (draft(row.id).reason || "").trim() }, row, "Declined.");
 
   if (locked || hidden) return null;
-  return <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Lesson Requests" data-testid="lesson-request-queue">
+  return <section className="bg-equine-surface border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Lesson Requests" data-testid="lesson-request-queue">
     <h2 className="font-display text-2xl mb-2">Lesson Requests</h2>
     <p className="text-sm text-equine-inkMuted mb-4">A request isn't booked until you approve it here.</p>
     {notice && <p role={notice.ok ? "status" : "alert"} className={notice.ok ? "mb-3 text-equine-ink" : "mb-3 text-equine-clay font-medium"}>{notice.text}</p>}
-    {failed ? <div role="alert">Lesson requests could not be loaded. <button className="underline" type="button" onClick={load}>Try again</button></div>
+    {failed ? <div role="alert">Lesson requests could not be loaded. <button className="underline" type="button" onClick={load}>Try Again</button></div>
       : !rows ? <p role="status">Loading lesson requests…</p>
         : rows.length === 0 ? <p>No requests are waiting.</p>
           : <ul className="space-y-3">
@@ -123,7 +123,7 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
                 ? <p className="mt-2 font-medium">{row.lesson_state === "cancelled" ? "This lesson was cancelled since the request."
                   : "This lesson changed since the request."} Decline it with a reason.</p>
                 : row.kind === "reschedule"
-                ? <button className="btn-primary mt-3" type="button" disabled={busy} onClick={() => approveMove(row)}>Approve the move</button>
+                ? <button className="btn-primary mt-3" type="button" disabled={busy} onClick={() => approveMove(row)}>Approve the Move</button>
                 : <>
               <div className="mt-3 grid gap-2 sm:grid-cols-2">
                 <label className="block">
@@ -139,7 +139,7 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
                   <input className="block mt-1 w-full" value={draft(row.id).focus || ""} maxLength={500} onChange={(event) => edit(row.id, { focus: event.target.value })} />
                 </label>
               </div>
-              <button className="btn-primary mt-3" type="button" disabled={busy} onClick={() => approve(row)}>Approve and book</button>
+              <button className="btn-primary mt-3" type="button" disabled={busy} onClick={() => approve(row)}>Approve and Book</button>
               </>}
               <label className="block mt-4">
                 <span className="text-sm text-equine-inkMuted">Reason, if you decline (the family sees it)</span>

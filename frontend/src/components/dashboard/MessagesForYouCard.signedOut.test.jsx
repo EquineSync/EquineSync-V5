@@ -27,12 +27,12 @@ test("a 401 clears what the card showed (its count line, its 'Checked' time, its
   api.get.mockRejectedValueOnce({ response: { status: 500 } }).mockReturnValueOnce(retry.promise);
   show();
   await settle();
-  fireEvent.click(within(card()).getByRole("button", { name: "Try again" }));
+  fireEvent.click(within(card()).getByRole("button", { name: "Try Again" }));
   await settle();
   // Just before the 401: the failed read's line, the time it was tried and its button are all on the card.
   expect(screen.getByTestId("messages-for-you-count")).toHaveTextContent("Messages to you not yet acknowledged: Unavailable");
   expect(screen.getByTestId("messages-for-you-as-of")).toHaveTextContent(/Checked/);
-  expect(within(card()).getByRole("button", { name: "Trying again…" })).toBeInTheDocument();
+  expect(within(card()).getByRole("button", { name: "Trying Again…" })).toBeInTheDocument();
   expect(screen.queryByTestId("messages-for-you-read-signed-out")).toBeNull();
   expect(api.get).toHaveBeenCalledTimes(2);
 
@@ -76,12 +76,12 @@ test("a 404 still hides the card, as a 403 does", async () => {
   expect(screen.queryByTestId("messages-for-you-read-signed-out")).toBeNull();
 });
 
-test("no response is still 'Unavailable' with the time it was tried and Try again, never the sign-in line", async () => {
+test("no response is still 'Unavailable' with the time it was tried and Try Again, never the sign-in line", async () => {
   api.get.mockRejectedValue(new Error("Network Error"));
   show();
   await settle();
   expect(screen.getByTestId("messages-for-you-count")).toHaveTextContent("Messages to you not yet acknowledged: Unavailable");
   expect(screen.getByTestId("messages-for-you-as-of")).toHaveTextContent(/Checked/);
-  expect(within(card()).getByRole("button", { name: "Try again" })).toBeEnabled();
+  expect(within(card()).getByRole("button", { name: "Try Again" })).toBeEnabled();
   expect(screen.queryByTestId("messages-for-you-read-signed-out")).toBeNull();
 });

@@ -129,7 +129,7 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
                 onClick={() => act(ride, "outcome", { ridden: true }, "Recorded as ridden.")}>Ridden</button>
               <button type="button" className="underline" disabled={busy} data-testid={`planned-ride-not-ridden-${ride.id}`}
                 aria-label={`Record the ride on ${label} as not ridden`}
-                onClick={() => act(ride, "outcome", { ridden: false }, "Recorded as not ridden.")}>Didn't ride</button>
+                onClick={() => act(ride, "outcome", { ridden: false }, "Recorded as not ridden.")}>Didn't Ride</button>
             </>}
           </div>
         )}
@@ -170,9 +170,9 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
           <input value={note} maxLength={500} disabled={busy} onChange={(e) => { setNote(e.target.value); freshAttempt(); }}
             className="border rounded px-2 py-1" data-testid="planned-ride-note" />
         </label>
-        <button type="submit" disabled={busy} className="underline" data-testid="planned-ride-submit">Plan a ride</button>
+        <button type="submit" disabled={busy} className="underline" data-testid="planned-ride-submit">Plan a Ride</button>
       </form>}
-      {loadError && <p role="alert" className="text-sm">Planned rides could not be loaded. <button type="button" className="underline" onClick={load}>Try again</button></p>}
+      {loadError && <p role="alert" className="text-sm">Planned rides could not be loaded. <button type="button" className="underline" onClick={load}>Try Again</button></p>}
       {!loadError && rides.length === 0 && <p className="text-sm">No rides planned yet.</p>}
       {awaiting.length > 0 && (
         <div className="mb-2">

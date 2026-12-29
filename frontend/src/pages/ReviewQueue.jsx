@@ -20,7 +20,7 @@ const without = (rows, id) => Object.fromEntries(Object.entries(rows).filter(([k
  *
  * Reviewers ({admin, barn_owner, barn_manager, trainer}; B12: a Barn Owner is barn management in the active barn for
  * ordinary owner updates) clear `pending_review` Owner Updates:
- * Approve (-> published) or Request changes (-> draft, optional note). Four-eyes is
+ * Approve (-> published) or Request Changes (-> draft, optional note). Four-eyes is
  * enforced in the UI (and by the backend): a reviewer cannot approve a SENSITIVE
  * update they authored. After each action a `owner-updates-changed` window event
  * refreshes the sidebar pending badge instantly. No backend changes.
@@ -78,7 +78,7 @@ function ReviewQueueWorkspace({ user }) {
 
   const horseName = (id) => horses.find((h) => h.id === id)?.name || "Horse";
   // #1888 item 4: Approve follows the server's per-row may_publish. Sending an update back needs only the review
-  // capability, so every row stays listed with Request changes (the review of this successor, finding 6).
+  // capability, so every row stays listed with Request Changes (the review of this successor, finding 6).
   const rows = items;
   const ping = () => window.dispatchEvent(new Event("owner-updates-changed"));
 
@@ -144,7 +144,7 @@ function ReviewQueueWorkspace({ user }) {
       />
 
       {retained.error && <p role="alert" className="text-sm mb-3">{retained.error}</p>}
-      {retained.items.map(u => <Card key={`retained:${u.id}:${u.updated_at}`} className="mb-3"><h3>Unfinished review confirmation</h3><ReviewNoteEditor update={u} open={noteFor === u.id} onOpen={() => setNoteFor(u.id)} onClose={() => setNoteFor(null)} onSuccess={() => { retained.remove(u.id); ping(); load(); }} /></Card>)}
+      {retained.items.map(u => <Card key={`retained:${u.id}:${u.updated_at}`} className="mb-3"><h3>Unfinished Review Confirmation</h3><ReviewNoteEditor update={u} open={noteFor === u.id} onOpen={() => setNoteFor(u.id)} onClose={() => setNoteFor(null)} onSuccess={() => { retained.remove(u.id); ping(); load(); }} /></Card>)}
       {refreshFailed && (
         <div role="alert" className="mb-3 text-sm text-equine-ink" data-testid="owner-updates-refresh-failed">
           {items === null ? "Could not load the queue." : "Could not refresh the queue. Showing the last loaded queue; it may be out of date."}{" "}
@@ -158,7 +158,7 @@ function ReviewQueueWorkspace({ user }) {
       {rows !== null && rows.length === 0 && (
         <Card className="text-center py-12" data-testid="review-empty">
           <ClipboardCheck className="w-7 h-7 text-equine-lilac/70 mx-auto mb-3" strokeWidth={1.5} />
-          <div className="text-[15px] text-equine-ivory">Nothing is waiting for review.</div>
+          <div className="text-[15px] text-equine-ink">Nothing is waiting for review.</div>
           <div className="text-sm text-equine-inkMuted mt-1">Submitted updates will appear here for approval.</div>
         </Card>
       )}
@@ -172,7 +172,7 @@ function ReviewQueueWorkspace({ user }) {
               <Card key={u.id} hover={false} data-testid={`review-row-${u.id}`}>
                 <div className="flex items-center gap-2 mb-2 flex-wrap">
                   <StatusPill tone="warning">awaiting review</StatusPill>
-                  <span className="text-sm text-equine-ivory font-medium">{horseName(u.horse_id)}</span>
+                  <span className="text-sm text-equine-ink font-medium">{horseName(u.horse_id)}</span>
                   <span className="text-sm uppercase tracking-[0.06em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-steel/30 text-equine-inkMuted capitalize">{u.kind}</span>
                   <span className="text-sm uppercase tracking-[0.06em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-steel/30 text-equine-inkMuted">{u.visibility.replace("_", " ")}</span>
                   {u.sensitive && <span className="text-sm uppercase tracking-[0.06em] text-equine-ink">sensitive</span>}

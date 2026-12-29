@@ -15,7 +15,7 @@ test("once a read says notices were on, a later failed or unconfirmed check says
     .mockResolvedValueOnce(receipt("failed")).mockResolvedValueOnce(receipt("unknown"));
   show();
   const status = text => waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Request approved. In-app notice: " + text));
-  const check = () => fireEvent.click(screen.getByRole("button", { name: "Check notice status" }));
+  const check = () => fireEvent.click(screen.getByRole("button", { name: "Check Notice Status" }));
   await status("Delivered to the requester.");
   check();
   await status("Delivery is unconfirmed.");
@@ -30,8 +30,8 @@ test("a first read that cannot confirm delivery says so, and can be checked agai
   api.get.mockResolvedValueOnce(receipt("unknown")).mockResolvedValueOnce(receipt("delivered"));
   show();
   await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Request approved. In-app notice: Delivery is unconfirmed."));
-  expect(screen.queryByRole("button", { name: "Retry failed notice" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Check notice status" }));
+  expect(screen.queryByRole("button", { name: "Retry Failed Notice" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Check Notice Status" }));
   await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Request approved. In-app notice: Delivered to the requester."));
   expect(api.get.mock.calls).toEqual(Array(2).fill([path]));
 });

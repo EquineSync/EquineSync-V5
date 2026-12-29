@@ -15,12 +15,12 @@ const original={invoice:{id:'invoice',invoice_number:'INV-123',owner_id:'payer',
 const page=()=> <MemoryRouter><TrainerLegacyBinding workspace={workspace} items={[{invoice_id:'invoice',reason:'Needs review'}]} /></MemoryRouter>;
 beforeEach(()=>{jest.clearAllMocks();mockUser={id:'trainer',barn_id:'barn',role:'trainer'};mockPreserve.mockResolvedValue(true);mockComplete.mockResolvedValue(true);api.get.mockImplementation(async url=>({data:url.includes('/trainer-legacy/')?original:{source_version:'program-v1'}}));});
 async function open(){fireEvent.change(screen.getByLabelText('Legacy invoice program'),{target:{value:'program'}});await waitFor(()=>expect(api.get).toHaveBeenCalledWith('/editor-sources/trainer_legacy_binding',expect.anything()));fireEvent.change(screen.getByLabelText('Older invoice'),{target:{value:'invoice'}});await screen.findByText('INV-123');}
-async function completeInputs(){await open();fireEvent.click(screen.getByText('Use this reviewed original'));fireEvent.change(screen.getByLabelText('Accepted terms for the original period'),{target:{value:'agreement:1'}});fireEvent.change(screen.getByLabelText('Original source reference'),{target:{value:'Original invoice source'}});fireEvent.change(screen.getByLabelText('Reason for associating this invoice'),{target:{value:'Verified original record'}});}
+async function completeInputs(){await open();fireEvent.click(screen.getByText('Use This Reviewed Original'));fireEvent.change(screen.getByLabelText('Accepted terms for the original period'),{target:{value:'agreement:1'}});fireEvent.change(screen.getByLabelText('Original source reference'),{target:{value:'Original invoice source'}});fireEvent.change(screen.getByLabelText('Reason for associating this invoice'),{target:{value:'Verified original record'}});}
 
 test('review and fresh confirmation are required for the exact original without sending a bill',async()=>{
   api.post.mockImplementation(async(url,body)=>({data:{request_id:body.request_id,adapter:'trainer_legacy_binding',action:'legacy_bind',state:'completed',result:{id:'invoice',status:'bound'}}}));
-  render(page());await completeInputs();expect(screen.getByText('Save reviewed invoice association')).toBeDisabled();
-  fireEvent.click(screen.getByLabelText(/I reviewed this original/));fireEvent.click(screen.getByText('Save reviewed invoice association'));
+  render(page());await completeInputs();expect(screen.getByText('Save Reviewed Invoice Association')).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/I reviewed this original/));fireEvent.click(screen.getByText('Save Reviewed Invoice Association'));
   await waitFor(()=>expect(mockComplete).toHaveBeenCalled());
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post.mock.calls[0][0]).toBe('/editor-commands/trainer_legacy_binding/legacy_bind');
@@ -35,18 +35,18 @@ test('a restored draft retains raw evidence but requires current original review
   await screen.findByText(/The original changed since/);
   expect(screen.getByLabelText('Original source reference')).toHaveValue('Original invoice source');
   expect(screen.getByLabelText(/I reviewed this original/)).not.toBeChecked();
-  expect(screen.getByText('Save reviewed invoice association')).toBeDisabled();
+  expect(screen.getByText('Save Reviewed Invoice Association')).toBeDisabled();
   expect(api.post).not.toHaveBeenCalled();
 });
 
 test('pending input is frozen and an unknown result checks only its exact receipt',async()=>{
   api.post.mockRejectedValue(new Error('Lost association acknowledgement'));
-  render(page());await completeInputs();fireEvent.click(screen.getByLabelText(/I reviewed this original/));fireEvent.click(screen.getByText('Save reviewed invoice association'));
+  render(page());await completeInputs();fireEvent.click(screen.getByLabelText(/I reviewed this original/));fireEvent.click(screen.getByText('Save Reviewed Invoice Association'));
   await screen.findByText('Lost association acknowledgement');
   expect(screen.getByLabelText('Reason for associating this invoice')).toBeDisabled();
   const command=api.post.mock.calls[0][1];
   api.get.mockImplementation(async url=>({data:url.includes('/editor-commands/')?{request_id:command.request_id,adapter:'trainer_legacy_binding',action:'legacy_bind',state:'completed',result:{id:'invoice'}}:{source_version:'program-v2'}}));
-  fireEvent.click(screen.getByText('Check saved action'));
+  fireEvent.click(screen.getByText('Check Saved Action'));
   await waitFor(()=>expect(mockComplete).toHaveBeenCalled());expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.get).toHaveBeenCalledWith(`/editor-commands/trainer_legacy_binding/legacy_bind/${command.request_id}`,{_expectedUser:'trainer',_expectedBarn:'barn'});
 });

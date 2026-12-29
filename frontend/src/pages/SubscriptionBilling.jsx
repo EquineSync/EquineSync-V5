@@ -10,7 +10,7 @@
 // Reads:
 //   GET /api/subscriptions/me        (status, plan tier, period, trial)
 //   GET /api/billing/usage           (soft-warn usage meters)
-//   GET /api/billing/plans           (catalog for the "Change plan" picker)
+//   GET /api/billing/plans           (catalog for the "Change Plan" picker)
 //
 // Writes:
 //   POST /api/subscriptions/checkout         (change plan / resume)
@@ -58,7 +58,7 @@ import {
   STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, PLAN_BUYER_GONE_NOTE, SUPPORT_EMAIL, NO_PLAN_NAME, FREE_PLAN_NAME, NO_PLAN_YET,
   SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
   isPlanCheckoutable, checkoutableCycles, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
-  CONTACT_SALES_MAILTO, CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
+  CONTACT_SALES_MAILTO, CYCLE_BUTTON, CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
 } from "../lib/subscriptionBilling";
 
 // Gate 7: manual/free access tiers never go through Stripe. Mirrors the
@@ -359,7 +359,7 @@ function SubscriptionBillingWorkspace() {
 
   // Phase 15.C — guard against a 500 from /subscriptions/checkout when the
   // backend `plans` row is missing its STRIPE_PRICE_* IDs. Surface a
-  // "Billing setup pending" state instead of letting the user click into a
+  // "Billing Setup Pending" state instead of letting the user click into a
   // server error. Memoized above the early-return so hook order stays stable.
   const planTier = me?.subscription?.plan_tier_code || usage?.plan_tier_code || "free";
   const currentPlan = useMemo(
@@ -425,7 +425,7 @@ function SubscriptionBillingWorkspace() {
   // press would be refused for, whichever account each bills (a manager's grid sells for the barn and for themselves).
   const accountInForce = Boolean(me?.stripe_plan_in_force);
   // The account's billing was not read (its read failed, on the page a manager or a horse owner sees): nothing below may be
-  // shown as if it had been. The page said three things of such an account: usage at zero, an empty Change plan
+  // shown as if it had been. The page said three things of such an account: usage at zero, an empty Change Plan
   // section, and that Manage in Stripe comes after a first checkout (the lead's review of R-1c, 17 Nov 2026).
   const nothingRead = me === null;
   // The words for the plan (R-1b, R-1c): its name in the catalog, never its code.
@@ -672,7 +672,7 @@ function SubscriptionBillingWorkspace() {
             <div className="flex-1 min-w-[220px]">
               <div className="font-display text-xl text-equine-ink mb-1">
                 {pastDueInForce ? "Your subscription payment is past due."
-                  : expiredCheckout ? "Your checkout expired" : "Resume your membership"}
+                  : expiredCheckout ? "Your Checkout Expired" : "Resume Your Membership"}
               </div>
               {expiredCheckout ? (
                 <p className="text-[15px] text-equine-inkMuted leading-relaxed" data-testid="subscription-resume-words">
@@ -727,7 +727,7 @@ function SubscriptionBillingWorkspace() {
                   data-testid={`subscription-store-resume-${planTier}`}
                   className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
                 >
-                  {busyAction === `store:${planTier}` ? "Opening…" : "Resume in the app"} <ArrowRight className="w-3.5 h-3.5" />
+                  {busyAction === `store:${planTier}` ? "Opening…" : "Resume in the App"} <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               )}
               {!nativeShell && storeSourced && (
@@ -756,7 +756,7 @@ function SubscriptionBillingWorkspace() {
                         title={!ok ? `${CYCLE_TITLE[c]} cycle is unavailable for this plan`
                           : expiredCheckout ? `Start a new checkout on the ${CYCLE_SENTENCE[c]} cycle` : `Resume on the ${CYCLE_SENTENCE[c]} cycle`}
                       >
-                        {expiredCheckout ? "Start" : "Resume"} {CYCLE_SENTENCE[c]} {i === 0 && <ArrowRight className="w-3.5 h-3.5" />}
+                        {expiredCheckout ? "Start" : "Resume"} {CYCLE_BUTTON[c]} {i === 0 && <ArrowRight className="w-3.5 h-3.5" />}
                       </button>
                     );
                   })}
@@ -813,7 +813,7 @@ function SubscriptionBillingWorkspace() {
                     data-testid="subscription-store-manage-btn"
                     className="inline-flex items-center gap-1.5 text-sm tracking-wide px-4 py-2 rounded-full bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                   >
-                    {busyAction === "store-manage" ? "Opening…" : "Manage subscription"}
+                    {busyAction === "store-manage" ? "Opening…" : "Manage Subscription"}
                   </button>
                 ) : webSourcedInShell ? (
                   <div
@@ -867,7 +867,7 @@ function SubscriptionBillingWorkspace() {
                   data-testid="subscription-store-restore-btn"
                   className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted hover:text-equine-ink transition-colors disabled:opacity-40"
                 >
-                  {busyAction === "restore" ? "Restoring…" : "Restore purchases"}
+                  {busyAction === "restore" ? "Restoring…" : "Restore Purchases"}
                 </button>
               )}
             </div>
@@ -941,7 +941,7 @@ function SubscriptionBillingWorkspace() {
       {!ownOnly && (<>
       {/* USAGE METERS: left out when usage could not be read, so no meter shows a zero that was never counted. */}
       {!usageUnread && !nothingRead && (<>
-      <SectionEyebrow>Usage · Soft limits</SectionEyebrow>
+      <SectionEyebrow>Usage · Soft Limits</SectionEyebrow>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-12" data-testid="subscription-usage-grid">
         <UsageMeter
           label="Horses"
@@ -987,7 +987,7 @@ function SubscriptionBillingWorkspace() {
           </p>
         ) : (
           <>
-            <SectionEyebrow>Choose a plan</SectionEyebrow>
+            <SectionEyebrow>Choose a Plan</SectionEyebrow>
             <p className="text-[15px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed">
               Pick a plan to see the billing options offered for it. Plans renew through your device&apos;s subscription settings.
             </p>
@@ -1017,14 +1017,14 @@ function SubscriptionBillingWorkspace() {
         // Lead, 14 Nov 2026: with a paid plan in force a second Checkout would bill both, so none is offered and
         // the server refuses one. True of today's code only: how a plan change should work is with the founder.
         <>
-        <SectionEyebrow>Change plan</SectionEyebrow>
+        <SectionEyebrow>Change Plan</SectionEyebrow>
         <p className="text-[15px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-plan-in-force-note">
           {inForceNote}
         </p>
         </>
       ) : (
       <>
-      <SectionEyebrow>Change plan</SectionEyebrow>
+      <SectionEyebrow>Change Plan</SectionEyebrow>
       {someRefused && accountInForce && (
         // Some plans are left out: the account they bill already has a plan in force. The rest can still be bought
         // (a manager's own plans beside the barn's, or the barn's beside their own). The sentence is about the
@@ -1069,7 +1069,7 @@ function SubscriptionBillingWorkspace() {
 // =============================================================================
 
 // A person with no plan of their own. Three cases, and each sentence has to be true of the person reading it.
-// Inside the app, Restore purchases stays reachable here: a plan bought in the store may not have reached us yet.
+// Inside the app, Restore Purchases stays reachable here: a plan bought in the store may not have reached us yet.
 // A plan chosen at sign-up and never paid for gets the way to pay for it (lead, 13 Nov 2026: before this the card said
 // "not active yet" and offered nothing). On the web it is Stripe Checkout, one button per cycle the plan can be bought
 // on, each saying what that Checkout does today. Inside the app it is the store's own sheet, which states its price
@@ -1115,7 +1115,7 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
               data-testid="subscription-own-pay-store-btn"
               className="mt-4 px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
             >
-              {busyAction === `store:${awaiting}` ? "Opening…" : `Choose ${planName || "this plan"}`} <ArrowRight className="w-3.5 h-3.5" />
+              {busyAction === `store:${awaiting}` ? "Opening…" : `Choose ${planName || "This Plan"}`} <ArrowRight className="w-3.5 h-3.5" />
             </button>
           ) : cycles.length > 0 ? (
             <div className="mt-4 space-y-3" data-testid="subscription-own-pay">
@@ -1130,7 +1130,7 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
                       aria-describedby={`${describedBy}-words-${cycle} ${describedBy}-terms-${cycle}`}
                       className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
                     >
-                      {busy ? "Opening…" : `Continue to ${CYCLE_SENTENCE[cycle]} payment`} <ArrowRight className="w-3.5 h-3.5" />
+                      {busy ? "Opening…" : `Continue to ${CYCLE_BUTTON[cycle]} Payment`} <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                     <span id={`${describedBy}-words-${cycle}`} className="text-sm text-equine-inkMuted" data-testid={`subscription-own-pay-words-${cycle}`}>
                       {payWords(cycle)}
@@ -1167,7 +1167,7 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
           data-testid="subscription-store-restore-btn"
           className="mt-4 text-sm uppercase tracking-[0.06em] text-equine-inkMuted hover:text-equine-ink transition-colors disabled:opacity-40"
         >
-          {restoring ? "Restoring…" : "Restore purchases"}
+          {restoring ? "Restoring…" : "Restore Purchases"}
         </button>
       )}
     </Card>
@@ -1312,22 +1312,22 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
   };
 
   const ctaCopy = contactSales
-    ? "Contact sales"
+    ? "Contact Sales"
     : settleFirst
-    ? "Settle your balance first"
+    ? "Settle Your Balance First"
     : storeMode
-    ? (isCurrent ? "Current plan" : busy ? "Opening…" : `Choose ${plan.name || "this plan"}`)
+    ? (isCurrent ? "Current Plan" : busy ? "Opening…" : `Choose ${plan.name || "This Plan"}`)
     : noCyclesAvailable
-    ? "Billing setup pending"
+    ? "Billing Setup Pending"
     : !checkoutable
-    ? `${CYCLE_TITLE[cycle]} unavailable`
+    ? `${CYCLE_BUTTON[cycle]} Unavailable`
     : isCurrentCycle
-    ? "Current plan"
+    ? "Current Plan"
     : isCurrent
-    ? `Switch to ${CYCLE_SENTENCE[cycle]}`
+    ? `Switch to ${CYCLE_BUTTON[cycle]}`
     : busy
     ? "Opening…"
-    : `Switch to ${plan.name || "this plan"}`;
+    : `Switch to ${plan.name || "This Plan"}`;
 
   const ctaDisabled = storeMode
     ? (busy || isCurrent)
@@ -1360,7 +1360,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
                 disabled={!storeMode && !isPlanCheckoutable(plan, c)}
                 className={`px-3 py-1.5 text-sm tracking-wide rounded-full transition-colors inline-flex items-center gap-1.5 ${
                   cycle === c
-                    ? "bg-equine-elevated text-equine-ink shadow-sm"
+                    ? "bg-equine-surface text-equine-ink shadow-sm"
                     : "text-equine-inkMuted hover:text-equine-ink disabled:opacity-40"
                 }`}
                 data-testid={`plan-cycle-${c}-${plan.tier_code}`}

@@ -26,7 +26,7 @@ async function row() {
   return screen.findByTestId("lesson-opening-lop_1");
 }
 
-const holdButton = (item) => within(item).getByRole("button", { name: /Hold weekly|Send again/ });
+const holdButton = (item) => within(item).getByRole("button", { name: /Hold Weekly|Send Again/ });
 const firstWeek = (item) => within(item).getByLabelText("Hold from");
 
 test("holding a rider sends the rider and first week, and offers only the opening's riders", async () => {
@@ -65,7 +65,7 @@ test("an opening whose named riders aren't listed here offers no hold", async ()
   listed = [{ ...opening, audience: { kind: "riders", rider_ids: ["r9"] } }];
   const item = await row();
   expect(within(item).queryByLabelText("Rider to hold")).not.toBeInTheDocument();
-  expect(within(item).queryByRole("button", { name: "Hold weekly" })).not.toBeInTheDocument();
+  expect(within(item).queryByRole("button", { name: "Hold Weekly" })).not.toBeInTheDocument();
 });
 
 test("a lost reply freezes the hold and sends it again unchanged; a refusal ends it", async () => {
@@ -76,7 +76,7 @@ test("a lost reply freezes the hold and sends it again unchanged; a refusal ends
   expect(await screen.findByRole("alert")).toHaveTextContent("We could not confirm that. Send it again; it will not be done twice.");
   expect(firstWeek(item)).toBeDisabled();
   expect(within(item).getByLabelText("Rider to hold")).toBeDisabled();
-  expect(holdButton(item)).toHaveTextContent("Send again");
+  expect(holdButton(item)).toHaveTextContent("Send Again");
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "opening_taken", message: "Another rider holds weeks of this opening from that date." } } } });
   await userEvent.click(holdButton(item));
   const alert = await screen.findByText("Another rider holds weeks of this opening from that date.");
@@ -84,7 +84,7 @@ test("a lost reply freezes the hold and sends it again unchanged; a refusal ends
   const [first, second] = api.post.mock.calls.map(([, body]) => body);
   expect(second).toEqual(first);
   await waitFor(() => expect(firstWeek(item)).toBeEnabled());
-  expect(holdButton(item)).toHaveTextContent("Hold weekly");
+  expect(holdButton(item)).toHaveTextContent("Hold Weekly");
   api.post.mockResolvedValue({ data: {} });
   await userEvent.click(holdButton(item));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
@@ -95,7 +95,7 @@ test("ending a hold sends its version and last week", async () => {
   listed = [{ ...opening, commitments: [held] }];
   const item = await row();
   const hold = within(item).getByTestId("lesson-hold-lsc_1");
-  const end = within(hold).getByRole("button", { name: "End hold" });
+  const end = within(hold).getByRole("button", { name: "End Hold" });
   const last = within(hold).getByLabelText("Hold until");
   expect(end).toBeDisabled();
   expect(last).toHaveAttribute("min", "2026-11-17");
@@ -109,7 +109,7 @@ test("ending a hold sends its version and last week", async () => {
     { request_id: expect.any(String), version: 2, ends_on: "2026-12-15" }, expect.anything());
   expect(await screen.findByRole("status")).toHaveTextContent("Hold ended. Ada is held until Dec 15, 2026.");
   expect(await within(item).findByText("Held every week for Ada from Nov 17, 2026 until Dec 15, 2026.")).toBeInTheDocument();
-  expect(within(item).queryByRole("button", { name: "End hold" })).not.toBeInTheDocument();   // an ended hold has nothing to end
+  expect(within(item).queryByRole("button", { name: "End Hold" })).not.toBeInTheDocument();   // an ended hold has nothing to end
 });
 
 test("a rider no longer the opening's is not sent: the choice falls back to the first listed", async () => {
@@ -120,7 +120,7 @@ test("a rider no longer the opening's is not sent: the choice falls back to the 
   listed = [{ ...opening, version: 5, audience: { kind: "riders", rider_ids: ["r2"] } }];   // Ada leaves the opening meanwhile
   api.patch.mockResolvedValue({ data: {} });
   fireEvent.change(within(item).getByLabelText("New day off"), { target: { value: "2026-12-22" } });
-  await userEvent.click(within(item).getByRole("button", { name: "Add day off" }));        // any write reloads the list
+  await userEvent.click(within(item).getByRole("button", { name: "Add Day Off" }));        // any write reloads the list
   await screen.findByText("Day off added.");
   const select = within(item).getByLabelText("Rider to hold");
   await waitFor(() => expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["Ben"]));
@@ -136,30 +136,30 @@ test("a refused end shows the server's words, reloads, and the next try is a new
   const item = await row();
   fireEvent.change(within(item).getByLabelText("Hold until"), { target: { value: "2026-12-15" } });
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "commitment_changed", message: "This commitment changed. Review it again." } } } });
-  await userEvent.click(within(item).getByRole("button", { name: "End hold" }));
+  await userEvent.click(within(item).getByRole("button", { name: "End Hold" }));
   expect(await screen.findByText("This commitment changed. Review it again.")).toHaveClass("text-equine-clay");
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
   api.post.mockResolvedValue({ data: {} });
-  await userEvent.click(within(item).getByRole("button", { name: "End hold" }));
+  await userEvent.click(within(item).getByRole("button", { name: "End Hold" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
 });
 
-test("while a hold or an end waits on Send again, Change waits too", async () => {
+test("while a hold or an end waits on Send Again, Change waits too", async () => {
   listed = [{ ...opening, commitments: [held] }];
   const item = await row();
   fireEvent.change(within(item).getByLabelText("Hold until"), { target: { value: "2026-12-15" } });
   api.post.mockRejectedValueOnce(new Error("Network Error"));
-  await userEvent.click(within(item).getByRole("button", { name: "End hold" }));
+  await userEvent.click(within(item).getByRole("button", { name: "End Hold" }));
   await screen.findByText(/it will not be done twice/);
   expect(within(item).getByRole("button", { name: "Change" })).toBeDisabled();
   api.post.mockResolvedValue({ data: {} });
-  await userEvent.click(within(item).getByRole("button", { name: "Send again" }));
+  await userEvent.click(within(item).getByRole("button", { name: "Send Again" }));
   await screen.findByRole("status");
   await waitFor(() => expect(within(item).getByRole("button", { name: "Change" })).toBeEnabled());
 });
 
-test("a hold waiting on Send again keeps its controls though no rider is left to choose", async () => {
+test("a hold waiting on Send Again keeps its controls though no rider is left to choose", async () => {
   const item = await row();
   fireEvent.change(firstWeek(item), { target: { value: "2026-11-24" } });
   api.post.mockRejectedValueOnce(new Error("Network Error"));
@@ -168,16 +168,16 @@ test("a hold waiting on Send again keeps its controls though no rider is left to
   listed = [{ ...opening, audience: { kind: "riders", rider_ids: ["r9"] } }];              // no rider here is the opening's now
   api.patch.mockResolvedValue({ data: {} });
   fireEvent.change(within(item).getByLabelText("New day off"), { target: { value: "2026-12-22" } });
-  await userEvent.click(within(item).getByRole("button", { name: "Add day off" }));
+  await userEvent.click(within(item).getByRole("button", { name: "Add Day Off" }));
   await screen.findByText("Day off added.");
-  await waitFor(() => expect(within(item).queryByRole("button", { name: "Add day off" })).toBeInTheDocument());
+  await waitFor(() => expect(within(item).queryByRole("button", { name: "Add Day Off" })).toBeInTheDocument());
   api.post.mockResolvedValue({ data: {} });
-  await userEvent.click(within(item).getByRole("button", { name: "Send again" }));         // still there to finish the attempt
+  await userEvent.click(within(item).getByRole("button", { name: "Send Again" }));         // still there to finish the attempt
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1]).toEqual(api.post.mock.calls[0][1]);
 });
 
-test("a hold waiting on Send again shows the rider it sends, though another session took them off the opening", async () => {
+test("a hold waiting on Send Again shows the rider it sends, though another session took them off the opening", async () => {
   listed = [{ ...opening, audience: { kind: "riders", rider_ids: ["r1", "r2"] } }];
   const item = await row();
   await userEvent.selectOptions(within(item).getByLabelText("Rider to hold"), "r1");
@@ -188,7 +188,7 @@ test("a hold waiting on Send again shows the rider it sends, though another sess
   listed = [{ ...opening, version: 6, audience: { kind: "riders", rider_ids: ["r2"] } }];   // changed elsewhere
   api.patch.mockResolvedValue({ data: {} });
   fireEvent.change(within(item).getByLabelText("New day off"), { target: { value: "2026-12-22" } });
-  await userEvent.click(within(item).getByRole("button", { name: "Add day off" }));
+  await userEvent.click(within(item).getByRole("button", { name: "Add Day Off" }));
   await screen.findByText("Day off added.");
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
   const select = within(item).getByLabelText("Rider to hold");
@@ -196,37 +196,37 @@ test("a hold waiting on Send again shows the rider it sends, though another sess
   expect(select).toHaveValue("r1");                                  // the rider the retry sends
   expect(firstWeek(item)).toHaveValue("2026-11-24");
   api.post.mockResolvedValue({ data: {} });
-  await userEvent.click(within(item).getByRole("button", { name: "Send again" }));
+  await userEvent.click(within(item).getByRole("button", { name: "Send Again" }));
   expect(await screen.findByText("Held every week for Ada from Nov 24, 2026.")).toBeInTheDocument();
   expect(api.post.mock.calls[1][1]).toEqual(api.post.mock.calls[0][1]);
 });
 
-test("an end that landed behind a lost reply keeps Send again, so Change is not left waiting", async () => {
+test("an end that landed behind a lost reply keeps Send Again, so Change is not left waiting", async () => {
   listed = [{ ...opening, audience: { kind: "all_riders" }, commitments: [held] }];
   const item = await row();
   fireEvent.change(within(item).getByLabelText("Hold until"), { target: { value: "2026-12-15" } });
   api.post.mockRejectedValueOnce(new Error("Network Error"));
-  await userEvent.click(within(item).getByRole("button", { name: "End hold" }));
+  await userEvent.click(within(item).getByRole("button", { name: "End Hold" }));
   await screen.findByText(/it will not be done twice/);
   listed = [{ ...opening, audience: { kind: "all_riders" }, version: 6, commitments: [{ ...held, version: 3, status: "ended", ends_on: "2026-12-15" }] }];
   api.patch.mockResolvedValue({ data: {} });
   fireEvent.change(within(item).getByLabelText("New day off"), { target: { value: "2026-12-22" } });
-  await userEvent.click(within(item).getByRole("button", { name: "Add day off" }));
+  await userEvent.click(within(item).getByRole("button", { name: "Add Day Off" }));
   await screen.findByText("Day off added.");
   await within(item).findByText("Held every week for Ada from Nov 17, 2026 until Dec 15, 2026.");
   expect(within(item).getByRole("button", { name: "Change" })).toBeDisabled();
   api.post.mockResolvedValue({ data: {} });                           // the replay answers as it stands
-  await userEvent.click(within(item).getByRole("button", { name: "Send again" }));
+  await userEvent.click(within(item).getByRole("button", { name: "Send Again" }));
   await screen.findByText("Hold ended. Ada is held until Dec 15, 2026.");
   await waitFor(() => expect(within(item).getByRole("button", { name: "Change" })).toBeEnabled());
-  expect(within(item).queryByRole("button", { name: "End hold" })).not.toBeInTheDocument();
+  expect(within(item).queryByRole("button", { name: "End Hold" })).not.toBeInTheDocument();
 });
 
 test("the first day of a hold can be its last", async () => {
   listed = [{ ...opening, commitments: [held] }];
   const item = await row();
   fireEvent.change(within(item).getByLabelText("Hold until"), { target: { value: "2026-11-17" } });
-  expect(within(item).getByRole("button", { name: "End hold" })).toBeEnabled();
+  expect(within(item).getByRole("button", { name: "End Hold" })).toBeEnabled();
 });
 
 test("a lost reply freezes the end and sends it again unchanged", async () => {
@@ -234,11 +234,11 @@ test("a lost reply freezes the end and sends it again unchanged", async () => {
   const item = await row();
   fireEvent.change(within(item).getByLabelText("Hold until"), { target: { value: "2026-12-15" } });
   api.post.mockRejectedValueOnce({ response: { status: 503 } });
-  await userEvent.click(within(item).getByRole("button", { name: "End hold" }));
+  await userEvent.click(within(item).getByRole("button", { name: "End Hold" }));
   await screen.findByText(/it will not be done twice/);
   expect(within(item).getByLabelText("Hold until")).toBeDisabled();
   api.post.mockResolvedValue({ data: {} });
-  await userEvent.click(within(item).getByRole("button", { name: "Send again" }));
+  await userEvent.click(within(item).getByRole("button", { name: "Send Again" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1]).toEqual(api.post.mock.calls[0][1]);
 });
@@ -247,7 +247,7 @@ test("a hold with a last week already set, or ended, offers no end", async () =>
   listed = [{ ...opening, commitments: [{ ...held, ends_on: "2027-01-05" }, { ...held, id: "lsc_2", status: "ended", ends_on: "2027-02-02", starts_on: "2027-01-12" }] }];
   const item = await row();
   expect(within(item).getByText("Held every week for Ada from Nov 17, 2026 until Jan 5, 2027.")).toBeInTheDocument();
-  expect(within(item).queryByRole("button", { name: "End hold" })).not.toBeInTheDocument();
+  expect(within(item).queryByRole("button", { name: "End Hold" })).not.toBeInTheDocument();
   expect(within(item).getByText(/Times after a hold's last day open up again\./)).toBeInTheDocument();
 });
 
@@ -258,13 +258,13 @@ test("holding and ending wait while the row's change form is open, and while any
   fireEvent.change(within(item).getByLabelText("Hold until"), { target: { value: "2026-12-15" } });
   await userEvent.click(within(item).getByRole("button", { name: "Change" }));
   expect(holdButton(item)).toBeDisabled();
-  expect(within(item).getByRole("button", { name: "End hold" })).toBeDisabled();
+  expect(within(item).getByRole("button", { name: "End Hold" })).toBeDisabled();
   await userEvent.click(within(item).getByRole("button", { name: "Cancel" }));
   expect(holdButton(item)).toBeEnabled();
   let answer;
   api.post.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
   await userEvent.click(holdButton(item));
-  expect(within(item).getByRole("button", { name: "End hold" })).toBeDisabled();
+  expect(within(item).getByRole("button", { name: "End Hold" })).toBeDisabled();
   expect(holdButton(item)).toBeDisabled();                          // its own send is out too
   answer({ data: {} });
   await screen.findByRole("status");

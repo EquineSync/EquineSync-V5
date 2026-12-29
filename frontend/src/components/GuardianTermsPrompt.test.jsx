@@ -45,7 +45,7 @@ test("a guardian with no child to agree for sees nothing", async () => {
 test("one child is named, and agreeing sends both yeses and the versions shown", async () => {
   show();
   const prompt = await screen.findByTestId("guardian-terms-prompt");
-  expect(prompt).toHaveTextContent("Agree to the Terms of Service and Privacy Policy for Ava's account");
+  expect(prompt).toHaveTextContent("Agree to the Terms of Service and Privacy Policy for Ava's Account");
   expect(prompt).toHaveTextContent(GUARDIAN_TERMS_INTRO);
   expect(GUARDIAN_TERMS_INTRO).toContain("Nothing about their login changes while you decide.");
   fireEvent.click(screen.getByTestId("guardian-terms-toggle"));
@@ -70,7 +70,7 @@ test("each child has its own boxes, and an earlier agreement says so in words", 
   api.get.mockResolvedValue(listing([AVA, BEN]));
   show();
   expect(await screen.findByTestId("guardian-terms-prompt"))
-    .toHaveTextContent("Agree to the Terms of Service and Privacy Policy for your children's accounts");
+    .toHaveTextContent("Agree to the Terms of Service and Privacy Policy for Your Children's Accounts");
   fireEvent.click(screen.getByTestId("guardian-terms-toggle"));
   expect(screen.getByTestId("guardian-terms-state-sp_ben")).toHaveTextContent("Agreed to an earlier version");
   const ava = screen.getByTestId("guardian-terms-row-sp_ava");
