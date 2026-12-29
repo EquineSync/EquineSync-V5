@@ -117,6 +117,8 @@ def work_view(row: Dict[str, Any]) -> Dict[str, Any]:
     view = {k: row.get(k) for k in keys}
     if row.get("state") == COMPLETED:
         view["suggested_update"] = suggested_update(row)
+    from core.training_program_updates import practice_links_view  # FF-13-R009: shown only while practice lists are on
+    view.update(practice_links_view(row))
     return view
 
 

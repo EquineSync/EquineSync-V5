@@ -2,7 +2,7 @@ import React, { useCallback, useLayoutEffect, useRef, useState, useSyncExternalS
 import { api, sessionIdentity, subscribeAuthorityChanges } from "../lib/api";
 import { readFailure } from "../lib/readFailure";
 import { useRequestIds } from "../lib/riderAssessments";
-import { Cadence, ProgramReadStatus, useProgramRead } from "./TrainingProgramUpdateRead";
+import { Cadence, goalLine, ProgramReadStatus, useProgramRead } from "./TrainingProgramUpdateRead";
 
 const excludedWork = new Set(["not_completed", "already_published", "no_accepted_update", "update_stale"]);
 function unavailableReason(error) {
@@ -55,7 +55,8 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, openerRef, onS
   const load = useCallback(async config => {
     let data;
     try {
-      ({ data } = await api.get(`${path}/preview`, config));
+      // FF-13-R009: this screen shows the goal line, so the preview and the publication carry it.
+      ({ data } = await api.get(`${path}/preview`, { ...config, params: { ...config?.params, goals: "shown" } }));
     } catch (error) {
       const unavailable = unavailableReason(error);
       if (unavailable) return { unavailable };
@@ -110,7 +111,7 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, openerRef, onS
     onPublicationChange("pending");
     setResult({ kind: "posting", preview });
     try {
-      const { data } = await api.post(path, { request_id: requestId, preview_version: version }, read.requestConfig);
+      const { data } = await api.post(path, { request_id: requestId, preview_version: version, goals_shown: true }, read.requestConfig);
       if (!active()) return;
       if (!matchesPublication(data, work, preview)) throw new Error("Unconfirmed publication");
       setResult({ kind: "published", receipt: data });
@@ -182,6 +183,7 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, openerRef, onS
       </p>}
       <h3 ref={heading} tabIndex={openerRef ? -1 : undefined} className="font-display text-xl">Update Preview</h3>
       <p className="whitespace-pre-wrap">{preview.text}</p>
+      {goalLine(preview.goals) && <p>Training goals shown with it: {goalLine(preview.goals)}</p>}
       <h4 className="font-medium">Who Can Read</h4>
       {audience.owners.length > 0 ? <ul aria-label="Eligible owners">{audience.owners.map(person =>
         <li key={person.user_id}>{ownerLabel(person)}</li>)}</ul> : <p>No owners are eligible to read this update directly.</p>}

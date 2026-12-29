@@ -64,18 +64,34 @@ async def _require_author(db, user, rider: Dict[str, Any]) -> None:
     role = (user.get("role") or "").strip().lower()
     if role in MANAGEMENT_ROLES:
         return
-    if role == "trainer":
-        if rider.get("trainer_id") == user.get("id"):
-            return
-        # A lesson counts only if it stands, and only for the trainer who teaches it (a covering trainer, if any).
-        me = user.get("id")
-        live = {"rider_id": rider["id"], "deleted_at": {"$exists": False}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}}
-        if await db.lessons.find_one(barn_filter(user, {**live, "$or": [
-                {"substitute_trainer_id": me},
-                {"substitute_trainer_id": {"$in": [None, ""]}, "$or": [{"trainer_id": me}, {"trainer_user_id": me}]}]}),
-                {"_id": 0, "id": 1}):
-            return
+    if role == "trainer" and await keeps_list(db, barn_filter(user)["barn_id"], user.get("id"), rider):
+        return
     raise HTTPException(403, "Only barn management or this rider's trainer keep their practice list.")
+
+
+def _taught_by(trainer_id: str) -> Dict[str, Any]:
+    """A lesson that stands, taught by this trainer: the covering trainer if any, else the lesson's own."""
+    return {"deleted_at": {"$exists": False}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}, "$or": [
+        {"substitute_trainer_id": trainer_id},
+        {"substitute_trainer_id": {"$in": [None, ""]}, "$or": [{"trainer_id": trainer_id}, {"trainer_user_id": trainer_id}]}]}
+
+
+async def keeps_list(db, barn_id: str, trainer_id: Optional[str], rider: Dict[str, Any]) -> bool:
+    """Whether a trainer keeps (and so reads) this rider's practice list: the rider's trainer, or the trainer who
+    teaches one of the rider's lessons. Barn management keeps every list (``_require_author``)."""
+    if not trainer_id:
+        return False
+    if rider.get("trainer_id") == trainer_id:
+        return True
+    return bool(await db.lessons.find_one({**_taught_by(trainer_id), "rider_id": rider["id"], "barn_id": barn_id},
+                                          {"_id": 0, "id": 1}))
+
+
+async def kept_rider_ids(db, barn_id: str, trainer_id: str, limit: int = 200) -> List[str]:
+    """The riders whose practice lists this trainer keeps (``keeps_list``), at most ``limit``."""
+    own = await db.riders.find({"barn_id": barn_id, "trainer_id": trainer_id}, {"_id": 0, "id": 1}).to_list(limit)
+    taught = await db.lessons.distinct("rider_id", {**_taught_by(trainer_id), "barn_id": barn_id})
+    return sorted({r["id"] for r in own} | {r for r in taught if isinstance(r, str) and r})[:limit]
 
 
 async def _is_minor(db, user, rider: Dict[str, Any]) -> bool:
