@@ -318,6 +318,7 @@ KNOWN_DELIVERY_CALL_SITES = {
     "services/subscription_email_dispatcher.py": "notice: subscription_lifecycle to the account holder",
     "core/tack_loans.py": "chokepoint: loan notices (FF-25-R008) email only people whose notification settings ask for tack_loan events, resolved through resolve_delivery_recipients",
     "core/guardian_first_joins.py": "chokepoint: the join ask to each guardian who counts goes through minor_communication.notice_addresses, which with C47 on resolves through resolve_delivery_recipients; its template is not on NOTICE_TEMPLATE_ALLOWLIST",
+    "core/sms_notices.py": "chokepoint: a critical notice's urgent text (FF-40-R007) resolves its route through resolve_delivery_recipients on each pass, just before the send",
 }
 
 
