@@ -63,3 +63,30 @@ test("a send that fails for another reason leaves the warning and its reload", a
   expect(screen.getByTestId("accept-terms-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
   expect(screen.getByTestId("accept-terms-reload")).toHaveAttribute("href", "/accept-invite?token=t1");
 });
+
+test("a verification already in flight cannot replace a later try-later refusal", async () => {
+  show();
+  await screen.findByTestId("accept-terms");
+  let refuseAcceptance;
+  api.post.mockImplementationOnce(() => new Promise((_, reject) => { refuseAcceptance = reject; }));
+  send();
+
+  let finishVerification;
+  api.get.mockImplementationOnce(() => new Promise((resolve) => { finishVerification = resolve; }));
+  comeBack();
+  expect(finishVerification).toBeDefined();
+  await act(async () => {
+    refuseAcceptance({ response: { status: 409, data: { detail: {
+      code: "legal_versions_changed", ...OLDER } } } });
+  });
+  expect(screen.getByTestId("accept-terms-error")).toHaveTextContent(LEGAL_VERSIONS_AHEAD_ON_WEB);
+  served = NEWER;
+  await act(async () => { finishVerification(invite()); });
+  expect(screen.getByTestId("accept-terms-error")).toHaveTextContent(LEGAL_VERSIONS_AHEAD_ON_WEB);
+  expect(screen.queryByTestId("accept-terms-reload")).not.toBeInTheDocument();
+
+  comeBack();
+  await waitFor(() => expect(screen.getByTestId("accept-terms-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB));
+  expect(screen.getByTestId("accept-terms-reload")).toHaveAttribute("href", "/accept-invite?token=t1");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});

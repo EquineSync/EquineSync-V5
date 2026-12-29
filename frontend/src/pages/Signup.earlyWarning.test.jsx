@@ -100,3 +100,29 @@ test("a read that comes back after a later one is ignored", async () => {
   await act(async () => { await Promise.resolve(); });
   expect(keptPair()).toEqual(C);
 });
+
+test.each(["before", "after"])("an earlier catalog success survives a refresh failure arriving %s it", async (failureOrder) => {
+  const reads = [];
+  api.get.mockImplementation(() => new Promise((resolve, reject) => { reads.push({ resolve, reject }); }));
+  open();
+  await waitFor(() => expect(reads).toHaveLength(1));
+  comeBack();
+  await waitFor(() => expect(reads).toHaveLength(2));
+
+  const acceptCatalog = () => act(async () => {
+    reads[0].resolve({ data: { ...catalog(B).data, birthdate_required: true } });
+  });
+  const failRefresh = () => act(async () => { reads[1].reject(new Error("Catalog unavailable")); });
+  if (failureOrder === "before") {
+    await failRefresh();
+    await acceptCatalog();
+  } else {
+    await acceptCatalog();
+    await failRefresh();
+  }
+
+  expect(screen.getByTestId("signup-birthdate")).toBeInTheDocument();
+  expect(screen.getByTestId("signup-error-next")).toHaveAttribute("href", PAGE);
+  expect(keptPair()).toEqual(B);
+  expect(api.post).not.toHaveBeenCalled();
+});
