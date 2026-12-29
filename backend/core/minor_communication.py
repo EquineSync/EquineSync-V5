@@ -15,11 +15,15 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import email_look
 from core import audit
 from core.account_memberships import without_terminated_principals
+# The gate's order of ages (unknown, under 13, 13 to 17, adult; guardian_minor_workflow_gate blocks an unknown age).
+from core.minor_safety import _MINOR_STATUS_RANK as _GATE_ORDER
 from core.minor_safety import (
+    AGE_BASIS_FIELD,
     DECISION_ALLOW,
     DECISION_BLOCK,
     DECISION_REQUIRE_GUARDIAN,
     GUARDIAN_LINK_ACTIVE,
+    GUARDIAN_LINK_COLLECTION,
     MINOR_STATUS_ADULT,
     MINOR_STATUS_MINOR_13_TO_17,
     MINOR_STATUS_UNDER_13,
@@ -81,6 +85,8 @@ _MESSAGE_RESPONSE_PRIVATE_FIELDS = {
     "correction_requests",
     # FF-28-R009 PR 2: shown only through core/message_ack_required.annotate, and only while its switch is on.
     "acknowledgment_required",
+    # FF-27 D5: a shared listing is read only as its card (core/directory_shares), never as the stored id.
+    "shared_listing_id",
 }
 
 
@@ -182,6 +188,23 @@ async def _age_source(db, collection, query):
     return None
 
 
+async def _age_sources(db, collection, query) -> List[Dict[str, Any]]:
+    """The rows a query finds, at most 20 (the lead's cap; past 20, the store's order decides which are read), each
+    fenced as _age_source fences the one it finds."""
+    coll = db[collection] if collection == STUDENT_PROFILE_COLLECTION else getattr(db, collection, None)
+    if coll is None:
+        return []
+    bound = _age_fence.get()
+    fenced = bound is not None and bound[0] is db
+    rows = await coll.find(query, {"password_hash": 0} if fenced else {"_id": 0}).to_list(20)
+    out = []
+    for row in rows:
+        if fenced:
+            await bound[1](db, collection, row)
+        out.append({key: value for key, value in row.items() if key != "_id"})
+    return out
+
+
 async def _student_from_profile_id(db: Any, *, barn_id: str, student_id: Any) -> Optional[Dict[str, Any]]:
     sid = str(student_id or "").strip()
     if not sid:
@@ -192,35 +215,186 @@ async def _student_from_profile_id(db: Any, *, barn_id: str, student_id: Any) ->
 async def _student_from_rider_row(db: Any, *, barn_id: str, rider: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if not rider:
         return None
-    if rider.get("student_profile_id"):
-        linked = await _student_from_profile_id(db, barn_id=barn_id, student_id=rider["student_profile_id"])
-        if linked:
-            return linked
-        return {
-            "id": rider["student_profile_id"],
-            "barn_id": rider.get("barn_id") or barn_id,
-            "minor_status": MINOR_STATUS_UNKNOWN,
-        }
     minor_status = normalize_minor_status(rider.get("minor_status") or MINOR_STATUS_UNKNOWN)
     if minor_status == MINOR_STATUS_UNKNOWN and rider.get("age") is not None:
         minor_status = _minor_status_from_age(rider.get("age"))
     student = {
-        "id": f"rider:{rider.get('id')}",
+        "id": f"{_ROW_STAND_IN}{rider.get('id')}",
         "barn_id": rider.get("barn_id") or barn_id,
         "birthdate": rider.get("birthdate"),
         "minor_status": minor_status,
     }
     student["minor_status"] = minor_status_for_student(student)
+    if rider.get("student_profile_id"):
+        linked = await _student_from_profile_id(db, barn_id=barn_id, student_id=rider["student_profile_id"])
+        if linked:
+            # Only a live row competes with its profile (the lead's Training ruling, rider_access.is_live_record): an
+            # ended row beside it says nothing, and the profile stands as it is.
+            from core.rider_access import is_live_record
+            return _with_row_status(linked, _row_recorded_status(rider)) if is_live_record(rider) else linked
+        return _MissingProfile({
+            "id": rider["student_profile_id"],
+            "barn_id": rider.get("barn_id") or barn_id,
+            "minor_status": MINOR_STATUS_UNKNOWN,
+        })
     return student
+
+
+def _row_recorded_status(rider: Dict[str, Any]) -> str:
+    """What a rider row records of an age when it stands beside a student profile: its minor status and date of birth.
+    PUT /riders/{id}/age and POST /riders (routes/care.py) write both, with the status worked out from the age or date
+    given. A bare ``age`` with no status predates those writes; beside a profile it is not compared (#1194: a stale
+    age beside a recorded one mustn't refuse an adult, core/leasee_grants). A recorded minor status stands when the date
+    beside it can't be read (an older row): an unreadable date never erases a minor, as leasee_grants reads it too."""
+    stored = normalize_minor_status(rider.get("minor_status") or MINOR_STATUS_UNKNOWN)
+    read = minor_status_for_student({"birthdate": rider.get("birthdate"), "minor_status": stored})
+    return stored if read == MINOR_STATUS_UNKNOWN and stored in _KNOWN_MINOR else read
+
+
+_ROW_STAND_IN = "rider:"   # the id of a stand-in read from a rider row that links no profile
+
+
+class _MissingProfile(dict):
+    """What a rider row reads when the profile it links can't be found in the row's barn: that id, with no age and no
+    guardians. It is never a live profile of the person, so a tie in _student_for_user is not read on it. A copy loses
+    the mark and counts as one again, which holds the message (no guardians) and never loosens the rule."""
+
+
+_KNOWN_MINOR = (MINOR_STATUS_UNDER_13, MINOR_STATUS_MINOR_13_TO_17)
+_KNOWN_AGE_RANK = {MINOR_STATUS_ADULT: 0, MINOR_STATUS_MINOR_13_TO_17: 1, MINOR_STATUS_UNDER_13: 2}
+
+
+def _row_minor_is_stricter(row_status: str, profile_status: Optional[str]) -> bool:
+    """G-011's one rule, which every reader of a rider row here goes through (_student_from_rider_row,
+    _recorded_student_for_user and _student_for_user): a record that states a known minor age (under 13 or 13 to 17)
+    stands for the person when it is stricter than the profile beside it, or when there is no profile. Stricter is the
+    gate's order (minor_safety: unknown, under 13, 13 to 17, adult), so a profile with no age stays unknown beside a
+    row under 13. A record with no age, or an unknown one, says nothing against a profile, so it never makes a known
+    adult unknown."""
+    if row_status not in _KNOWN_MINOR:
+        return False
+    if profile_status is None:
+        return True
+    unknown = _GATE_ORDER[MINOR_STATUS_UNKNOWN]
+    return _GATE_ORDER[row_status] > _GATE_ORDER.get(normalize_minor_status(profile_status), unknown)
+
+
+def _strictest_known(records: Iterable[Optional[Dict[str, Any]]], barn_id: Optional[str] = None, *,
+                     stated: bool = False) -> Optional[Dict[str, Any]]:
+    """The record whose known age is strictest: an age is a fact about the person, not the barn, so the strictest one
+    recorded anywhere wins. A record with no known age is taken only when none has one. On a tie, this barn's record,
+    then the lowest id, so the order the records were written in never decides.
+
+    With ``stated`` (an account with no age of its own, _weighed_records), a record that states a minor beside a date
+    that can't be read is weighed, beside a known age, as the minor it states, as leasee_grants.known_minor reads it
+    (_as_stated_minor; the lead's ruling 3 on G-011): an adult's age elsewhere never outweighs it. It is returned as it
+    is, so it reads unknown. On a tie with a record that reads that age, the record that reads it stands."""
+    found = sorted((record for record in records if record),
+                   key=lambda record: (record.get("barn_id") != barn_id, str(record.get("id") or ""),
+                                       str(record.get("barn_id") or "")))
+    if not any(minor_status_for_student(record) in _KNOWN_AGE_RANK for record in found):
+        return found[0] if found else None
+    ranks = {id(record): (_KNOWN_AGE_RANK.get(minor_status_for_student(_as_stated_minor(record) if stated else record)),
+                          minor_status_for_student(record) in _KNOWN_AGE_RANK) for record in found}
+    return max((record for record in found if ranks[id(record)][0] is not None), key=lambda record: ranks[id(record)])
+
+
+def _as_stated_minor(record: Dict[str, Any]) -> Dict[str, Any]:
+    """The record as the known minor it states. A minor status beside a date of birth that can't be read, or is in the
+    future, reads unknown (minor_status_for_student); leasee_grants reads each on its own, so the status counts there.
+    Read without that date, and the basis that rests on it, it counts here too. Any other record is unchanged."""
+    if minor_status_for_student(record) != MINOR_STATUS_UNKNOWN \
+            or normalize_minor_status(record.get("minor_status")) not in _KNOWN_MINOR:
+        return record
+    return {key: value for key, value in record.items() if key not in ("birthdate", AGE_BASIS_FIELD)}
+
+
+def _only_states(record: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The known minor a record states beside a date of birth that can't be read (_as_stated_minor), or None: such a
+    record reads unknown, and is weighed as that minor only where the account holds no age (_strictest_known)."""
+    if not record or minor_status_for_student(record) != MINOR_STATUS_UNKNOWN:
+        return None
+    stated = minor_status_for_student(_as_stated_minor(record))
+    return stated if stated in _KNOWN_MINOR else None
+
+
+def _same_rule_as_under_13(one: Optional[Dict[str, Any]], other: Optional[Dict[str, Any]]) -> bool:
+    """Whether one answer only states a minor (it reads unknown, _only_states) and the other reads under 13. Both give
+    the same rule, guardian only, so neither is stricter, and the tie in _student_for_user decides whose guardians are
+    read. Beside an answer that reads 13 to 17 there is no tie: unknown is guardian only, stricter than its copy."""
+    return any(_only_states(a) and b and minor_status_for_student(b) == MINOR_STATUS_UNDER_13
+               for a, b in ((one, other), (other, one)))
+
+
+def _records_what_is_stated(read: Optional[Dict[str, Any]], beside: Optional[Dict[str, Any]]) -> bool:
+    """Whether a row's read records a known minor at least as strict as the one ``beside`` only states. On that tie the
+    record that reads the age stands, as in _strictest_known, so the profile's unreadable date never decides."""
+    stated = _only_states(beside)
+    status = minor_status_for_student(read) if read else None
+    return bool(stated) and status in _KNOWN_MINOR and _KNOWN_AGE_RANK[status] >= _KNOWN_AGE_RANK[stated]
+
+
+def _with_stated_minor(read: Dict[str, Any], rider: Dict[str, Any], typed_age_counts: bool) -> Dict[str, Any]:
+    """A live row's read of the person as the known minor the row itself states, where the read says unknown, or gives
+    an ended profile's adult age. A bare typed age counts only where no live profile records an age, as leasee_grants
+    has it: a stale one beside a recorded one mustn't refuse an adult (#1194)."""
+    from core.rider_access import is_live_record
+    status = _row_recorded_status(rider)
+    if status == MINOR_STATUS_UNKNOWN and typed_age_counts:
+        status = _minor_status_from_age(rider.get("age"))
+    said = minor_status_for_student(read)
+    if status not in _KNOWN_MINOR or said in _KNOWN_MINOR or (said == MINOR_STATUS_ADULT and is_live_record(read)):
+        return read
+    return _as_stated_minor(_with_status(read, status))
+
+
+def _distinct(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    out, seen = [], set()
+    for row in rows:
+        key = str(row.get("id") or "").strip()
+        if key and key in seen:
+            continue
+        seen.add(key)
+        out.append(row)
+    return out
+
+
+def _with_row_status(profile: Dict[str, Any], row_status: str) -> Dict[str, Any]:
+    """The profile, unless a rider row records a stricter status for the same person. PUT /riders/{id}/age writes the
+    row only, so the two can disagree: a row recorded as a minor is a minor while the profile still says adult. The
+    copy keeps the profile's id, so its guardians are the ones read. A row with no readable age says nothing, and the
+    profile decides."""
+    if not _row_minor_is_stricter(row_status, minor_status_for_student(profile)):
+        return profile
+    return _with_status(profile, row_status)
+
+
+def _with_status(record: Dict[str, Any], status: str) -> Dict[str, Any]:
+    """The record carrying an age read elsewhere. Its date basis describes its own status, so it goes with it and can't
+    relax the new one; a date of birth it keeps still counts, as minor_status_for_student reads the two (the stricter,
+    by the gate's order), so one that can't be read leaves the record unknown, as it does the record alone."""
+    out = {key: value for key, value in record.items() if key != AGE_BASIS_FIELD}
+    out["minor_status"] = status
+    return out
 
 
 def _remember_student(students: list[Dict[str, Any]], seen: set[str], student: Optional[Dict[str, Any]]) -> None:
     if not student:
         return
     student_id = str(student.get("id") or "").strip()
-    if student_id and student_id not in seen:
+    if not student_id:
+        return
+    if student_id not in seen:
         students.append(student)
         seen.add(student_id)
+        return
+    # The same profile read another way (through a rider row that records a stricter age) keeps the stricter read.
+    for index, kept in enumerate(students):
+        if str(kept.get("id") or "").strip() == student_id:
+            kept_status = minor_status_for_student(kept)
+            if _stricter(kept_status, minor_status_for_student(student)) != kept_status:
+                students[index] = student
+            return
 
 
 def minor_communication_gate(
@@ -473,41 +647,108 @@ async def _student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[
     """The minor classification behind a user id, from the recipient's own
     records, never from the sender's barn (FD-2026-09-20-02/03, C2).
 
-    Order: the user account's own minor status or birthdate (issue-login and
-    rider sign-up write them); then the student profile linked to the user
-    id in any barn (``linked_user_id`` is what issue-login writes); then a
-    rider row in any barn. ``barn_id`` is the sender's barn and is only a
-    fallback for a stand-in that has no barn of its own. A rider account
-    with none of these is unknown age (FF-04-R008). Any other id with no
-    user, profile or rider anywhere is an adult by the 6 Sep account rule
-    and is not listed.
+    ``_answer_for_user`` weighs the records. An ended one (an archived or
+    deleted profile, rider_access.is_live_record) may tighten the answer and
+    never loosen it: where the person has live records as well, they are
+    weighed again without the ended ones, and the answer with them stands only
+    when it is stricter by the gate's order. For the same age the live
+    records' profile is read, so its guardians are, unless that answer is on
+    no live profile. With no live record, the ended ones speak. The person's
+    records are the profiles and rider rows found for the login; a profile
+    read through a row, or a stand-in built from one, is not a live record of
+    the person, though an ended profile reached that way is an ended one. The
+    live profiles a tie may be read on are those either weighing reads, by id
+    and barn, never a stand-in for a linked profile that can't be found, even
+    where a live profile in another barn shares its id.
     """
+    from core.rider_access import is_live_record
     user_row = await _age_source(db, "users", {"id": user_id})
-    if user_row and (user_row.get("minor_status") or user_row.get("birthdate")):
-        linked = None
-        if user_row.get("student_profile_id"):
-            linked = await _age_source(db, STUDENT_PROFILE_COLLECTION, {"id": str(user_row["student_profile_id"])})
-        # FF-04-R008: an age the account holds for itself (a rider may record
-        # their own) never hides a minor the barn has recorded elsewhere.
-        recorded = await _recorded_student_for_user(db, barn_id=barn_id, user_id=user_id)
-        if recorded and minor_status_for_student(recorded) in (MINOR_STATUS_UNDER_13, MINOR_STATUS_MINOR_13_TO_17) \
-                and (not linked or _stricter(minor_status_for_student(linked), minor_status_for_student(recorded))
-                     != minor_status_for_student(linked)):
-            linked = recorded
-        student = dict(linked) if linked else {
-            "id": str(user_row.get("student_profile_id") or ""),
-            "barn_id": user_row.get("barn_id") or barn_id,
-        }
-        # The account's own status never loosens a linked profile's; the
-        # stricter of the two wins through minor_status_for_student.
-        student["minor_status"] = _stricter(student.get("minor_status"), user_row.get("minor_status"))
-        student["birthdate"] = student.get("birthdate") or user_row.get("birthdate")
+    found: List[Dict[str, Any]] = []
+    reached: List[Dict[str, Any]] = []
+    student = await _answer_for_user(db, barn_id=barn_id, user_id=user_id, user_row=user_row, seen=found,
+                                     reached=reached)
+    if not any(is_live_record(record) for record in found) \
+            or all(is_live_record(record) for record in found + reached):
         return student
-    if user_row and user_row.get("student_profile_id"):
-        linked = await _age_source(db, STUDENT_PROFILE_COLLECTION, {"id": str(user_row["student_profile_id"])})
-        if linked:
-            return linked
-    recorded = await _recorded_student_for_user(db, barn_id=barn_id, user_id=user_id)
+    standing = await _answer_for_user(db, barn_id=barn_id, user_id=user_id, user_row=user_row, live_only=True,
+                                      reached=reached)
+    with_ended, without = (_GATE_ORDER[minor_status_for_student(one) if one else MINOR_STATUS_ADULT]
+                           for one in (student, standing))
+    if with_ended != without and not _same_rule_as_under_13(student, standing):
+        return student if with_ended > without else standing
+    live_profiles = {(str(record.get("id")), record.get("barn_id")) for record in found + reached
+                     if is_live_record(record) and record.get("id") and not isinstance(record, _MissingProfile)
+                     and not str(record["id"]).startswith(_ROW_STAND_IN)}
+    on_live = standing and (str(standing.get("id") or ""), standing.get("barn_id")) in live_profiles
+    return standing if on_live else student
+
+
+async def _answer_for_user(db: Any, *, barn_id: str, user_id: str, user_row: Optional[Dict[str, Any]],
+                           live_only: bool = False, seen: Optional[List[Dict[str, Any]]] = None,
+                           reached: Optional[List[Dict[str, Any]]] = None) -> Optional[Dict[str, Any]]:
+    """One weighing of the login's records, every one of them or (``live_only``) the live ones. ``seen`` collects the
+    profiles and rows found for the login, ``reached`` what is read through the rows (_weighed_records).
+
+    Order: the student profile the account links (``users.student_profile_id``)
+    when it has one. A live rider row naming the user, or linking one of their
+    profiles, stands for it instead when the row records a known minor stricter
+    than it by the gate's order (the barn records ages on the row, PUT
+    /riders/{id}/age). Where the account holds an age of its own, a student
+    profile naming the user also stands for it when it says a known minor
+    stricter than it, by _stricter as on main (the strictest such profile is
+    read). Where the account holds none, only a live row's age stands over the
+    linked profile, weighed against that profile and read on it whichever barn
+    asks, and another profile never stands over it or in for it, as on main.
+    With no linked profile, the barn records speak
+    (_weighed_records): a student profile naming the user in any barn
+    (``linked_user_id`` is what issue-login writes), weighed against a rider
+    row naming them; with no such profile, the rider row. An age the
+    account holds for itself (issue-login and rider sign-up write one) is
+    weighed last and never hides a minor a live record states, in any barn
+    (leasee_grants.known_minor's rule; the one difference is a bare typed age
+    beside a live recorded adult one, which doesn't refuse the adult here).
+    ``barn_id`` is the barn asking (the sender's, a reader's or the horse's):
+    a stand-in with no barn of its own takes it, a tie between records goes to
+    its record, and an age a live rider row in another barn records is read on
+    its record of the person (_weighed_records), except where the account
+    links a profile and holds no age of its own. A rider account with none of
+    these is unknown age (FF-04-R008).
+    Any other id with no user, profile or rider anywhere is an adult by the
+    6 Sep account rule and is not listed.
+    """
+    from core.rider_access import is_live_record
+    seen = seen if seen is not None else []
+    reached = reached if reached is not None else []
+    own_profile = user_row.get("student_profile_id") if user_row else None
+    linked = None
+    if own_profile:
+        linked = await _age_source(db, STUDENT_PROFILE_COLLECTION, {"id": str(own_profile)})
+        if live_only and linked and not is_live_record(linked):
+            linked = None
+    records = {"barn_id": barn_id, "user_id": user_id, "profile_id": own_profile, "live_only": live_only, "seen": seen,
+               "reached": reached}
+    if user_row and (user_row.get("minor_status") or user_row.get("birthdate")):
+        # FF-04-R008: an age the account holds for itself (a rider may record
+        # their own) never hides a minor a record states elsewhere. Each record
+        # is read for the known minor it states (known_minor_only), and it
+        # stands over the linked profile, or over the answer the account's own
+        # age gives where that profile records none.
+        recorded, from_row = await _weighed_records(db, **records, known_minor_only=True)
+        student = _with_account_age(linked, user_row, barn_id)
+        if _recorded_stands(recorded, from_row, linked) or _recorded_minor_is_stricter(recorded, student):
+            answer = _with_account_age(recorded, user_row, barn_id)
+            # The account's own under-13 date isn't replaced by a 13 to 17 record's.
+            if not _known_minor_is_stricter(student, answer):
+                return answer
+        return student
+    if linked:
+        # A live rider row the barn records this person's age on (PUT /riders/{id}/age) can be stricter than the
+        # profile their login links: a minor there is a minor here. The rows are weighed against that profile, a
+        # row's age that stands is read on it whichever barn asks, and another profile never stands over it or in
+        # for it, as on main (G-011 ruling (A)).
+        recorded, from_row = await _weighed_records(db, **records, linked_only=True)
+        return recorded if from_row and _recorded_stands(recorded, from_row, linked) else linked
+    recorded = (await _weighed_records(db, **records))[0]
     if recorded:
         return recorded
     # FF-04-R008: a rider account with no age anywhere (an invited rider
@@ -517,17 +758,225 @@ async def _student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[
     return None
 
 
-async def _recorded_student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[Dict[str, Any]]:
-    """A student profile or rider row the barn keeps that names this user."""
+def _with_account_age(record: Optional[Dict[str, Any]], user_row: Dict[str, Any], barn_id: str) -> Dict[str, Any]:
+    """The record with the age the account holds for itself, or a stand-in carrying that age alone."""
+    student = dict(record) if record else {
+        "id": str(user_row.get("student_profile_id") or ""),
+        "barn_id": user_row.get("barn_id") or barn_id,
+    }
+    # The account's own status never loosens a linked profile's; the
+    # stricter of the two wins through minor_status_for_student.
+    student["minor_status"] = _stricter(student.get("minor_status"), user_row.get("minor_status"))
+    student["birthdate"] = student.get("birthdate") or user_row.get("birthdate")
+    if minor_status_for_student(student) == MINOR_STATUS_ADULT and record \
+            and minor_status_for_student(record) in _KNOWN_MINOR:
+        # The account says "unknown", which is stricter than 13 to 17 (_stricter), and an adult's date (the record's,
+        # or the account's own where the record has none) would then settle that unknown as an adult. It settles
+        # nothing: the record states a minor beside it.
+        student.pop("birthdate")
+    return student
+
+
+def _known_minor_is_stricter(one: Dict[str, Any], other: Dict[str, Any]) -> bool:
+    """Whether both read as known ages and the first is a stricter minor."""
+    ranks = [_KNOWN_AGE_RANK.get(minor_status_for_student(record)) for record in (one, other)]
+    return None not in ranks and ranks[0] > ranks[1]
+
+
+def _recorded_minor_is_stricter(recorded: Optional[Dict[str, Any]], linked: Optional[Dict[str, Any]]) -> bool:
+    """Whether a barn record names a known minor (under 13 or 13 to 17) and is stricter than the linked profile, so it
+    stands for the person: a record with no age, or an unknown one, never makes the linked profile's adult unknown."""
+    return bool(recorded) and _row_minor_is_stricter(minor_status_for_student(recorded),
+                                                     minor_status_for_student(linked) if linked else None)
+
+
+def _recorded_stands(recorded: Optional[Dict[str, Any]], from_row: bool, linked: Optional[Dict[str, Any]]) -> bool:
+    """Whether the barn records' answer stands for the person over the profile their login links. An age a live rider
+    row records is weighed by the gate's order (the lead's ruling, _row_minor_is_stricter); a profile's, by _stricter,
+    as before G-011: it stands when it names a known minor stricter than the linked profile. A profile can stand only
+    where the account holds an age of its own, as on main; for an account with none, _student_for_user asks about a
+    live row's age alone."""
+    if not recorded:
+        return False
+    if from_row:
+        return _recorded_minor_is_stricter(recorded, linked)
+    status = minor_status_for_student(recorded)
+    own = minor_status_for_student(linked) if linked else None
+    return status in _KNOWN_MINOR and (own is None or _stricter(own, status) != own)
+
+
+async def _recorded_student_for_user(db: Any, *, barn_id: str, user_id: str,
+                                     profile_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """What the barn records keep of this login's age, in every barn (_weighed_records)."""
+    return (await _weighed_records(db, barn_id=barn_id, user_id=user_id, profile_id=profile_id))[0]
+
+
+async def _weighed_records(db: Any, *, barn_id: str, user_id: str, profile_id: Optional[str] = None,
+                           linked_only: bool = False, known_minor_only: bool = False, live_only: bool = False,
+                           seen: Optional[List[Dict[str, Any]]] = None,
+                           reached: Optional[List[Dict[str, Any]]] = None) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """What the barn records keep of this login's age, in every barn: an age is a fact about the person, not the barn.
+    The records are every student profile naming the login and the login's own (``profile_id``, from
+    users.student_profile_id, whether or not it names the login), and every rider row linked to it: a row naming the
+    login, or a row linking one of those profiles, which is how POST /riders links one (``student_profile_id`` only).
+
+    The strictest profile stands, as it is read, unless a live rider row records a known minor stricter than it by the
+    gate's order (the barn records ages on the row, PUT /riders/{id}/age); then the strictest such row's age does. An
+    ended row says nothing beside a profile (the lead's Training ruling, rider_access.is_live_record). With no profile
+    (none names the login, and the login links none), the strictest live row stands. When no row is live, an ended row
+    is the only record of an age, and the ended rows are weighed as live ones are (the lead's ruling (a)): a recorded
+    age first, then the strictest. An ended row that links a profile is read as that profile alone, its own age unread
+    (_student_from_rider_row).
+
+    With ``live_only`` the ended records are left out, and _student_for_user compares the two answers. A live row that
+    links an ended profile counts there as a row that links none (_without_ended_link). ``seen`` collects the profiles
+    and rows found, and ``reached`` each row's read (a profile it links, or a stand-in built from the row) and, where
+    the account's own age is weighed, the live profiles its rows link that record a known minor and are not already
+    the person's own.
+
+    When the winning read is a live row's age on a record in another barn (the profile the row links, or the profile
+    it is weighed against), the age is applied to this barn's record of the person, so this barn's guardians are the
+    ones read: the login's own profile when it is in this barn, else this barn's strictest profile
+    naming the login, else this barn's strictest record read through a row. With none, or when the winning
+    record has itself ended (a live row can link an ended profile), or no row is live (a row read without a profile
+    carries no ended marker of its own), it stands as read. That record keeps its own date of birth, so where the date
+    can't be read, or is in the future, the age reads unknown there. ``barn_id`` is the barn asking, as the caller
+    passes it. The flag says whether a row's age won, for _recorded_stands.
+
+    With ``linked_only`` (a login that links a profile and holds no age of its own, _student_for_user), the rows are
+    weighed against the login's own profile rather than the strictest one, each on what it records alone (a row
+    linking another profile does not bring that profile's age). A row's age that stands is read on that profile,
+    whichever barn asks, and with none stricter than it, that profile is the answer: another profile never stands over
+    it or in for it (G-011 ruling (A)), so neither its id, its guardians nor its date of birth come along.
+
+    With ``known_minor_only`` (a login that holds an age of its own, _student_for_user), the caller takes the answer
+    only when it names a known minor, and an unknown would let the account's own age hide a minor (FF-04-R008). So each
+    record counts for the known minor it states, as leasee_grants reads it: a minor status stands though the date
+    beside it can't be read (_as_stated_minor), a live row's stands on a profile that holds no known age
+    (_with_stated_minor) and on this barn's record though that record's date can't be read, and a live profile is read
+    behind an ended row naming the login. Without it, an unknown stays unknown."""
+    from core.rider_access import is_live_record
+    profiles: List[Dict[str, Any]] = []
     for field in _STUDENT_USER_FIELDS:
-        student = await _age_source(db, STUDENT_PROFILE_COLLECTION, {field: user_id})
-        if student:
-            return student
+        profiles += await _age_sources(db, STUDENT_PROFILE_COLLECTION, {field: user_id})
+    if profile_id:
+        # The profile the login links is the person's own, whether or not it names the login (_student_for_user).
+        profiles.append(await _age_source(db, STUDENT_PROFILE_COLLECTION, {"id": str(profile_id)}) or {})
+    profiles = _distinct(found for found in profiles if found)
+    rows: List[Dict[str, Any]] = []
     for field in _RIDER_USER_FIELDS:
-        rider = await _age_source(db, "riders", {field: user_id})
-        if rider:
-            return await _student_from_rider_row(db, barn_id=rider.get("barn_id") or barn_id, rider=rider)
-    return None
+        rows += await _age_sources(db, "riders", {field: user_id})
+    for own_id in _clean_ids([profile_id, *[found.get("id") for found in profiles]]):
+        rows += await _age_sources(db, "riders", {"student_profile_id": own_id})
+    rows = _distinct(rows)
+    if seen is not None:
+        seen += profiles + rows
+    if known_minor_only:
+        profiles = [_as_stated_minor(found) for found in profiles]
+    known = {str(found.get("id")): found for found in profiles}   # the person's own, in whichever barn
+    if live_only:
+        profiles = [found for found in profiles if is_live_record(found)]
+        rows = [await _without_ended_link(db, row, known, barn_id) for row in rows if is_live_record(row)]
+    own = next((found for found in profiles if profile_id and found.get("id") == str(profile_id)), None)
+    on_own = bool(linked_only and own)
+    live = [row for row in rows if is_live_record(row)]
+    if on_own:
+        profile = reads_on = own
+    else:
+        behind: List[Dict[str, Any]] = []
+        if known_minor_only:
+            # The profile a row links is judged on its own, as leasee_grants does: an ended row doesn't end it.
+            found = [await _age_source(db, STUDENT_PROFILE_COLLECTION, {"id": linked_id}) for linked_id in
+                     _clean_ids(row.get("student_profile_id") for row in rows) if linked_id not in known]
+            behind = [stated for stated in (_as_stated_minor(one) for one in found if one and is_live_record(one))
+                      if minor_status_for_student(stated) in _KNOWN_MINOR]
+            if reached is not None:
+                reached += behind   # live profiles read through a row: a tie may be read on them
+        profile = reads_on = _strictest_known(profiles + behind, barn_id, stated=not known_minor_only)
+        if not known_minor_only and _only_states(profile):
+            # The strictest profile only states its minor, so its unreadable date would leave any age a row records on
+            # it unknown: a row is read on the strictest profile that reads an age, as before the stated minor was
+            # weighed, and stands where it records an age at least as strict (_records_what_is_stated).
+            reading = _strictest_known(profiles + behind, barn_id)
+            if reading and minor_status_for_student(reading) in _KNOWN_AGE_RANK:
+                reads_on = reading
+    speaking = live or ([] if profile else rows)
+    # Where the caller takes a known minor only, a profile with no known age says nothing against a row.
+    beside = None if known_minor_only and profile and minor_status_for_student(profile) not in _KNOWN_AGE_RANK \
+        else profile
+    reads = []
+    for rider in speaking:
+        linked_id = str(rider.get("student_profile_id") or "").strip()
+        if profile and (on_own or not linked_id):
+            # A row that links no profile is weighed against the profile naming this user as a linked row is against
+            # its own: on what it records, keeping the profile's id and guardians. Read on the login's own profile
+            # (linked_only), every row counts for what it records alone, so a row linking another profile never
+            # brings that profile's age with it.
+            read = _with_row_status(reads_on, _row_recorded_status(rider))
+        elif linked_id in known:
+            # One of the person's own profiles, read already: the row's age goes on it whichever barn the row is in.
+            read = _with_row_status(known[linked_id], _row_recorded_status(rider)) if live else known[linked_id]
+        else:
+            read = await _student_from_rider_row(db, barn_id=rider.get("barn_id") or barn_id, rider=rider)
+            stated = normalize_minor_status(rider.get("minor_status"))
+            if not known_minor_only and read and str(read.get("id") or "").startswith(_ROW_STAND_IN) \
+                    and stated in _KNOWN_MINOR and minor_status_for_student(read) == MINOR_STATUS_UNKNOWN:
+                # The row's date can't be read, so its stand-in reads unknown. It keeps the minor the row states, to
+                # be weighed as that minor (_strictest_known), and still reads unknown.
+                read = {**read, "minor_status": stated}
+        if reached is not None:
+            reached.append(read)
+        reads.append(read)
+    if known_minor_only and live:
+        typed_age_counts = not any(is_live_record(found) and minor_status_for_student(found) in _KNOWN_AGE_RANK
+                                   for found in profiles)
+        reads = [_with_stated_minor(read, rider, typed_age_counts) for read, rider in zip(reads, live)]
+    # Only where some profile reads an age (reads_on): with none, a profile a row links never stands over one that
+    # states a minor, as before the stated minor was weighed.
+    winner = _strictest_known((read for read in reads if not profile or _recorded_minor_is_stricter(read, beside)
+                               or reads_on is not profile and _records_what_is_stated(read, beside)),
+                              barn_id, stated=not known_minor_only)
+    if winner is None:
+        return profile, False
+    if on_own or winner.get("barn_id") == barn_id or not live or not is_live_record(winner):
+        return winner, True
+    here = [found for found in profiles if found.get("barn_id") == barn_id]
+    identity = next((found for found in here if profile_id and found.get("id") == str(profile_id)), None) \
+        or _strictest_known(here, barn_id) \
+        or _strictest_known((read for read in reads if read and read.get("barn_id") == barn_id), barn_id)
+    if identity is None:
+        return winner, True
+    moved = _with_status(identity, minor_status_for_student(winner))
+    stated = None if known_minor_only else _only_states(winner)
+    if stated:
+        # The winning record only states its minor: this record says the same, beside the winning record's date, so it
+        # reads unknown as that record does and still states the minor (_same_rule_as_under_13).
+        carried = {**_with_status(identity, stated),
+                   **{key: winner[key] for key in ("birthdate", AGE_BASIS_FIELD) if key in winner}}
+        if _only_states(carried) == stated:
+            moved = carried
+    if known_minor_only and minor_status_for_student(winner) in _KNOWN_MINOR \
+            and minor_status_for_student(moved) == MINOR_STATUS_UNKNOWN:
+        # This record's own date of birth can't be read, so the moved age reads unknown here, and the caller drops an
+        # unknown (_recorded_stands): the row's known minor age stands on this record instead (FF-04-R008).
+        moved.pop("birthdate", None)
+    if _GATE_ORDER[minor_status_for_student(moved)] < _GATE_ORDER[minor_status_for_student(winner)]:
+        # An unknown age moved onto a record whose adult date of birth would settle it as an adult: it settles nothing,
+        # and the record reads as the winning one does.
+        moved = {key: value for key, value in moved.items() if key not in ("birthdate", AGE_BASIS_FIELD)}
+    return moved, True
+
+
+async def _without_ended_link(db: Any, row: Dict[str, Any], known: Dict[str, Dict[str, Any]],
+                              barn_id: str) -> Dict[str, Any]:
+    """The row, or the row with no link where the profile it links has ended."""
+    from core.rider_access import is_live_record
+    linked_id = str(row.get("student_profile_id") or "").strip()
+    linked = known.get(linked_id) or await _student_from_profile_id(db, barn_id=row.get("barn_id") or barn_id,
+                                                                    student_id=linked_id)
+    if not linked or is_live_record(linked):
+        return row
+    return {key: value for key, value in row.items() if key != "student_profile_id"}
 
 
 async def barn_records_age_for(db: Any, user: Dict[str, Any]) -> bool:
@@ -537,7 +986,8 @@ async def barn_records_age_for(db: Any, user: Dict[str, Any]) -> bool:
     if user.get("student_profile_id"):
         if await _find_one(db[STUDENT_PROFILE_COLLECTION], {"id": str(user["student_profile_id"])}, {"_id": 0, "id": 1}):
             return True
-    return bool(await _recorded_student_for_user(db, barn_id=str(user.get("barn_id") or ""), user_id=str(user.get("id") or "")))
+    return bool(await _recorded_student_for_user(db, barn_id=str(user.get("barn_id") or ""), user_id=str(user.get("id") or ""),
+                                                 profile_id=user.get("student_profile_id")))
 
 
 def _holds_age(row: Optional[Dict[str, Any]]) -> bool:
@@ -617,7 +1067,8 @@ async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[
     the rule that applies and the active guardians who stand in or are
     copied. Adults and unknown user ids are not listed. The recipient is
     classified from their own records in any barn (C2, FD-2026-09-20-02/03);
-    ``barn_id`` is the sender's barn, used only as a last-resort stand-in."""
+    ``barn_id`` is the barn asking, as _student_for_user reads it, and a
+    stand-in with no barn of its own takes it."""
     out: List[Dict[str, Any]] = []
     for uid in _clean_ids(user_ids):
         student = await _student_for_user(db, barn_id=barn_id, user_id=uid)
@@ -627,32 +1078,114 @@ async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[
         rule = recipient_rule_for(status)
         if rule == RULE_DIRECT:
             continue
-        links, _consents = await load_guardian_minor_authority_rows(
-            db, barn_id=student.get("barn_id") or barn_id, student_profile_ids=[student.get("id")],
-            workflow=WORKFLOW_MESSAGING,
-        )
-        # FF-04-R009: an active link is not enough; a guardian whose own
-        # account is ended, suspended or otherwise not current does not stand
-        # in or get copied. With none left, the recipient rule holds the
-        # delivery rather than reaching the minor.
-        guardians = await without_terminated_principals(db, _active_guardian_ids(links))
-        # G1 WS-E (HLF-115): a guardian who is the subject of an open protected
-        # report naming this student is not copied on messages to the student.
-        from core.safeguarding import guardian_notice_exceptions
-        excluded = await guardian_notice_exceptions(db, str(student.get("id") or ""))
-        withheld = [g for g in guardians if g in excluded]
-        item = {
-            "user_id": uid,
-            "student_profile_id": str(student.get("id") or ""),
-            "minor_status": status,
-            "rule": rule,
-            "guardian_user_ids": [g for g in guardians if g not in excluded],
-        }
-        if withheld:
-            item["guardian_notice_exception_applied"] = True
-            item["withheld_guardian_user_ids"] = withheld
-        out.append(item)
+        out.append(await _guardians_item(db, barn_id=barn_id, user_id=uid, student=student, status=status, rule=rule))
     return out
+
+
+async def _guardians_item(db: Any, *, barn_id: str, user_id: str, student: Dict[str, Any], status: str,
+                          rule: str) -> Dict[str, Any]:
+    """One person's item: their student profile and the guardians who stand in for them."""
+    links, _consents = await load_guardian_minor_authority_rows(
+        db, barn_id=student.get("barn_id") or barn_id, student_profile_ids=[student.get("id")],
+        workflow=WORKFLOW_MESSAGING,
+    )
+    # FF-04-R009: an active link is not enough; a guardian whose own
+    # account is ended, suspended or otherwise not current does not stand
+    # in or get copied. With none left, the recipient rule holds the
+    # delivery rather than reaching the minor.
+    guardians = await without_terminated_principals(db, _active_guardian_ids(links))
+    # G1 WS-E (HLF-115): a guardian who is the subject of an open protected
+    # report naming this student is not copied on messages to the student.
+    from core.safeguarding import guardian_notice_exceptions
+    excluded = await guardian_notice_exceptions(db, str(student.get("id") or ""))
+    withheld = [g for g in guardians if g in excluded]
+    item = {
+        "user_id": user_id,
+        "student_profile_id": str(student.get("id") or ""),
+        "minor_status": status,
+        "rule": rule,
+        "guardian_user_ids": [g for g in guardians if g not in excluded],
+    }
+    if withheld:
+        item["guardian_notice_exception_applied"] = True
+        item["withheld_guardian_user_ids"] = withheld
+    return item
+
+
+async def resolve_adult_wards(db: Any, *, barn_id: str, user_ids: Iterable[Any]) -> List[Dict[str, Any]]:
+    """For every user id that belongs to an adult with a guardian link to their student profile: an item shaped as
+    resolve_minor_recipients' (``rule`` direct), marked ``adult_ward``, with the guardians who stand in for them by the
+    same rules (an active link, a current account, not withheld by a protected report).
+
+    Guardian access doesn't end at 18 (the owner, 21 Dec 2026; the lead on #1672, 7907057020), so the places a guardian
+    acts or reads for a ward read this list beside the minors'. It ends once the rider takes over the billing, for each
+    guardian who then pays nothing for them (core.rider_billing.guardian_stops). Never message routing: an adult's
+    messages go to them alone. Minors, unknown ages and anyone with no link at all are not listed: an unknown age
+    stays on the minors' list.
+    A link that has ended still lists the adult, with no guardian for it, as resolve_minor_recipients lists a minor;
+    each caller then checks a guardian's own link. For people resolve_minor_recipients doesn't list: the record
+    _profile_of reads decides here, and the stricter reading of a person's other records is that function's."""
+    ids = _clean_ids(user_ids)
+    if not ids or not await _linked_to_a_guardian(db, ids):
+        return []
+    out: List[Dict[str, Any]] = []
+    for uid in ids:
+        student = await _profile_of(db, barn_id=barn_id, user_id=uid)
+        if not student or not str(student.get("id") or "").strip():
+            continue
+        status = minor_status_for_student(student)
+        if recipient_rule_for(status) != RULE_DIRECT:
+            continue
+        item = await _guardians_item(db, barn_id=barn_id, user_id=uid, student=student, status=status,
+                                     rule=RULE_DIRECT)
+        # A kept link lasts until the rider takes over the billing, and on while the guardian still pays part (the
+        # owner, 21 and 24 Dec 2026; the lead on #2233, 8028332064): core.rider_billing.guardian_stops is the one
+        # rule, asked once for each guardian. A read it can't make raises, never a yes or a no.
+        from core import rider_billing
+        student_barn = str(student.get("barn_id") or barn_id)
+        item["guardian_user_ids"] = [g for g in item["guardian_user_ids"]
+                                     if not await rider_billing.guardian_stops(db, student_barn, student, g)]
+        out.append({**item, "adult_ward": True})
+    return out
+
+
+async def _profile_of(db: Any, *, barn_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+    """The record behind a person, whatever age the account records for itself (an adult's account often holds its own
+    age and names no profile): the profile their account names, as it records it, else what the barn records keep of
+    their age in every barn (_recorded_student_for_user), where a live row's stricter age can stand on a profile."""
+    user_row = await _age_source(db, "users", {"id": user_id})
+    if user_row and user_row.get("student_profile_id"):
+        linked = await _age_source(db, STUDENT_PROFILE_COLLECTION, {"id": str(user_row["student_profile_id"])})
+        if linked:
+            return linked
+    return await _recorded_student_for_user(db, barn_id=barn_id, user_id=user_id)
+
+
+async def _linked_to_a_guardian(db: Any, user_ids: List[str]) -> bool:
+    """Whether any guardian link, in any status, names a student profile one of these people could be: the one their
+    account names, one that names them, or a rider row's. A quick test before each person's profile is resolved, so
+    the many people with no link at all cost four reads in all. Each collection is reached as _age_source reaches
+    one, so a store that has none of a kind (some test stores) simply has no such row."""
+    links = getattr(db, GUARDIAN_LINK_COLLECTION, None)
+    if links is None:
+        return False
+    profile_ids: set = set()
+    users, profiles, riders = (getattr(db, name, None) for name in ("users", STUDENT_PROFILE_COLLECTION, "riders"))
+    if users is not None:
+        profile_ids |= {str(row["student_profile_id"]) for row in await users.find(
+            {"id": {"$in": user_ids}}, {"_id": 0, "student_profile_id": 1}).to_list(len(user_ids))
+            if row.get("student_profile_id")}
+    if profiles is not None:
+        profile_ids |= {str(row["id"]) for row in await profiles.find(
+            {"$or": [{f: {"$in": user_ids}} for f in _STUDENT_USER_FIELDS]}, {"_id": 0, "id": 1}).to_list(None)
+            if row.get("id")}
+    if riders is not None:
+        profile_ids |= {str(row["student_profile_id"]) for row in await riders.find(
+            {"$or": [{f: {"$in": user_ids}} for f in _RIDER_USER_FIELDS]}, {"_id": 0, "student_profile_id": 1}
+        ).to_list(None) if row.get("student_profile_id")}
+    if not profile_ids:
+        return False
+    return await links.find_one({"student_profile_id": {"$in": sorted(profile_ids)}}, {"_id": 1}) is not None
 
 
 def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict[str, Any]], *,
@@ -1059,7 +1592,8 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
                                       actor_user: Optional[Dict[str, Any]] = None,
                                       request: Any = None, off_switches: Iterable[str] = (),
                                       requested_by: Optional[str] = None,
-                                      audit_barn_id: Optional[str] = None) -> Dict[str, Any]:
+                                      audit_barn_id: Optional[str] = None,
+                                      already_told: Iterable[Any] = ()) -> Dict[str, Any]:
     """Resolve who an email or SMS may go to, and where, before anything is
     handed to Resend or Twilio.
 
@@ -1081,8 +1615,13 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
     platform barn: the row exists only when the address is a minor's account, so filed in the provider's workspace,
     or as their own actor row (which their data export lists), it would tell them so before the owner answers (P2,
     lead 12 Nov 2026).
+
+    ``already_told``: guardians who already know what this says, because they made the decision it reports
+    (FF-24-R003). Each counts as a guardian copied for the minor's rule, so a 13 to 17 recipient is still reached,
+    but is sent nothing; the record lists them as ``guardians_already_told``, not as copies.
     """
     from core import minor_contact_restrictions as mcr  # local: avoids an import cycle
+    told = {str(t) for t in already_told or () if t}
     if channel not in DELIVERY_CHANNELS:
         raise ValueError(f"unknown delivery channel {channel!r}")
     ids = _clean_ids(recipient_user_ids)
@@ -1150,7 +1689,12 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
                             "guardian_user_ids": guardians})
             continue
         copied = []
+        told_here = []
         for g in guardians:
+            if g in told:   # already knows: counted as copied, never sent
+                copied.append(g)
+                told_here.append(g)
+                continue
             # a guardian who is already delivered counts as copied; otherwise
             # they are added on this channel if deliverable
             if await _deliver(g, AS_GUARDIAN_COPY if rule == RULE_GUARDIAN_COPY else AS_GUARDIAN_IN_PLACE, hold=False):
@@ -1158,7 +1702,8 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
         if rule == RULE_GUARDIAN_COPY:
             if copied:
                 if await _deliver(uid, AS_RECIPIENT):
-                    outcome = "delivered_with_guardian_copy"
+                    # Every guardian counted already knew (``already_told``): none was sent a copy.
+                    outcome = "delivered_guardian_already_told" if copied == told_here else "delivered_with_guardian_copy"
                 else:
                     # F-19-4: the outcome says what happened to the minor on
                     # this channel; the guardian copies still went (S1 on staging).
@@ -1168,10 +1713,12 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
                 outcome = HELD_GUARDIAN_UNDELIVERABLE
         else:  # guardian_only: under 13 or unknown age
             held.append({"user_id": uid, "reason": HELD_MINOR_RULE if copied else HELD_GUARDIAN_UNDELIVERABLE})
-            outcome = "guardians_in_place" if copied else HELD_GUARDIAN_UNDELIVERABLE
+            outcome = (("guardians_already_told" if copied == told_here else "guardians_in_place") if copied
+                       else HELD_GUARDIAN_UNDELIVERABLE)
         applied.append({"user_id": uid, "student_profile_id": sid, "minor_status": minor.get("minor_status"),
                         "rule": rule, "outcome": outcome, "guardian_user_ids": guardians,
-                        "guardian_copies": copied})
+                        "guardian_copies": [g for g in copied if g not in told_here],
+                        **({"guardians_already_told": told_here} if told_here else {})})
 
     policy = {
         "policy_version": DELIVERY_POLICY_VERSION,
@@ -1184,6 +1731,8 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
         "guardian_copies_added": [d["user_id"] for d in deliveries if d["as"] != AS_RECIPIENT],
         "guardians_copied": sorted({g for a in applied for g in (a.get("guardian_copies") or [])}),
     }
+    n_told = sum(len(a.get("guardians_already_told") or ()) for a in applied)
+    told_count = {"guardians_already_told": n_told} if n_told else {}
     if applied:  # only when a minor was involved: an adult-only delivery is not a minor-communication event
         sender = {"sender_user_id": (actor_user or {}).get("id")} if audit_barn_id else {}
         await audit.record(
@@ -1194,7 +1743,7 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
                       "recipients": len(ids), "delivered": len(deliveries), "held": len(held),
                       "guardian_copies": len(policy["guardian_copies_added"]),
                       "held_reasons": sorted({h["reason"] for h in held}),
-                      "minors": len(applied), **sender},
+                      "minors": len(applied), **sender, **told_count},
         )
     return {"deliveries": deliveries, "held": held, "policy": policy}
 

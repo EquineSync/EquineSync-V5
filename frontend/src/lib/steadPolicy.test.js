@@ -14,10 +14,14 @@ test("the flag is the only switch and it is off unless exactly true", () => {
   expect(steadAllowed(ok("dashboard_empty_state"), OFF)).toBe(false);
 });
 
-test("only the two approved surfaces, and only in a successfully loaded state", () => {
-  expect(STEAD_SURFACES).toEqual(["onboarding_completion", "dashboard_empty_state"]);
+test("only the three approved surfaces, and only in a successfully loaded state", () => {
+  expect(STEAD_SURFACES).toEqual(["onboarding_completion", "dashboard_empty_state", "chat_button"]);
   expect(steadAllowed(ok("onboarding_completion"), ON)).toBe(true);
   expect(steadAllowed(ok("dashboard_empty_state"), ON)).toBe(true);
+  expect(steadAllowed({ surface: "chat_button", route: "/horses", state: { loaded: true } }, ON)).toBe(true);
+  expect(steadAllowed({ surface: "chat_button", route: "/horses", state: {} }, ON)).toBe(false);
+  expect(steadAllowed({ surface: "chat_button", route: "/medications", state: { loaded: true } }, ON)).toBe(false);
+  expect(steadAllowed({ surface: "chat_button", route: "/horses", state: { loaded: true, unsentWrites: 1 } }, ON)).toBe(false);
   expect(steadAllowed({ ...ok("dashboard_empty_state"), surface: "help_moment" }, ON)).toBe(false);
   expect(steadAllowed({ ...ok("dashboard_empty_state"), surface: "preference_confirmation" }, ON)).toBe(false);
   expect(steadAllowed({ surface: "dashboard_empty_state", route: "/", state: {} }, ON)).toBe(false); // loaded not asserted

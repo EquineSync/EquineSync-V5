@@ -11,6 +11,14 @@ a fresh one and say so, instead of claiming a send that did not happen. Leads
 go to Attio (core/attio_leads.py); none is stored here beyond a failed post
 awaiting retry.
 
+Each lead records which consent wording the visitor agreed to, the server's
+time of the post, and the page the form was on (FF-45-R004). The wordings the
+form has shown are kept in CONSENT_VERSIONS, oldest first and never removed, so
+a page opened before new words went out still sends a version this server
+knows. A post with no version came from a page older than versions, which
+showed the first wording. A version this server does not know is refused with
+409 ``consent_wording_changed``, and the page keeps what was typed.
+
 Rate limits key on the visitor's address as Render's proxy reports it: the
 rightmost ``X-Forwarded-For`` entry is the one the proxy appended, so a client
 cannot choose its own bucket; without the header, the socket address.
@@ -39,6 +47,10 @@ TOKEN_MIN_AGE_SECONDS = 3
 TOKEN_MAX_AGE_SECONDS = 2 * 60 * 60
 POST_DEADLINE_SECONDS = 20    # a lead takes several calls to Attio; past this it is held and the visitor answered
 RECEIVED = {"received": True}
+# Every consent wording the form has shown, oldest first. Append only: an open page can still send an old one.
+# The form's CONSENT_VERSION and CONSENT_WORDS (frontend/src/components/LeadForm.jsx) are the last entry.
+CONSENT_VERSIONS = {"1": "EquineSync may contact me about a demo. See the privacy policy."}
+SOURCE_PAGES = ("/", "/pricing")     # the pages that show the form; anything else is recorded as "other"
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +87,8 @@ class LeadIn(BaseModel):
     horse_count: Optional[int] = Field(default=None, ge=0, le=10000)
     message: Optional[str] = Field(default=None, max_length=2000)
     consent: bool
+    consent_version: Optional[str] = Field(default=None, max_length=40)
+    source_page: Optional[str] = Field(default=None, max_length=200)
     form_token: str = Field(max_length=200)
     company_website: Optional[str] = Field(default=None, max_length=200)  # honeypot: people leave it empty
 
@@ -84,6 +98,15 @@ class LeadIn(BaseModel):
         if not value.strip():
             raise ValueError("Enter your name.")
         return value
+
+
+def source_page(path: Optional[str]) -> str:
+    """The page the form was on, as one of SOURCE_PAGES or "other"; a page too old to send it is "not recorded"."""
+    if path is None:
+        return "not recorded"
+    path = path.split("?", 1)[0].split("#", 1)[0]
+    path = path.rstrip("/") or "/"
+    return path if path in SOURCE_PAGES else "other"
 
 
 def _sign(issued: int) -> str:
@@ -121,7 +144,9 @@ def build_router(db) -> APIRouter:
         if not on():
             return {"enabled": False}
         background.add_task(attio_leads.flush, db)
-        return {"enabled": True, "form_token": form_token(), "roles": list(ROLES)}
+        # consent_versions also tells the page this server records the wording and the page.
+        return {"enabled": True, "form_token": form_token(), "roles": list(ROLES),
+                "consent_versions": list(CONSENT_VERSIONS)}
 
     @router.post("/public/leads", dependencies=[Depends(lead_rate_limiter)])
     async def submit_lead(body: LeadIn, background: BackgroundTasks):
@@ -137,9 +162,17 @@ def build_router(db) -> APIRouter:
             raise HTTPException(409, {"code": "form_expired", "message": "This form timed out. Please send it again."})
         if age is None or age < TOKEN_MIN_AGE_SECONDS:
             return RECEIVED  # forged, or posted the instant the page loaded: ignored
+        version = body.consent_version or next(iter(CONSENT_VERSIONS))
+        if version not in CONSENT_VERSIONS:
+            raise HTTPException(409, {"code": "consent_wording_changed",
+                                      "message": "This form has changed since the page opened. "
+                                                 "Please reload the page and send it again."})
         lead = {"name": body.name.strip(), "email": str(body.email).lower(), "phone": (body.phone or "").strip() or None,
                 "barn_name": (body.barn_name or "").strip() or None, "role": body.role,
-                "horse_count": body.horse_count, "message": (body.message or "").strip() or None}
+                "horse_count": body.horse_count, "message": (body.message or "").strip() or None,
+                # Set now, not when Attio is reached, so a held lead keeps the time the visitor agreed.
+                "consent_version": version, "consent_at": attio_leads.consent_time(),
+                "source_page": source_page(body.source_page)}
         progress: Dict[str, Any] = {}
         try:
             async with asyncio.timeout(POST_DEADLINE_SECONDS):

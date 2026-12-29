@@ -28,7 +28,7 @@ function Incident({ row }) {
     text(med.dose_expected) && `expected ${med.dose_expected}`, text(med.route)].filter(Boolean).join(" · ");
   return (
     <li className="py-3 space-y-1" data-testid={`owner-incident-${row.id}`}>
-      <p className="font-medium text-equine-ivory break-words">{text(row.title) || label(KINDS, row.type)}</p>
+      <p className="font-medium text-equine-ink break-words">{text(row.title) || label(KINDS, row.type)}</p>
       <p className="text-equine-inkMuted">
         {label(KINDS, row.type)} · {label(LEVELS, row.severity)} ·{" "}
         {happened ? <time dateTime={row.occurred_at}>{happened}</time> : <span>Time not recorded</span>}
@@ -58,7 +58,9 @@ export default function OwnerIncidentsPanel({ horseId }) {
       const { data } = await read("/incidents", { params: { horse_id: horseId } });
       if (attempt !== epoch.current) return;
       if (!Array.isArray(data)) throw new Error("not a list");
-      setState({ rows: data, hidden: false, failed: false, retrying: false });
+      // An older server ignores ?horse_id= and sends every horse's incidents (#1700 8031586656): keep this horse's.
+      const rows = data.filter((row) => row?.horse_id === horseId);
+      setState({ rows, hidden: false, failed: false, retrying: false });
     } catch (err) {
       if (attempt !== epoch.current) return;
       const status = err?.response?.status;

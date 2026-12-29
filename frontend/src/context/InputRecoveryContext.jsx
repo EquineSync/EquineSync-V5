@@ -198,7 +198,7 @@ export function InputRecoveryProvider({ children }) {
   const value = useMemo(() => ({ register, requestLeave, leaveDialogOpen, registerLeaveDialogContainer }),
     [register, requestLeave, leaveDialogOpen, registerLeaveDialogContainer]);
   const leaveDialog = dialog && <div className="fixed inset-0 z-[110] bg-black/60 flex items-center justify-center p-4">
-      <div ref={dialogRef} role="alertdialog" aria-modal="true" aria-labelledby="leave-draft-title" aria-describedby="leave-draft-description" className="w-full max-w-lg rounded-xl bg-white text-equine-ink p-5 shadow-xl" onKeyDown={(event) => {
+      <div ref={dialogRef} role="alertdialog" aria-modal="true" aria-labelledby="leave-draft-title" aria-describedby="leave-draft-description" className="w-full max-w-lg rounded-xl bg-equine-surface text-equine-ink p-5 shadow-xl" onKeyDown={(event) => {
         if (event.key === "Escape") { event.preventDefault(); stay(); }
         if (event.key === "Tab") {
           const buttons = [...event.currentTarget.querySelectorAll("button:not(:disabled)")];
@@ -208,13 +208,13 @@ export function InputRecoveryProvider({ children }) {
           else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
         }
       }}>
-        <h2 id="leave-draft-title" className="text-lg font-semibold">Keep your input</h2>
+        <h2 id="leave-draft-title" className="text-lg font-semibold">Keep Your Input</h2>
         <p id="leave-draft-description" className="mt-2 text-sm text-equine-inkMuted">{dialog.join(", ")} has input to preserve. Saving a private draft does not submit or send anything.</p>
         {error && <p role="alert" className="mt-3 text-sm text-equine-clay">{error}</p>}
         <div className="mt-4 flex flex-wrap gap-2">
-          <button disabled={busy} className="btn-primary" onClick={() => choose("save")}>Save draft</button>
-          <button disabled={busy || !submissionAvailable(pending.current?.entryId)} className="btn-secondary" onClick={() => choose("submit")}>Submit changes</button>
-          <button disabled={busy} className="btn-secondary" onClick={() => choose("delete")}>Delete draft</button>
+          <button disabled={busy} className="btn-primary" onClick={() => choose("save")}>Save Draft</button>
+          <button disabled={busy || !submissionAvailable(pending.current?.entryId)} className="btn-secondary" onClick={() => choose("submit")}>Submit Changes</button>
+          <button disabled={busy} className="btn-secondary" onClick={() => choose("delete")}>Delete Draft</button>
           <button disabled={busy} className="btn-secondary" onClick={stay}>Stay</button>
         </div>
       </div>

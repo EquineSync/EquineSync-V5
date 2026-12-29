@@ -154,7 +154,7 @@ function AdminUsersBody() {
       </div>
 
       {/* Filter bar */}
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3"
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3"
            data-testid="admin-users-filters">
         <div className="flex-1 min-w-[220px]">
           <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Search</label>
@@ -173,7 +173,7 @@ function AdminUsersBody() {
             value={role}
             onChange={(e) => { generation.current++;setCursor(0); setRole(e.target.value); }}
             data-testid="admin-users-role-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px]"
           >
             {ROLE_OPTIONS.map((o) => (<option key={o} value={o}>{o || "Any role"}</option>))}
           </select>
@@ -184,7 +184,7 @@ function AdminUsersBody() {
             value={status}
             onChange={(e) => { generation.current++;setCursor(0); setStatus(e.target.value); }}
             data-testid="admin-users-status-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px]"
           >
             {STATUS_OPTIONS.map((o) => (<option key={o} value={o}>{o ? o.replace(/_/g, " ") : "Any status"}</option>))}
           </select>
@@ -195,14 +195,14 @@ function AdminUsersBody() {
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-users-error">
           {err}
         </div>
       )}
 
       {/* Table */}
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 overflow-hidden">
         {loading && !items && (
           <div className="p-6 space-y-3" data-testid="admin-users-loading">
             {[0,1,2,3,4].map((i) => (

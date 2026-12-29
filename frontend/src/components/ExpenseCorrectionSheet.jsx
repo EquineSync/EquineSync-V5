@@ -82,7 +82,7 @@ export default function ExpenseCorrectionSheet({ record, fields, onSubmit, onClo
         <div className="sticky top-0 z-10 bg-equine-card/95 backdrop-blur-md border-b border-equine-hairline px-6 py-5 flex items-start justify-between gap-3">
           <div>
             <div className="label-eyebrow mb-1">Financial</div>
-            <h2 id="expense-correct-title" className="font-display text-2xl text-equine-ink">Correct expense</h2>
+            <h2 id="expense-correct-title" className="font-display text-2xl text-equine-ink">Correct Expense</h2>
           </div>
           <button type="button" onClick={onClose} disabled={saving} aria-label="Close" data-testid="expense-correct-close"
             className="text-equine-inkMuted hover:text-equine-ink p-1.5 rounded-md tap-44">
@@ -131,7 +131,7 @@ export default function ExpenseCorrectionSheet({ record, fields, onSubmit, onClo
           <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">
             <button type="button" onClick={onClose} disabled={saving} className="btn-secondary tap-44" data-testid="expense-correct-cancel">Cancel</button>
             <button type="submit" disabled={!ready || saving} className="btn-primary tap-44 disabled:opacity-60" data-testid="expense-correct-submit">
-              {saving ? "Saving…" : "Save correction"}
+              {saving ? "Saving…" : "Save Correction"}
             </button>
           </div>
         </form>

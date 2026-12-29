@@ -373,7 +373,7 @@ SOURCE_CHECKS: tuple[SourceCheck, ...] = (
         "frontend/src/pages/MobileReadiness.jsx",
         (
             "Limited field-recovery queue shape",
-            "Limited field recovery",
+            "Limited Field Recovery",
             "equinesync_offline_action_queue",
         ),
         "Mobile Readiness remains framed as limited field recovery, not a full offline app.",
@@ -408,7 +408,10 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
         ("frontend/src",),
         ("indexedDB", "openDB", "createObjectStore"),
         "Private encrypted draft recovery is bounded to its approved journal; no IndexedDB-backed universal domain outbox is claimed.",
-        bounded_paths=("frontend/src/lib/protectedDraftJournal.js", "frontend/src/lib/privateAttachments.js"),
+        # deviceClear.js (FF-39-R009, the lost-device clear) only deletes the app's databases and opens none;
+        # test_rf16_pwa_native_app_store_readiness pins that it never opens or creates a store.
+        bounded_paths=("frontend/src/lib/protectedDraftJournal.js", "frontend/src/lib/privateAttachments.js",
+                       "frontend/src/lib/deviceClear.js"),
     ),
     AbsenceCheck(
         "broad_conflict_review_ui",

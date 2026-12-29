@@ -58,10 +58,10 @@ test("adding an item clears the box and reads the list again; a failed answer ke
   const box = screen.getAllByLabelText("Item")[0];
   fireEvent.change(box, { target: { value: "  Heels down  " } });
   api.post.mockRejectedValueOnce({ message: "Network Error" });
-  fireEvent.click(screen.getByRole("button", { name: "Add to the list" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add to the List" }));
   expect(await screen.findByText(/We couldn't confirm this was saved/)).toBeInTheDocument();
-  await waitFor(() => expect(screen.getByRole("button", { name: "Add to the list" })).toBeEnabled());
-  fireEvent.click(screen.getByRole("button", { name: "Add to the list" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add to the List" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Add to the List" }));
   expect(await screen.findByText("Added. The family can see it.")).toBeInTheDocument();
   const [[url, one], [, two]] = api.post.mock.calls;
   expect(url).toBe("/riders/r1/practice-items");
@@ -89,11 +89,11 @@ test("an edit keeps the version it opened on: a reload under it doesn't quietly 
   fireEvent.change(first().getByLabelText("Item"), { target: { value: "My wording" } });
   serve({ ...practice, items: [{ ...practice.items[0], version: 2, text: "A manager's wording" }, practice.items[1]] });
   fireEvent.change(screen.getAllByLabelText("Item")[0], { target: { value: "Another" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add to the list" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add to the List" }));
   const moved = await screen.findByTestId("practice-moved-i1");
   expect(moved).toHaveTextContent("A manager's wording");
   expect(first().getByRole("button", { name: "Save" })).toBeDisabled();
-  fireEvent.click(first().getByRole("button", { name: "I've read it, keep my edit" }));
+  fireEvent.click(first().getByRole("button", { name: "I've Read It, Keep My Edit" }));
   fireEvent.click(first().getByRole("button", { name: "Save" }));
   await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/practice-items/i1", expect.objectContaining({ version: 2, text: "My wording" }), expect.anything()));
 });
@@ -118,7 +118,7 @@ test("an item someone else archives keeps an open edit, and says what changed", 
   fireEvent.change(first().getByLabelText("Item"), { target: { value: "My wording" } });
   serve({ ...practice, items: [{ ...practice.items[0], status: "archived", version: 2 }, practice.items[1]] });
   fireEvent.change(screen.getAllByLabelText("Item")[0], { target: { value: "Another" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add to the list" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add to the List" }));
   expect(await screen.findByTestId("practice-moved-i1")).toHaveTextContent("Two-point");
   expect(first().getByLabelText("Item")).toHaveValue("My wording");
 });
@@ -130,13 +130,13 @@ test("an open reply survives its item being archived, and a report that leaves f
   fireEvent.change(row().getByLabelText("Reply"), { target: { value: "Keep me" } });
   serve({ ...practice, items: [{ ...practice.items[0], status: "archived", version: 2 }, practice.items[1]] });
   fireEvent.change(screen.getAllByLabelText("Item")[0], { target: { value: "Another" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add to the list" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add to the List" }));
   await waitFor(() => expect(rereads()).toBe(2));
   await screen.findByText("Added. The family can see it.");
   expect(row().getByLabelText("Reply")).toHaveValue("Keep me");
   serve({ ...practice, self_reports: [] });
   fireEvent.change(screen.getAllByLabelText("Item")[0], { target: { value: "Again" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add to the list" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add to the List" }));
   await waitFor(() => expect(screen.queryByTestId("practice-report-rep1")).toBeNull());
   expect(await first().findByRole("button", { name: "Archive" })).toBeInTheDocument();
 });
@@ -170,10 +170,10 @@ test("a definite refusal starts a fresh request id", async () => {
   const box = screen.getAllByLabelText("Item")[0];
   fireEvent.change(box, { target: { value: "Heels down" } });
   api.post.mockRejectedValueOnce({ response: { status: 403, data: { detail: "Restricted." } } });
-  fireEvent.click(screen.getByRole("button", { name: "Add to the list" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add to the List" }));
   await screen.findByText("Restricted.");
-  await waitFor(() => expect(screen.getByRole("button", { name: "Add to the list" })).toBeEnabled());
-  fireEvent.click(screen.getByRole("button", { name: "Add to the list" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add to the List" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Add to the List" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[0][1].request_id).not.toBe(api.post.mock.calls[1][1].request_id);
 });
@@ -194,9 +194,9 @@ test("an open edit or reply holds back the actions that could move the item away
   fireEvent.click(first().getByRole("button", { name: "Cancel" }));
   expect(first().getByRole("button", { name: "Archive" })).toBeInTheDocument();
   fireEvent.click(first().getByRole("button", { name: "Reply" }));
-  expect(first().queryByRole("button", { name: "Move down" })).toBeNull();
+  expect(first().queryByRole("button", { name: "Move Down" })).toBeNull();
   fireEvent.click(first().getByRole("button", { name: "Cancel" }));
-  expect(first().getByRole("button", { name: "Move down" })).toBeInTheDocument();
+  expect(first().getByRole("button", { name: "Move Down" })).toBeInTheDocument();
 });
 
 test("archive and restore say what the family sees", async () => {
@@ -211,9 +211,9 @@ test("archive and restore say what the family sees", async () => {
 test("moving sends the whole list in its new order, in one request", async () => {
   serve({ ...practice, items: [...practice.items, item("i4", "Third", 4)] });
   await opened();
-  expect(first().getByRole("button", { name: "Move up" })).toBeDisabled();
-  expect(within(screen.getByTestId("practice-item-i4")).getByRole("button", { name: "Move down" })).toBeDisabled();
-  fireEvent.click(first().getByRole("button", { name: "Move down" }));
+  expect(first().getByRole("button", { name: "Move Up" })).toBeDisabled();
+  expect(within(screen.getByTestId("practice-item-i4")).getByRole("button", { name: "Move Down" })).toBeDisabled();
+  fireEvent.click(first().getByRole("button", { name: "Move Down" }));
   await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
   expect(api.put).toHaveBeenCalledWith("/riders/r1/practice-order", { item_ids: ["i2", "i1", "i4"] }, expect.anything());
   expect(api.patch).not.toHaveBeenCalled();
@@ -223,7 +223,7 @@ test("moving sends the whole list in its new order, in one request", async () =>
 test("a list that changed under a move says so and reads it again", async () => {
   await opened();
   api.put.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "item_changed", message: "This list changed. Review it again." } } } });
-  fireEvent.click(first().getByRole("button", { name: "Move down" }));
+  fireEvent.click(first().getByRole("button", { name: "Move Down" }));
   expect(await screen.findByText("This list changed. Review it again.")).toBeInTheDocument();
   await waitFor(() => expect(rereads()).toBe(2));
 });
@@ -234,7 +234,7 @@ test("a reply stays private unless the box is ticked, each time", async () => {
   fireEvent.click(row().getByRole("button", { name: "Reply" }));
   expect(row().getByLabelText("Share this reply with the family")).not.toBeChecked();
   fireEvent.change(row().getByLabelText("Reply"), { target: { value: "Shorter reins" } });
-  fireEvent.click(row().getByRole("button", { name: "Save reply" }));
+  fireEvent.click(row().getByRole("button", { name: "Save Reply" }));
   expect(await screen.findByText("Reply saved. The family can't see it.")).toBeInTheDocument();
   expect(api.put).toHaveBeenCalledWith("/practice-reports/rep1/response", expect.objectContaining({ text: "Shorter reins", shared: false }), expect.anything());
   expect(api.put.mock.calls[0][1]).not.toHaveProperty("replaces_responded_at");
@@ -245,11 +245,11 @@ test("replacing a reply names the one it replaces and doesn't carry over its sha
   await opened();
   const row = () => within(screen.getByTestId("practice-report-rep1"));
   expect(row().getByText(/the family can see this/)).toBeInTheDocument();
-  fireEvent.click(row().getByRole("button", { name: "Replace reply" }));
+  fireEvent.click(row().getByRole("button", { name: "Replace Reply" }));
   expect(row().getByLabelText("Reply")).toHaveValue("Old reply");
   expect(row().getByLabelText("Share this reply with the family")).not.toBeChecked();
   fireEvent.click(row().getByLabelText("Share this reply with the family"));
-  fireEvent.click(row().getByRole("button", { name: "Save reply" }));
+  fireEvent.click(row().getByRole("button", { name: "Save Reply" }));
   expect(await screen.findByText("Reply saved. The family can see it.")).toBeInTheDocument();
   expect(api.put).toHaveBeenCalledWith("/practice-reports/rep1/response",
     expect.objectContaining({ shared: true, replaces_responded_at: "2026-11-02T00:00:00+00:00" }), expect.anything());
@@ -262,7 +262,7 @@ test("a contact restriction on a shared reply shows the server's reason and keep
   fireEvent.change(row().getByLabelText("Reply"), { target: { value: "Well done" } });
   fireEvent.click(row().getByLabelText("Share this reply with the family"));
   api.put.mockRejectedValueOnce({ response: { status: 403, data: { detail: "A guardian has restricted contact." } } });
-  fireEvent.click(row().getByRole("button", { name: "Save reply" }));
+  fireEvent.click(row().getByRole("button", { name: "Save Reply" }));
   expect(await row().findByRole("alert")).toHaveTextContent("A guardian has restricted contact.");
   expect(row().getByLabelText("Reply")).toHaveValue("Well done");
 });
@@ -274,13 +274,13 @@ test("someone else's reply under an open form keeps the words and asks before re
   fireEvent.change(row().getByLabelText("Reply"), { target: { value: "My reply" } });
   serve({ ...practice, self_reports: [{ ...report, response: { text: "Their reply", shared: false, responded_at: "2026-11-03T00:00:00+00:00" } }] });
   api.put.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "response_changed", message: "This report already has a response." } } } });
-  fireEvent.click(row().getByRole("button", { name: "Save reply" }));
+  fireEvent.click(row().getByRole("button", { name: "Save Reply" }));
   expect(await row().findByRole("alert")).toHaveTextContent("already has a response");
   expect(await row().findByText(/Reply: Their reply/)).toBeInTheDocument();
   expect(row().getByLabelText("Reply")).toHaveValue("My reply");
-  expect(row().getByRole("button", { name: "Save reply" })).toBeDisabled();
-  fireEvent.click(row().getByRole("button", { name: "I've read the reply above, replace it" }));
-  fireEvent.click(row().getByRole("button", { name: "Save reply" }));
+  expect(row().getByRole("button", { name: "Save Reply" })).toBeDisabled();
+  fireEvent.click(row().getByRole("button", { name: "I've Read the Reply Above, Replace It" }));
+  fireEvent.click(row().getByRole("button", { name: "Save Reply" }));
   await waitFor(() => expect(api.put).toHaveBeenLastCalledWith("/practice-reports/rep1/response",
     expect.objectContaining({ replaces_responded_at: "2026-11-03T00:00:00+00:00" }), expect.anything()));
 });

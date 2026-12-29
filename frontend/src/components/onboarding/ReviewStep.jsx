@@ -64,7 +64,7 @@ const ReviewStep = ({ requestConfig }) => {
       </p>
       <div className="mb-5">
         <div className="label-eyebrow mb-1">Barn</div>
-        <div className="font-display text-2xl text-equine-ivory">{data.barn.name || "Unnamed barn"}</div>
+        <div className="font-display text-2xl text-equine-ink">{data.barn.name || "Unnamed barn"}</div>
         <div className="text-sm text-equine-inkMuted mt-0.5">
           {data.barn.facility_type} · {data.barn.address || "—"} · {data.barn.timezone_stored === false ? "Time zone not set" : data.barn.timezone}
         </div>
@@ -73,13 +73,13 @@ const ReviewStep = ({ requestConfig }) => {
         {summary.map((s) => (
           <div key={s.label} className="rounded-xl bg-equine-soft border border-equine-graphite/40 p-4">
             <div className="label-eyebrow">{s.label}</div>
-            <div className="font-display text-3xl text-equine-ivory mt-1">{s.value}</div>
+            <div className="font-display text-3xl text-equine-ink mt-1">{s.value}</div>
             <div className="text-sm text-equine-inkMuted mt-0.5">{s.hint}</div>
           </div>
         ))}
       </div>
       <div className="mt-6 p-4 rounded-xl bg-equine-steel/15 border border-equine-steel/40">
-        <div className="text-equine-ivory text-[15px] font-medium mb-1">Review your saved setup.</div>
+        <div className="text-equine-ink text-[15px] font-medium mb-1">Review your saved setup.</div>
         <div className="text-sm text-equine-inkMuted">
           These counts describe saved records. Private drafts and unresolved actions are not included. Use the setup readiness checks above before launching; saving a draft does not complete setup.
         </div>

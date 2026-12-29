@@ -108,9 +108,9 @@ test("the daily check needs a sender and shows why it paused", async () => {
   const senders = screen.getByLabelText("Senders to watch");
   expect(senders).toHaveValue("@hayco.example");
   fireEvent.change(senders, { target: { value: "" } });
-  expect(screen.getByRole("button", { name: "Turn on daily check" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Turn On Daily Check" })).toBeDisabled();
   fireEvent.change(senders, { target: { value: "@hayco.example; vet@clinic.example" } });
-  fireEvent.click(screen.getByRole("button", { name: "Turn on daily check" }));
+  fireEvent.click(screen.getByRole("button", { name: "Turn On Daily Check" }));
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/inbox/gmail/recurrence",
     { enabled: true, senders: ["@hayco.example", "vet@clinic.example"], subject_contains: null, has_attachment: true }));
 });
@@ -278,9 +278,9 @@ test("a daily check on a connection that needs reconnecting can still be turned 
     recurrence: { enabled: true, state: "paused", paused_reason: "needs_reconnect", filters: { senders: ["@hayco.example"] } } } });
   api.put.mockResolvedValue({ data: {} });
   renderAt(<InboxGmail />);
-  fireEvent.click(await screen.findByRole("button", { name: "Turn off daily check" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Turn Off Daily Check" }));
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/inbox/gmail/recurrence", expect.objectContaining({ enabled: false })));
-  expect(screen.queryByRole("button", { name: "Turn on daily check" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Turn On Daily Check" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Search Gmail" })).not.toBeInTheDocument();
 });
 
@@ -498,7 +498,7 @@ test.each([
     expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
     expect(screen.queryByRole("link", { name: /Review it in AI Assistant/ })).toBeNull();
   } else {
-    fireEvent.click(await screen.findByText("Check earlier draft receipt"));
+    fireEvent.click(await screen.findByText("Check Earlier Draft Receipt"));
     expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
     await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === read)).toHaveLength(2));
     expect(screen.queryByText(/A draft for this file was already started/)).toBeNull();

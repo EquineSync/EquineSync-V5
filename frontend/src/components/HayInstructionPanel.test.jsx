@@ -16,7 +16,7 @@ const version = (id, from, until, extra = {}) => ({ version_id: id, hay: "3.5 lb
   set_by: { id: "m1", name: "Manager One" }, ...extra });
 const row = (extra = {}) => ({ meal_id: "meal-am", meal: "morning", state: "none", current: null, scheduled: [],
   history: [], open_feedings: [], planned_until: null, can_start: false,
-  reason: { code: "create_not_open", message: "Versioned hay instructions are not available to start yet." }, ...extra });
+  reason: { code: "create_not_open", message: "Hay instructions are not available to start yet." }, ...extra });
 const feeding = (day) => ({ scheduled_at: `2026-12-${day}T13:00:00.000000Z`, local: `2026-12-${day}T07:00:00-06:00`,
   window_start: `2026-12-${day}T12:30:00.000000Z`, window_end: `2026-12-${day}T15:00:00.000000Z` });
 const previewed = (extra = {}) => ({ zone: ZONE, problems: [], can_start: true, reason: null, feedings: [feeding(22), feeding(23)],
@@ -60,14 +60,14 @@ test("what is in force, what comes next and what came before, each with who set 
   show(row({ state: "current", current: version("v2", "2026-12-20T06:00:00Z", "2026-12-25T06:00:00Z"),
     scheduled: [version("v3", "2026-12-25T06:00:00Z", "2026-12-28T06:00:00Z")],
     history: [version("v1", "2026-12-10T06:00:00Z", "2026-12-20T06:00:00Z")], open_feedings: [{}, {}],
-    reason: { code: "already_versioned", message: "This meal already has a versioned instruction." } }));
+    reason: { code: "already_versioned", message: "This meal already has a hay instruction." } }));
   expect(screen.getByTestId("hay-current-meal-am")).toHaveTextContent(
     "Now: 3.5 lb Orchard at 6:30 AM, Sun, Dec 20 to Thu, Dec 24. Set by Manager One.");
   expect(screen.getByText(/^Starts Fri, Dec 25: 3.5 lb Orchard/)).toBeInTheDocument();
   expect(screen.getByText("2 feedings still to record.")).toBeInTheDocument();
   fireEvent.click(screen.getByText("Earlier Instructions"));
   expect(screen.getByText(/^Ended Sat, Dec 19: 3.5 lb Orchard at 6:30 AM, Thu, Dec 10 to Sat, Dec 19/)).toBeVisible();
-  expect(screen.queryByText("This meal already has a versioned instruction.")).not.toBeInTheDocument();
+  expect(screen.queryByText("This meal already has a hay instruction.")).not.toBeInTheDocument();
   expect(screen.queryByTestId("hay-start-meal-am")).not.toBeInTheDocument();
 });
 

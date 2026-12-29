@@ -7,8 +7,9 @@ support_admin; see _REVIEW_ROLES below). With
 IDENTITY_FEATURES=platform_role_matrix on (FF-42-R001 H2), approving and
 rejecting are super_admin's alone.
 
-Reject = soft (role_status="rejected"); the account stays for audit/support
-history per the user's explicit choice (no hard delete).
+Approve stores role_status="active", as the portal does (FF-42-R002). Reject = soft
+(role_status="rejected"); the account stays for audit/support history per the user's
+explicit choice (no hard delete).
 """
 from __future__ import annotations
 
@@ -60,10 +61,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/review-queue/history")
     async def list_history(user=Depends(get_current_user)):
-        """Approved + rejected users (for audit / support context)."""
+        """Decided users (for audit / support context): every marketplace account a review decided, here or in the
+        portal (FF-42-R002), by when it was decided. That includes one stored as ``approved`` before this route
+        stored ``active``."""
         require_platform_role(user, *_REVIEW_ROLES)
         cursor = db.users.find(
-            {"role_status": {"$in": ["approved", "rejected"]},
+            {"review_decided_at": {"$exists": True, "$ne": None},
              "signup_source": "marketplace"},
             _SAFE_USER_PROJECTION,
         ).sort("review_decided_at", -1).limit(200)
@@ -80,8 +83,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "User not found.")
         if target.get("role_status") != "pending_review":
             raise HTTPException(409, f"User is not pending review (current: {target.get('role_status')}).")
+        # FF-42-R002: "active", as the portal's approve stores it (routes/admin_portal/users.py). The readers that check
+        # a person's own row refuse any other value (core/participant_inbox.py, core/facility_invoice_tax.py,
+        # core/ordinary_owner_messages.py), and "approved" was a value only this route wrote. The decision row and the
+        # audit row still say "approved": that is the decision, not the status.
         update = {
-            "role_status": "approved",
+            "role_status": "active",
             "review_decided_at": _now_iso(),
             "review_decided_by": user["id"],
         }

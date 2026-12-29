@@ -41,7 +41,7 @@ test.each([
   });
   render(<AiWorkflowPanel guidedMigration />);
   const note = await screen.findByTestId("migration-inbox");
-  fireEvent.click(screen.getByText("Open private workflows"));
+  fireEvent.click(screen.getByText("Open Private Workflows"));
   fireEvent.click(await screen.findByRole("button", { name: /Open Supplied migration/ }));
   await screen.findByRole("heading", { name: "Supplied migration" });
   fireEvent.click(screen.getByRole("button", { name: "Search Gmail for Feed board" }));

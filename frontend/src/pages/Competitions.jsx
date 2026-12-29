@@ -82,7 +82,7 @@ export default function Competitions() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="competitions-add">
-              <Plus className="w-4 h-4" /> Add show
+              <Plus className="w-4 h-4" /> Add Show
             </button>
           </div>
         }
@@ -113,10 +113,10 @@ export default function Competitions() {
       ) : records.length === 0 ? (
         <Empty>
           <CalendarDays strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No shows tracked</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No shows tracked</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add a competition or show entry to start the calendar.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="competitions-empty-add">
-            <Plus className="w-4 h-4" /> Add first show
+            <Plus className="w-4 h-4" /> Add First Show
           </button>
         </Empty>
       ) : (
@@ -141,8 +141,8 @@ export default function Competitions() {
                     </div>
                     <StatusPill tone={STATUS_TONE[status]}>{STATUS_LABEL[status] || status}</StatusPill>
                     <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-                      {status !== "submitted" && <button type="button" onClick={() => setStatus(record, "submitted")} className="btn-secondary text-sm py-2 px-4" title="Records that you submitted this entry yourself. EquineSync does not send it.">Mark submitted</button>}
-                      {status !== "accepted" && <button type="button" onClick={() => setStatus(record, "accepted")} className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> Mark accepted</button>}
+                      {status !== "submitted" && <button type="button" onClick={() => setStatus(record, "submitted")} className="btn-secondary text-sm py-2 px-4" title="Records that you submitted this entry yourself. EquineSync does not send it.">Mark Submitted</button>}
+                      {status !== "accepted" && <button type="button" onClick={() => setStatus(record, "accepted")} className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> Mark Accepted</button>}
                       {status !== "scratched" && <button type="button" onClick={() => setStatus(record, "scratched")} className="btn-secondary text-sm py-2 px-4">Scratch</button>}
                       <button type="button" onClick={() => archiveRecord(record)} className="text-sm text-equine-clay hover:text-equine-ink px-2">Archive</button>
                     </div>
@@ -163,7 +163,7 @@ export default function Competitions() {
         endpoint="/feature-modules/competitions/records"
         initialValues={{ entry_status: "planning" }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save show"
+        submitLabel="Save Show"
         testidPrefix="competitions-add"
         onCreated={load}
       />

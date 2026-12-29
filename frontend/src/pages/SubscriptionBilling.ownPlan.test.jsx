@@ -133,7 +133,7 @@ test.each([[true], [false]])("a plan chosen at sign-up and not paid for is calle
   expect(card).not.toHaveTextContent("You don't have a plan of your own");
   expect(screen.queryByTestId("subscription-manage-stripe-btn")).not.toBeInTheDocument();
   // The way to pay for it is on the card (its words and request are tested below, in their own block).
-  expect(screen.getByRole("button", { name: "Continue to monthly payment" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Continue to Monthly Payment" })).toBeInTheDocument();
 });
 
 test("a horse owner reading their own account keeps the page they had, with the plan-in-force note where the plan grid was", async () => {
@@ -231,14 +231,14 @@ test.each(["trainer", "service_provider", "rider"])("when a %s's own account can
 });
 
 // Inside the app a plan bought in the store may not have reached the server yet: restore stays reachable there.
-test("on the web the no-plan card has no Restore purchases", async () => {
+test("on the web the no-plan card has no Restore Purchases", async () => {
   mockUser = person("trainer");
   serve({ mine: { barn_id: "acct_owner_x", subscription: null, account: { ...OWN, in_barn: true } } });
   await show();
   expect(screen.queryByTestId("subscription-store-restore-btn")).not.toBeInTheDocument();
 });
 
-test("inside the app Restore purchases on the no-plan card runs the store restore and reloads", async () => {
+test("inside the app Restore Purchases on the no-plan card runs the store restore and reloads", async () => {
   mockNative = true;
   mockUser = person("trainer");
   restoreStorePurchases.mockResolvedValue({ restored: false });
@@ -363,7 +363,7 @@ test("when the plan itself cannot be read, a manager sees the error and nothing 
 
 test("when the plan itself cannot be read, nothing unread is shown as if it had been read", async () => {
   // The lead's review of R-1c (17 Nov 2026). With the account's billing not read, the page showed usage meters at
-  // zero, an empty "Change plan" section, and "Available after your first subscription checkout.": three statements
+  // zero, an empty "Change Plan" section, and "Available after your first subscription checkout.": three statements
   // about an account it knew nothing of. It shows the error, and none of them.
   mockUser = person("barn_manager");
   api.get.mockImplementation((path) => (path === "/subscriptions/me"
@@ -373,7 +373,7 @@ test("when the plan itself cannot be read, nothing unread is shown as if it had 
   expect(await screen.findByTestId("subscription-load-error")).toHaveTextContent("Service unavailable");
   expect(screen.queryByTestId("subscription-usage-grid")).toBeNull();
   expect(screen.queryByTestId("subscription-plan-grid")).toBeNull();
-  expect(screen.queryByText("Change plan")).toBeNull();
+  expect(screen.queryByText(/change plan/i)).toBeNull();
   expect(screen.queryByText("Available after your first subscription checkout.")).toBeNull();
 });
 
@@ -443,7 +443,7 @@ test("an expired checkout on a person's own account offers a new checkout for th
   serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "incomplete_expired" }), account: OWN } });
   await show();
   const card = screen.getByTestId("subscription-resume-card");
-  expect(card).toHaveTextContent("Your checkout expired");
+  expect(card).toHaveTextContent("Your Checkout Expired");
   expect(card).toHaveTextContent("Pick a cycle to start a new checkout for the same plan.");
   expect(card.textContent).not.toMatch(/another plan|resume|membership/i);
 });
@@ -490,7 +490,7 @@ describe("a plan chosen at sign-up and never paid for", () => {
     expect(screen.getByTestId("subscription-own-awaiting-payment")).toHaveTextContent("Trainer - No Lesson Program is not active yet");
     expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent)
       .toBe("14-day free trial, then $29 / mo. You are not charged today.");
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue to monthly payment" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue to Monthly Payment" })); });
     expect(api.post).toHaveBeenCalledTimes(1);
     // The button sends the trial its words stated, so checkout can refuse if that is no longer so.
     expect(api.post).toHaveBeenCalledWith("/subscriptions/checkout",
@@ -584,7 +584,7 @@ describe("a plan chosen at sign-up and never paid for", () => {
     await show();
     expect(screen.getByTestId("subscription-own-pay-words-annual").textContent)
       .toBe("14-day free trial, then $290 / yr. You are not charged today.");
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue to annual payment" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue to Annual Payment" })); });
     expect(api.post.mock.calls[0][1]).toMatchObject({ plan_tier_code: "trainer_no_lesson", billing_cycle: "annual" });
   });
 
@@ -721,7 +721,7 @@ describe("a plan chosen at sign-up and never paid for", () => {
 });
 
 
-// Lead, 14 Nov 2026. "Change plan" opened a second Stripe Checkout beside a plan in force, and both billed. Until the
+// Lead, 14 Nov 2026. "Change Plan" opened a second Stripe Checkout beside a plan in force, and both billed. Until the
 // founder decides how a change of plan works, the page offers no Checkout button there, and says what can be done.
 describe("a paid Stripe plan in force", () => {
   test.each(["active", "trialing", "past_due"])("with a %s plan there is no plan grid, and the note says what can be done", async (status) => {

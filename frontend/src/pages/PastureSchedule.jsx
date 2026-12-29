@@ -109,7 +109,7 @@ export default function PastureSchedule() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="pasture-add">
-              <Plus className="w-4 h-4" /> Add block
+              <Plus className="w-4 h-4" /> Add Block
             </button>
           </div>
         }
@@ -140,10 +140,10 @@ export default function PastureSchedule() {
       ) : records.length === 0 ? (
         <Empty>
           <Trees strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No pasture blocks planned</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No pasture blocks planned</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add a turnout block for a pasture or group.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="pasture-empty-add">
-            <Plus className="w-4 h-4" /> Add first block
+            <Plus className="w-4 h-4" /> Add First Block
           </button>
         </Empty>
       ) : (
@@ -194,13 +194,13 @@ export default function PastureSchedule() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add pasture block"
+        title="Add Pasture Block"
         eyebrow="Operations"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/pasture-schedule/records"
         initialValues={{ status: "planned" }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save block"
+        submitLabel="Save Block"
         testidPrefix="pasture-add"
         onCreated={load}
       />

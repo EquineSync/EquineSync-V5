@@ -10,6 +10,7 @@ switching it off deactivates that template. The engine does the rest.
 """
 from __future__ import annotations
 
+import math
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -36,6 +37,8 @@ def build_w1_hay_records(plan, plan_digest, operation, *, staged_at):
     version = {**common, "_id": plan["version_id"], "id": plan["version_id"],
                "effective_from": plan["effective_from"], "effective_until": plan["effective_until"],
                "zone": plan["zone"], "local_time": plan["local_time"],
+               "window_minutes_before": plan["window_minutes_before"],
+               "window_minutes_after": plan["window_minutes_after"],
                "source": plan["source"], "receipt_id": plan["receipt_id"], "plan_digest": plan_digest}
     binding = {**common, "_id": plan["binding_id"], "id": plan["binding_id"],
                "template_id": plan["template_id"], "state": "scheduled"}
@@ -101,16 +104,20 @@ async def meal_dtstart(db, barn_id: Optional[str], meal: Optional[str], now: Opt
     return iso(local.astimezone(timezone.utc))
 
 
+def set_amount(value: Any) -> Optional[float]:
+    """A feed amount in pounds that is set: a finite number above 0 (FF-05-R002-A). Blank is not set, and so is a 0
+    or less, which setup stored for a blank amount before 27 Dec 2026: a feeder is never told to feed 0 lb."""
+    return value if type(value) in (int, float) and math.isfinite(value) and value > 0 else None
+
+
 def ration_text(tpl: Dict[str, Any]) -> str:
     parts: List[str] = []
-    if tpl.get("hay_lbs"):
-        parts.append(f"{tpl['hay_lbs']:g} lb {tpl.get('hay_type') or 'hay'}".strip())
-    elif tpl.get("hay_type"):
-        parts.append(str(tpl["hay_type"]))
-    if tpl.get("grain_lbs"):
-        parts.append(f"{tpl['grain_lbs']:g} lb {tpl.get('grain_type') or 'grain'}".strip())
-    elif tpl.get("grain_type"):
-        parts.append(str(tpl["grain_type"]))
+    for kind in ("hay", "grain"):
+        amount, name = set_amount(tpl.get(f"{kind}_lbs")), tpl.get(f"{kind}_type")
+        if amount is not None:
+            parts.append(f"{amount:g} lb {name or kind}".strip())
+        elif name:
+            parts.append(f"{name}, amount not set")
     if tpl.get("supplements"):
         parts.append(str(tpl["supplements"]))
     return ", ".join(parts)
@@ -183,8 +190,8 @@ async def versioned_instructions(db, *, barn_id: str, links: List[Dict[str, Any]
     out = {}
     for selection in selections:
         binding = selection[w1.MARKER]
-        state, interval = w1.instruction_in_force(selection.get("intervals") or [], now)
-        if state == w1.UNREADABLE:
+        state, interval = w1.instruction_in_force(selection.get("intervals"), now)
+        if state == w1.UNREADABLE or interval is None:   # unreadable, or ended before it ever started: no hay to show
             continue
         try:
             says = w1.version_says(versions.get(interval["version_id"]), binding)
@@ -280,6 +287,8 @@ async def set_horse_meal(db, engine, *, user: Dict[str, Any], barn_id: str, hors
             if switched.matched_count == 0:
                 now_row = await db.task_templates.find_one({"id": existing["id"]}, {"_id": 0, "duplicate_of": 1})
                 raise same_work.ended_double_refusal((now_row or {}).get("duplicate_of"))
+            from core.care_lifecycle import clear_plan_deleted_stamp   # G-129: a deleted plan this brings back
+            await clear_plan_deleted_stamp(db, tenant_id=DEFAULT_TENANT_ID, barn_id=barn_id, template_id=existing["id"])
             tpl = {**existing, "active": True}
         else:
             tpl = task_template_doc(horse=horse, feed_template=feed_template, barn_id=barn_id,

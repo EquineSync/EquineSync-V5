@@ -166,7 +166,7 @@ async function submitLostExtraction() {
   await screen.findByTestId("ai-draft-source-text");
   await userEvent.type(screen.getByTestId("ai-draft-source-text"), "Synthetic source for private review");
   await userEvent.click(screen.getByTestId("ai-draft-create"));
-  await waitFor(() => expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Check extraction"));
+  await waitFor(() => expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Check Extraction"));
   return api.post.mock.calls.find(([url]) => url === "/ai/draft-jobs")[1];
 }
 
@@ -182,7 +182,7 @@ test("lost extraction response is reconciled by receipt with zero repeated paid 
   await waitFor(() => expect(screen.getByTestId("ai-draft-source-text")).toHaveValue(""));
   expect(api.get).toHaveBeenCalledWith(`/ai/draft-jobs/create-receipts/${encodeURIComponent(payload.idempotency_key)}`);
   expect(api.post).toHaveBeenCalledTimes(1);
-  expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Create draft extraction");
+  expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Create Draft Extraction");
   await userEvent.click(screen.getByTestId("ai-draft-official-save-open-inventory-draft-1"));
   expect(screen.getByTestId("ai-draft-official-save-confirm-submit-draft-1")).toBeDisabled();
 });
@@ -325,7 +325,7 @@ test.each([400, 429])("keyed image admission %s keeps the exact request and reco
   await screen.findByTestId("ai-draft-file");
   act(() => mockIntakeOptions.onRestore({ sourceType: "photo_inventory", prompt: "Keep exact image review", attachment: { source_id: "confirmed-image", status: "confirmed", name: "synthetic.png", type: "image/png", size: 100 } }));
   await userEvent.click(screen.getByTestId("ai-draft-create"));
-  await waitFor(() => expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Check extraction"));
+  await waitFor(() => expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Check Extraction"));
   const pending = mockIntakeOptions.value.pendingCreate;
   expect(pending.request_id).toBe(api.post.mock.calls[0][1].idempotency_key);
   expect(pending.source_id).toBe("confirmed-image");
@@ -362,7 +362,7 @@ test("provider timeout receipt holds the original source and request across relo
   await userEvent.clear(screen.getByTestId("ai-draft-prompt"));
   await userEvent.type(screen.getByTestId("ai-draft-prompt"), "Retain this exact review instruction");
   await userEvent.click(screen.getByTestId("ai-draft-create"));
-  await waitFor(() => expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Check extraction"));
+  await waitFor(() => expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Check Extraction"));
   const first = api.post.mock.calls[0][1];
   const saved = JSON.parse(JSON.stringify(mockIntakeOptions.value));
   expect(saved.pendingCreate.request_id).toBe(first.idempotency_key);
@@ -387,7 +387,7 @@ test("provider timeout receipt holds the original source and request across relo
   }
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(mockRecoveryComplete).not.toHaveBeenCalled();
-  expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Check extraction");
+  expect(screen.getByTestId("ai-draft-create")).toHaveTextContent("Check Extraction");
 });
 
 
@@ -478,7 +478,7 @@ test("failed current extraction leaves private historical suggestions readable w
   });
   render(<AiAutomation />);
   const history = await screen.findByTestId("ai-history-old-private");
-  await userEvent.click(within(history).getByRole("button", { name: "View historical unconfirmed draft" }));
+  await userEvent.click(within(history).getByRole("button", { name: "View Historical Unconfirmed Draft" }));
   expect(await within(history).findByText("Retained usable suggestion")).toBeInTheDocument();
   expect(within(history).getByText("Private earlier edit")).toBeInTheDocument();
   expect(history).toHaveTextContent("Read only.");

@@ -47,3 +47,16 @@ test('the tap keeps the list and the button in place while notes load, and a fai
   fireEvent.click(await screen.findByTestId('timeline-hide-notes-after-failure'));
   expect(await screen.findByTestId('timeline-show-notes')).toHaveTextContent('Show notes');
 });
+
+// G-067: a task shared with another family's horse. The server sends that there is a note, never what it says.
+const SHARED='The barn recorded a note on a task shared with other horses. Ask the barn about it.';
+test('a task shared with another family\'s horse says there is a note, with Show notes or without',async()=>{
+  api.get.mockImplementation((url)=>Promise.resolve({data:{notes_available:true,
+    items:[ev('a',{title:null},{notes_state:'shared_task'}),ev('b',{title:'Out with the grey'})]}}));
+  render(<CuratedTimeline horseId='horse'/>);
+  expect(await screen.findByText(SHARED)).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId('timeline-show-notes'));
+  await waitFor(()=>expect(api.get).toHaveBeenLastCalledWith(expect.stringContaining('&notes=1'),expect.anything()));
+  expect(await screen.findByText(SHARED)).toBeInTheDocument();
+  expect(screen.getAllByText(SHARED)).toHaveLength(1);
+});

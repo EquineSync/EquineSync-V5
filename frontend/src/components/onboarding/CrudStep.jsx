@@ -7,6 +7,16 @@ import { Field, Select } from "./FormPrimitives";
 import { CsvImportPanel } from "./RecordsStep";
 import useOperationalRecovery from "../../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
+import { isSetFeedAmount } from "../../lib/feedTaskPresentation";
+
+// FF-05-R002-A, words approved 27 Dec (card Q28 A1 and A2): each named feed reads "{amount} lb {type}" or
+// "{type}, amount not set"; an amount with no type keeps the feed's own word.
+const feedPart = (amount, name, kind) => isSetFeedAmount(amount) ? `${amount} lb ${name || kind}` : name ? `${name}, amount not set` : null;
+const feedAmountNotSet = (r) => ["hay", "grain"].some(kind => r[`${kind}_type`] && !isSetFeedAmount(r[`${kind}_lbs`]));
+const feedDisplay = (r) => {
+  const feeds = [feedPart(r.hay_lbs, r.hay_type, "hay"), feedPart(r.grain_lbs, r.grain_type, "grain")].filter(Boolean);
+  return [r.meal, ...(feeds.length ? feeds : ["no hay or grain listed"]), r.supplements].filter(Boolean).join(" · ");
+};
 
 /**
  * Generic CRUD step (Locations / Feed templates / Inventory / Schedules).
@@ -33,14 +43,16 @@ const CRUD_CONFIG = {
     fields: [
       { key: "meal", label: "Meal", kind: "select", opts: ["morning", "midday", "evening"], required: true },
       { key: "hay_type", label: "Hay type", placeholder: "Timothy / Alfalfa mix" },
-      { key: "hay_lbs", label: "Hay (lbs)", type: "number" },
+      { key: "hay_lbs", label: "Hay (lbs)", type: "number", positive: true },
       { key: "grain_type", label: "Grain type", placeholder: "Feed or supplement name" },
-      { key: "grain_lbs", label: "Grain (lbs)", type: "number" },
+      { key: "grain_lbs", label: "Grain (lbs)", type: "number", positive: true },
       { key: "supplements", label: "Supplements" },
       { key: "med_timing", label: "Medication timing" },
       { key: "instructions", label: "Instructions" },
     ],
-    display: (r) => `${r.meal} · ${r.grain_lbs || 0}lb grain · ${r.hay_lbs || 0}lb hay${r.supplements ? ` · ${r.supplements}` : ""}`,
+    display: feedDisplay,
+    keepCase: true,   // the words show as approved, so "amount not set" is not capitalised
+    note: (items) => items.some(feedAmountNotSet) ? "Feeders are told to ask a barn manager before feeding a meal whose amount is not set." : null,
   },
   inventory: {
     endpoint: "/inventory",
@@ -107,6 +119,8 @@ const CrudStep = ({ kind, onAnyChange }) => {
         catch (error) { editor.setError(error.message); return; }
       } else if (f.type === "number") {
         if (!Number.isFinite(Number(value))) { editor.setError(`${f.label} must be a number`); return; }
+        // Words approved 27 Dec (card Q28 A3); the server refuses the same, so an older app shows them too.
+        if (f.positive && Number(value) <= 0) { editor.setError(`${f.label} must be more than 0. Leave it blank if you don't know the amount yet.`); return; }
         payload[f.key] = Number(value);
       } else payload[f.key] = f.kind === "csv" ? value.split(",").map(s => s.trim()).filter(Boolean) : value;
     }
@@ -164,7 +178,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
         )}
         {items.map((it) => (
           <div key={it.id} className="flex items-center justify-between py-3 px-4 rounded-lg bg-equine-soft border border-equine-graphite/40">
-            <div className="text-[15px] text-equine-silver capitalize">{cfg.display(it)}</div>
+            <div className={`text-[15px] text-equine-inkMuted${cfg.keepCase ? "" : " capitalize"}`}>{cfg.display(it)}</div>
             <button
               disabled={editor.disabled}
               onClick={() => remove(it.id)}
@@ -176,6 +190,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
           </div>
         ))}
       </div>
+      {loaded && cfg.note?.(items) && <p className="mt-2 text-sm text-equine-inkMuted" data-testid={`${kind}-note`}>{cfg.note(items)}</p>}
     </div>
   );
 };
