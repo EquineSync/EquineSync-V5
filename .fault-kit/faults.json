@@ -1,0 +1,336 @@
+{
+ "head": "57ee8e7fb91dca47db86cd12c4148f2cf7bb332b",
+ "tests": {
+  "token": {
+   "runner": "pytest",
+   "file": "backend/tests/test_session_device_details.py",
+   "name": "test_the_switch_is_its_own_token"
+  },
+  "off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_session_device_details.py",
+   "name": "test_with_the_switch_off_a_device_row_is_as_before"
+  },
+  "full": {
+   "runner": "pytest",
+   "file": "backend/tests/test_session_device_details.py",
+   "name": "test_a_device_says_when_and_how_it_signed_in_and_when_it_signs_out_unused"
+  },
+  "order": {
+   "runner": "pytest",
+   "file": "backend/tests/test_session_device_details.py",
+   "name": "test_the_sign_in_methods_come_from_a_closed_list[amr3-shown3]"
+  },
+  "unknown": {
+   "runner": "pytest",
+   "file": "backend/tests/test_session_device_details.py",
+   "name": "test_the_sign_in_methods_come_from_a_closed_list[amr4-shown4]"
+  },
+  "notlist": {
+   "runner": "pytest",
+   "file": "backend/tests/test_session_device_details.py",
+   "name": "test_the_sign_in_methods_come_from_a_closed_list[pwd-shown5]"
+  },
+  "noclaims": {
+   "runner": "pytest",
+   "file": "backend/tests/test_session_device_details.py",
+   "name": "test_a_session_with_no_claims_says_when_its_row_began_and_names_no_method"
+  },
+  "staff": {
+   "runner": "pytest",
+   "file": "backend/tests/test_session_device_details.py",
+   "name": "test_a_platform_role_holder_is_given_no_end_time"
+  },
+  "address": {
+   "runner": "pytest",
+   "file": "backend/tests/test_session_device_details.py",
+   "name": "test_no_address_is_ever_served"
+  },
+  "j_plain": {
+   "runner": "jest",
+   "file": "src/components/SessionsCard.details.test.jsx",
+   "name": "a device the server says nothing more about reads as before"
+  },
+  "j_full": {
+   "runner": "jest",
+   "file": "src/components/SessionsCard.details.test.jsx",
+   "name": "a device says when and how it signed in, and when it signs out if it isn't used"
+  },
+  "j_google": {
+   "runner": "jest",
+   "file": "src/components/SessionsCard.details.test.jsx",
+   "name": "the methods [\"google\"] read as words"
+  },
+  "j_recovery": {
+   "runner": "jest",
+   "file": "src/components/SessionsCard.details.test.jsx",
+   "name": "the methods [\"pwd\", \"recovery\"] read as words"
+  },
+  "j_device": {
+   "runner": "jest",
+   "file": "src/components/SessionsCard.details.test.jsx",
+   "name": "the methods [\"google\", \"device\"] read as words"
+  },
+  "j_second_only": {
+   "runner": "jest",
+   "file": "src/components/SessionsCard.details.test.jsx",
+   "name": "the methods [\"otp\"] read as words"
+  },
+  "j_staff": {
+   "runner": "jest",
+   "file": "src/components/SessionsCard.details.test.jsx",
+   "name": "a device with no end date, as a platform role holder's, says nothing about signing out"
+  }
+ },
+ "controls": [
+  {
+   "id": "S1-server-comment",
+   "what": "control: a comment",
+   "file": "backend/core/lost_device.py",
+   "old": "DETAILS_FEATURE = \"session_details\"\n",
+   "new": "DETAILS_FEATURE = \"session_details\"  # a comment and nothing else\n",
+   "test": "full",
+   "expect": "passed"
+  },
+  {
+   "id": "S2-server-syntax",
+   "what": "control: a syntax break at module level, in a module the test file imports at collection",
+   "file": "backend/core/lost_device.py",
+   "old": "DETAILS_FEATURE = \"session_details\"\n",
+   "new": "DETAILS_FEATURE = \"session_details\"\n)\n",
+   "test": "full",
+   "expect": "not run"
+  },
+  {
+   "id": "S3-server-real",
+   "what": "control: a real fault (no sign-in time is served)",
+   "file": "backend/core/lost_device.py",
+   "old": "    out = {\"signed_in_at\": began, \"signed_in_with\": factors}\n",
+   "new": "    out = {\"signed_in_at\": None, \"signed_in_with\": factors}\n",
+   "test": "full",
+   "expect": "caught"
+  },
+  {
+   "id": "S5-server-broken-import",
+   "what": "control: an import that does not exist, in a module the test file imports at collection",
+   "file": "backend/core/lost_device.py",
+   "old": "import hashlib\n",
+   "new": "import hashlib\nimport _equinesync_no_such_module\n",
+   "test": "full",
+   "expect": "not run"
+  },
+  {
+   "id": "S6-server-real-import",
+   "what": "control: an import that exists",
+   "file": "backend/core/lost_device.py",
+   "old": "import hashlib\n",
+   "new": "import hashlib\nimport string  # unused\n",
+   "test": "full",
+   "expect": "passed"
+  },
+  {
+   "id": "S7-screen-real",
+   "what": "control: a real screen fault (the line never shows)",
+   "file": "frontend/src/components/SessionsCard.jsx",
+   "old": "                      {device.signed_in_at && (\n",
+   "new": "                      {false && (\n",
+   "test": "j_full",
+   "expect": "caught"
+  },
+  {
+   "id": "S8-screen-comment",
+   "what": "control: a screen comment",
+   "file": "frontend/src/components/SessionsCard.jsx",
+   "old": "// used, from what the server serves.",
+   "new": "// used, from what the server serves (unchanged).",
+   "test": "j_full",
+   "expect": "passed"
+  },
+  {
+   "id": "S4-screen-attribute",
+   "what": "control: an attribute no test reads",
+   "file": "frontend/src/components/SessionsCard.jsx",
+   "old": "data-testid={`sessions-device-details-${device.id}`}>",
+   "new": "data-testid={`sessions-device-details-${device.id}`} data-kit=\"s4\">",
+   "test": "j_full",
+   "expect": "passed"
+  },
+  {
+   "id": "S9-screen-syntax",
+   "what": "control: a syntax break at module level in SessionsCard.jsx, which the named Jest test imports",
+   "file": "frontend/src/components/SessionsCard.jsx",
+   "old": "const body = \"text-equine-inkMuted text-[15px]\";\n",
+   "new": "const body = \"text-equine-inkMuted text-[15px]\";\n)\n",
+   "test": "j_full",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "E1-switch-never-read",
+   "what": "the list never serves the details, switch on",
+   "file": "backend/core/lost_device.py",
+   "old": "    details = details_enabled()\n",
+   "new": "    details = False\n",
+   "test": "full"
+  },
+  {
+   "id": "E2-switch-ignored",
+   "what": "the list serves the details with the switch off",
+   "file": "backend/core/lost_device.py",
+   "old": "    details = details_enabled()\n",
+   "new": "    details = True\n",
+   "test": "off"
+  },
+  {
+   "id": "E3-any-token-turns-it-on",
+   "what": "another switch's token turns the details on",
+   "file": "backend/core/lost_device.py",
+   "old": "    return DETAILS_FEATURE in {part.strip().lower() for part in raw.split(\",\") if part.strip()}\n",
+   "new": "    return bool(raw.strip())\n",
+   "test": "token"
+  },
+  {
+   "id": "E4-stored-order-kept",
+   "what": "the methods keep the stored order, not the first factor first",
+   "file": "backend/core/lost_device.py",
+   "old": "    factors = [f for f in FIRST_FACTORS if f in amr] + [f for f in SECOND_FACTORS if f in amr]\n",
+   "new": "    factors = [f for f in amr if f in FIRST_FACTORS + SECOND_FACTORS]\n",
+   "test": "order"
+  },
+  {
+   "id": "E5-unknown-factor-kept",
+   "what": "a factor not on the list is served",
+   "file": "backend/core/lost_device.py",
+   "old": "    factors = [f for f in FIRST_FACTORS if f in amr] + [f for f in SECOND_FACTORS if f in amr]\n",
+   "new": "    factors = [f for f in FIRST_FACTORS if f in amr] + [f for f in amr if f not in FIRST_FACTORS]\n",
+   "test": "unknown"
+  },
+  {
+   "id": "E6-malformed-list-read",
+   "what": "a method list that isn't a list is read as one",
+   "file": "backend/core/lost_device.py",
+   "old": "    amr = claims.get(\"amr\") if isinstance(claims.get(\"amr\"), list) else []\n",
+   "new": "    amr = claims.get(\"amr\") or []\n",
+   "test": "notlist"
+  },
+  {
+   "id": "E7-auth-time-ignored",
+   "what": "the time served is the renewal's, not the sign-in's",
+   "file": "backend/core/lost_device.py",
+   "old": "    began = claims.get(\"auth_time\") if isinstance(claims.get(\"auth_time\"), str) else row.get(\"created_at\")\n",
+   "new": "    began = row.get(\"created_at\")\n",
+   "test": "full"
+  },
+  {
+   "id": "E8-no-claims-no-time",
+   "what": "a session with no claims serves no sign-in time",
+   "file": "backend/core/lost_device.py",
+   "old": "    began = claims.get(\"auth_time\") if isinstance(claims.get(\"auth_time\"), str) else row.get(\"created_at\")\n",
+   "new": "    began = claims.get(\"auth_time\")\n",
+   "test": "noclaims"
+  },
+  {
+   "id": "E9-claims-not-read",
+   "what": "the list never reads the session's claims",
+   "file": "backend/core/lost_device.py",
+   "old": "\"session_version\": 1, \"session_claims\": 1},\n",
+   "new": "\"session_version\": 1},\n",
+   "test": "full"
+  },
+  {
+   "id": "E10-staff-given-an-end",
+   "what": "a platform role holder is given an end date",
+   "file": "backend/core/lost_device.py",
+   "old": "    if not holds_platform_role(user):\n        out[\"ends_at\"] = row.get(\"expires_at\")\n",
+   "new": "    out[\"ends_at\"] = row.get(\"expires_at\")\n",
+   "test": "staff"
+  },
+  {
+   "id": "E11-nobody-given-an-end",
+   "what": "nobody is given an end date",
+   "file": "backend/core/lost_device.py",
+   "old": "    if not holds_platform_role(user):\n",
+   "new": "    if False:\n",
+   "test": "full"
+  },
+  {
+   "id": "E12-address-served",
+   "what": "a device's row serves the address it signed in from",
+   "file": "backend/core/lost_device.py",
+   "old": "\"session_version\": 1, \"session_claims\": 1},\n    ).sort(\"created_at\", -1).to_list(50)\n    details = details_enabled()\n    return [{\"id\": row[\"id\"], \"label\": device_label(row.get(\"user_agent\")), \"active_at\": row.get(\"created_at\"),\n             \"signed_in\": _signed_in(row, user), \"hint\": row[\"token_hash\"][:HINT_LENGTH],\n             **(_details(row, user) if details else {})}\n",
+   "new": "\"session_version\": 1, \"session_claims\": 1, \"ip\": 1},\n    ).sort(\"created_at\", -1).to_list(50)\n    details = details_enabled()\n    return [{\"id\": row[\"id\"], \"label\": device_label(row.get(\"user_agent\")), \"active_at\": row.get(\"created_at\"),\n             \"signed_in\": _signed_in(row, user), \"hint\": row[\"token_hash\"][:HINT_LENGTH],\n             **(_details(row, user) if details else {}), \"from\": row.get(\"ip\")}\n",
+   "test": "address"
+  },
+  {
+   "id": "F1-line-without-details",
+   "what": "a device the server says nothing more about gets a line",
+   "file": "frontend/src/components/SessionsCard.jsx",
+   "old": "                      {device.signed_in_at && (\n",
+   "new": "                      {(device.signed_in_at || true) && (\n",
+   "test": "j_plain"
+  },
+  {
+   "id": "F2-password-words",
+   "what": "the password reads in other words",
+   "file": "frontend/src/components/SessionsCard.jsx",
+   "old": "pwd: \" with a password\"",
+   "new": "pwd: \" with your password\"",
+   "test": "j_full"
+  },
+  {
+   "id": "F3-google-words",
+   "what": "Google reads in other words",
+   "file": "frontend/src/components/SessionsCard.jsx",
+   "old": "google: \" with Google\"",
+   "new": "google: \" through Google\"",
+   "test": "j_google"
+  },
+  {
+   "id": "F4-recovery-words",
+   "what": "a recovery code reads as a code",
+   "file": "frontend/src/components/SessionsCard.jsx",
+   "old": "recovery: \" and a recovery code\"",
+   "new": "recovery: \" and a code\"",
+   "test": "j_recovery"
+  },
+  {
+   "id": "F5-device-words",
+   "what": "a remembered device reads in other words",
+   "file": "frontend/src/components/SessionsCard.jsx",
+   "old": "device: \", on a remembered device\"",
+   "new": "device: \" and a remembered device\"",
+   "test": "j_device"
+  },
+  {
+   "id": "F6-second-without-first",
+   "what": "a second factor with no first still reads",
+   "file": "frontend/src/components/SessionsCard.jsx",
+   "old": "  const second = first ? factors.map((f) => SECOND_FACTOR_WORDS[f]).find(Boolean) || \"\" : \"\";\n",
+   "new": "  const second = factors.map((f) => SECOND_FACTOR_WORDS[f]).find(Boolean) || \"\";\n",
+   "test": "j_second_only"
+  },
+  {
+   "id": "F7-end-without-a-date",
+   "what": "a device with no end date says when it signs out",
+   "file": "frontend/src/components/SessionsCard.jsx",
+   "old": "  const ends = device.ends_at ?",
+   "new": "  const ends = true ?",
+   "test": "j_staff"
+  },
+  {
+   "id": "F8-end-as-date-time",
+   "what": "the end reads as a date and time, not a date",
+   "file": "frontend/src/components/SessionsCard.jsx",
+   "old": "Signs out on ${fmtDate(device.ends_at)}",
+   "new": "Signs out on ${fmtDateTime(device.ends_at)}",
+   "test": "j_full"
+  }
+ ],
+ "pytest_files": [
+  "backend/tests/test_session_device_details.py"
+ ],
+ "jest_files": [
+  "src/components/SessionsCard.details.test.jsx"
+ ]
+}
