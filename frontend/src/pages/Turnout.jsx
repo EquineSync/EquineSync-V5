@@ -253,6 +253,14 @@ const TurnoutRow = ({ task, horses, onComplete, onSkip, onCheck, syncState, read
         {!completed && !skipped && !["completed", "skipped", "cancelled"].includes(task.status) && <InstructionReviewNotices task={task} horses={horses} reviews={reviews} />}
         {gear && <p className="text-sm mt-1">Planned gear: {gear}</p>}
         {typeof payload.bring_in_instruction === "string" && <p className="text-sm">Bring-in instruction: {payload.bring_in_instruction}</p>}
+        {/* FF-09-R005 (CARE_WEATHER_CONTEXT_ENABLED; the read sends turnout_written_instructions): each horse's own
+            written instructions from its Care Ledger, as written. Context only: the app decides nothing from them. */}
+        {(Array.isArray(task.turnout_written_instructions) ? task.turnout_written_instructions : []).map(item =>
+          <div key={item.horse_id} className="text-sm mt-1" data-testid={`turnout-written-${task.id}-${item.horse_id}`}>
+            <p>{horses[item.horse_id]?.name ? `${horses[item.horse_id].name}'s care plan` : "This horse's care plan"}</p>
+            {typeof item.weather_rules === "string" && <p className="whitespace-pre-wrap">Weather rules: {item.weather_rules}</p>}
+            {typeof item.required_apparel === "string" && <p>Required apparel: {item.required_apparel}</p>}
+          </div>)}
         {task.execution?.notes && <p className="text-sm whitespace-pre-wrap">{task.execution.notes}</p>}
         {task.notes && <p className="text-sm whitespace-pre-wrap">{task.notes}</p>}
         {heldInside.map(result => <p key={result.horse_id} className="text-sm mt-1">
