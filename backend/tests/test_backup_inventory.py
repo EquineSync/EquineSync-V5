@@ -121,3 +121,6 @@ def test_the_policy_table_agrees_with_the_provider_register_on_the_database_tier
     # A restore still has to measure RPO and RTO: the table never says they are met.
     [rpo] = [line for line in table.splitlines() if line.startswith("| RPO / RTO |")]
     assert "Not yet measured" in rpo and "no restore has measured either value" in rpo
+    # ... and "not yet measured" is one of the statuses that keep readiness from being claimed.
+    [rule] = [p for p in table.split("\n\n") if p.startswith("Readiness is not claimed while any row is")]
+    assert "not yet measured" in " ".join(rule.split())
