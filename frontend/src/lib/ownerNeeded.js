@@ -2,7 +2,7 @@
 // owner is chosen. The same rule as the setup readiness list (backend/core/horse_owner_needed.py and the owner
 // fields of backend/core/leasee_grants.py), so the badge and the list never disagree.
 export const MANAGEMENT_ROLES = ["admin", "barn_owner", "barn_manager"];
-const OWNER_FIELDS = ["owner_id", "primary_owner_id", "owner_user_id"];
+export const OWNER_FIELDS = ["owner_id", "primary_owner_id", "owner_user_id"];
 const OWNER_LIST_FIELDS = ["secondary_owner_ids", "owner_user_ids"];
 
 export const horseStillHere = (h) => !h.archived_at && h.lifecycle_state !== "merged"
