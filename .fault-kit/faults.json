@@ -1,0 +1,343 @@
+{
+ "head": "b41a89f74c08af3911720d5acf7c5f6597b16801",
+ "controls": [
+  {
+   "id": "C1-screen-real",
+   "file": "frontend/src/pages/HorseTransfers.jsx",
+   "old": "(namedHorse?.id === horseId && namedHorse.name) || items[0]?.horse_name || \"one horse\"",
+   "new": "items[0]?.horse_name || (namedHorse?.id === horseId && namedHorse.name) || \"one horse\"",
+   "test": "ht_order",
+   "what": "control: a real screen fault (H2's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-screen-comment",
+   "file": "frontend/src/pages/HorseTransfers.jsx",
+   "old": "// G-181: the horse's own name, so the line names it",
+   "new": "// G-181 (unchanged): the horse's own name, so the line names it",
+   "test": "ht_named",
+   "what": "control: a screen comment",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-server-real",
+   "file": "backend/core/owner_update_email.py",
+   "old": "return f\"Updated: {name}\" if corrected else f\"New update about {name}\"",
+   "new": "return f\"Updated: {name}\" if corrected else f\"New update for {name}\"",
+   "test": "py_shapes",
+   "what": "control: a real server fault (S1's)",
+   "expect": "caught"
+  },
+  {
+   "id": "C4-server-comment",
+   "file": "backend/core/owner_update_email.py",
+   "old": "\"\"\"Titles only: the update's text is read in the app (a correction says so).\"\"\"",
+   "new": "\"\"\"Titles only (unchanged): the update's text is read in the app (a correction says so).\"\"\"",
+   "test": "py_shapes",
+   "what": "control: a server comment",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "D1",
+   "file": "frontend/src/components/OwnerDigestCard.jsx",
+   "old": "{active.payload?.owner_updates?.length > 0 && (",
+   "new": "{false && active.payload?.owner_updates?.length > 0 && (",
+   "test": "dc_only",
+   "what": "the card draws no owner updates again: an updates-only digest shows a count with nothing under it"
+  },
+  {
+   "id": "D1-count",
+   "file": "frontend/src/components/OwnerDigestCard.jsx",
+   "old": "{active.payload?.owner_updates?.length > 0 && (",
+   "new": "{false && active.payload?.owner_updates?.length > 0 && (",
+   "test": "dc_shapes",
+   "what": "the same, seen in a digest with care lines as well"
+  },
+  {
+   "id": "D2",
+   "file": "frontend/src/components/OwnerDigestCard.jsx",
+   "old": "return corrected ? `Updated: ${name}` : `New update about ${name}`;",
+   "new": "return corrected ? `New update about ${name}` : `Updated: ${name}`;",
+   "test": "dc_shapes",
+   "what": "the two title shapes are swapped"
+  },
+  {
+   "id": "D3",
+   "file": "frontend/src/components/OwnerDigestCard.jsx",
+   "old": "const title = updateTitle(item?.horse_name, Boolean(item?.corrected));",
+   "new": "const title = updateTitle(item?.horse_name, false);",
+   "test": "dc_shapes",
+   "what": "a corrected update reads as a new one"
+  },
+  {
+   "id": "D4",
+   "file": "frontend/src/components/OwnerDigestCard.jsx",
+   "old": "const name = horseName || \"your horse\";",
+   "new": "const name = horseName || \"\";",
+   "test": "dc_noname",
+   "what": "a missing name is left blank, not \"your horse\""
+  },
+  {
+   "id": "D4-py",
+   "file": "frontend/src/components/OwnerDigestCard.jsx",
+   "old": "const name = horseName || \"your horse\";",
+   "new": "const name = horseName || \"\";",
+   "test": "py_fallback",
+   "what": "the same, seen by the words test"
+  },
+  {
+   "id": "D5",
+   "file": "frontend/src/components/OwnerDigestCard.jsx",
+   "old": "`${MONTHS[at.getUTCMonth()]} ${at.getUTCDate()}`",
+   "new": "`${MONTHS[at.getMonth()]} ${at.getDate()}`",
+   "test": "dc_utc",
+   "what": "the date is the reader's local day, not the UTC day the email prints"
+  },
+  {
+   "id": "D5-py",
+   "file": "frontend/src/components/OwnerDigestCard.jsx",
+   "old": "`${MONTHS[at.getUTCMonth()]} ${at.getUTCDate()}`",
+   "new": "`${MONTHS[at.getMonth()]} ${at.getDate()}`",
+   "test": "py_date",
+   "what": "the same, seen by the words test"
+  },
+  {
+   "id": "D6",
+   "file": "frontend/src/components/OwnerDigestCard.jsx",
+   "old": "return when ? `${title} · ${when}` : title;",
+   "new": "return `${title} · ${when}`;",
+   "test": "dc_noname",
+   "what": "with no publish time the line still ends in \" · \""
+  },
+  {
+   "id": "D7",
+   "file": "frontend/src/components/OwnerDigestCard.jsx",
+   "old": "return when ? `${title} · ${when}` : title;",
+   "new": "return when ? `${title} - ${when}` : title;",
+   "test": "dc_shapes",
+   "what": "the separator differs from the email's \" · \""
+  },
+  {
+   "id": "D7-py",
+   "file": "frontend/src/components/OwnerDigestCard.jsx",
+   "old": "return when ? `${title} · ${when}` : title;",
+   "new": "return when ? `${title} - ${when}` : title;",
+   "test": "py_date",
+   "what": "the same, seen by the words test"
+  },
+  {
+   "id": "D8",
+   "file": "frontend/src/components/OwnerDigestCard.jsx",
+   "old": "\"Aug\", \"Sep\", \"Oct\"",
+   "new": "\"Aug\", \"Sept\", \"Oct\"",
+   "test": "py_date",
+   "what": "a month name differs from the email's (%b)"
+  },
+  {
+   "id": "D9",
+   "file": "frontend/src/components/OwnerDigestCard.jsx",
+   "old": "{active.payload.owner_updates.map((item, i) => (",
+   "new": "{active.payload.owner_updates.slice(0, 1).map((item, i) => (",
+   "test": "dc_shapes",
+   "what": "only the first owner update is listed"
+  },
+  {
+   "id": "D10",
+   "file": "frontend/src/components/OwnerDigestCard.jsx",
+   "old": "const when = item?.published_at ? shortUtcDay(String(item.published_at)) : \"\";",
+   "new": "const when = \"\";",
+   "test": "dc_shapes",
+   "what": "the date part is never shown"
+  },
+  {
+   "id": "S1",
+   "file": "backend/core/owner_update_email.py",
+   "old": "return f\"Updated: {name}\" if corrected else f\"New update about {name}\"",
+   "new": "return f\"Updated: {name}\" if corrected else f\"New update for {name}\"",
+   "test": "py_shapes",
+   "what": "the email's new-update title changes and the card's doesn't"
+  },
+  {
+   "id": "S2",
+   "file": "backend/core/owner_update_email.py",
+   "old": "name = horse_name or \"your horse\"",
+   "new": "name = horse_name or \"the horse\"",
+   "test": "py_fallback",
+   "what": "the email's missing-name word changes and the card's doesn't"
+  },
+  {
+   "id": "S3",
+   "file": "backend/owner_digest.py",
+   "old": "return dt.strftime(\"%b %-d\") if hasattr(dt, \"strftime\") else str(dt)",
+   "new": "return dt.strftime(\"%b %d\") if hasattr(dt, \"strftime\") else str(dt)",
+   "test": "py_date",
+   "what": "the email's day gets a leading zero and the card's doesn't"
+  },
+  {
+   "id": "S4",
+   "file": "backend/owner_digest.py",
+   "old": "(f\" · {when}\" if when else \"\")",
+   "new": "(f\" - {when}\" if when else \"\")",
+   "test": "py_date",
+   "what": "the email's separator changes and the card's doesn't"
+  },
+  {
+   "id": "H1",
+   "file": "frontend/src/pages/HorseTransfers.jsx",
+   "old": "    if (horseId) {\n",
+   "new": "    if (horseId && false) {\n",
+   "test": "ht_named",
+   "what": "the page asks for no horse: with nothing pending it says \"one horse\""
+  },
+  {
+   "id": "H2",
+   "file": "frontend/src/pages/HorseTransfers.jsx",
+   "old": "(namedHorse?.id === horseId && namedHorse.name) || items[0]?.horse_name || \"one horse\"",
+   "new": "items[0]?.horse_name || (namedHorse?.id === horseId && namedHorse.name) || \"one horse\"",
+   "test": "ht_order",
+   "what": "the first transfer's name comes before the horse's own"
+  },
+  {
+   "id": "H3",
+   "file": "frontend/src/pages/HorseTransfers.jsx",
+   "old": "if (epoch !== readEpoch.current) return;\n          setNamedHorse(",
+   "new": "setNamedHorse(",
+   "test": "ht_late",
+   "what": "a late reply for an earlier horse is kept"
+  },
+  {
+   "id": "H4",
+   "file": "frontend/src/pages/HorseTransfers.jsx",
+   "old": "(namedHorse?.id === horseId && namedHorse.name)",
+   "new": "(namedHorse?.name)",
+   "test": "ht_moved",
+   "what": "the last horse's name shows for the next horse until its own name comes back"
+  },
+  {
+   "id": "H5",
+   "file": "frontend/src/pages/HorseTransfers.jsx",
+   "old": ".catch(() => { if (epoch === readEpoch.current) setNamedHorse(null); });",
+   "new": ".catch(() => { if (epoch === readEpoch.current) setError({ text: \"Horse not found\" }); });",
+   "test": "ht_refused_none",
+   "what": "a refused horse read shows an error"
+  },
+  {
+   "id": "H5-pending",
+   "file": "frontend/src/pages/HorseTransfers.jsx",
+   "old": ".catch(() => { if (epoch === readEpoch.current) setNamedHorse(null); });",
+   "new": ".catch(() => { if (epoch === readEpoch.current) setError({ text: \"Horse not found\" }); });",
+   "test": "ht_refused_pending",
+   "what": "the same, with a transfer pending"
+  },
+  {
+   "id": "H6",
+   "file": "frontend/src/pages/HorseTransfers.jsx",
+   "old": ".catch(() => { if (epoch === readEpoch.current) setNamedHorse(null); });",
+   "new": ".catch(() => {});",
+   "test": "ht_reread",
+   "what": "a refused second read of the same horse keeps the name"
+  },
+  {
+   "id": "H7",
+   "file": "frontend/src/pages/HorseTransfers.jsx",
+   "old": "    if (horseId) {\n",
+   "new": "    if (true) {\n",
+   "test": "ht_menu",
+   "what": "opened from the menu, the page asks for a horse"
+  },
+  {
+   "id": "H8",
+   "file": "frontend/src/pages/HorseTransfers.jsx",
+   "old": "setNamedHorse(response.data?.name ? { id: horseId, name: response.data.name } : null);",
+   "new": "setNamedHorse(response.data?.horse_name ? { id: horseId, name: response.data.horse_name } : null);",
+   "test": "ht_named",
+   "what": "the name is read from a field the horse read doesn't have"
+  }
+ ],
+ "tests": {
+  "dc_shapes": {
+   "runner": "jest",
+   "file": "src/components/OwnerDigestCard.test.jsx",
+   "name": "an owner update is listed under Owner Updates in the email's words, and the count matches what's listed"
+  },
+  "dc_only": {
+   "runner": "jest",
+   "file": "src/components/OwnerDigestCard.test.jsx",
+   "name": "an updates-only digest (no care lines) lists its update instead of a count with nothing under it"
+  },
+  "dc_noname": {
+   "runner": "jest",
+   "file": "src/components/OwnerDigestCard.test.jsx",
+   "name": "with no name it says your horse, and with no publish time it has no date part"
+  },
+  "dc_utc": {
+   "runner": "jest",
+   "file": "src/components/OwnerDigestCard.test.jsx",
+   "name": "the date is the UTC day, as the email prints it, for a reader in a zone ahead of UTC"
+  },
+  "py_shapes": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_digest_card_words.py",
+   "name": "test_both_title_shapes_are_the_cards_templates"
+  },
+  "py_fallback": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_digest_card_words.py",
+   "name": "test_a_missing_name_reads_the_same_on_the_card"
+  },
+  "py_date": {
+   "runner": "pytest",
+   "file": "backend/tests/test_owner_digest_card_words.py",
+   "name": "test_the_date_part_is_the_cards"
+  },
+  "ht_named": {
+   "runner": "jest",
+   "file": "src/pages/HorseTransfers.entry.test.jsx",
+   "name": "G-181: with nothing pending, it names the horse from the horse's own read"
+  },
+  "ht_order": {
+   "runner": "jest",
+   "file": "src/pages/HorseTransfers.entry.test.jsx",
+   "name": "G-181: the horse's own name comes before the name on its first transfer"
+  },
+  "ht_refused_pending": {
+   "runner": "jest",
+   "file": "src/pages/HorseTransfers.entry.test.jsx",
+   "name": "G-181: a refused horse read shows no error and falls back, with a pending transfer"
+  },
+  "ht_refused_none": {
+   "runner": "jest",
+   "file": "src/pages/HorseTransfers.entry.test.jsx",
+   "name": "G-181: a refused horse read shows no error and falls back, with nothing pending"
+  },
+  "ht_late": {
+   "runner": "jest",
+   "file": "src/pages/HorseTransfers.entry.test.jsx",
+   "name": "G-181: a horse read for an earlier horse is dropped when it comes back late"
+  },
+  "ht_moved": {
+   "runner": "jest",
+   "file": "src/pages/HorseTransfers.entry.test.jsx",
+   "name": "G-181: moved to another horse whose name hasn't come back, the last horse's name isn't shown"
+  },
+  "ht_menu": {
+   "runner": "jest",
+   "file": "src/pages/HorseTransfers.entry.test.jsx",
+   "name": "G-181: opened from the menu, it asks for no horse"
+  },
+  "ht_reread": {
+   "runner": "jest",
+   "file": "src/pages/HorseTransfers.entry.test.jsx",
+   "name": "G-181: when the horse is read again and that read is refused, the name falls back"
+  }
+ },
+ "jest_files": [
+  "src/components/OwnerDigestCard.test.jsx",
+  "src/pages/HorseTransfers.entry.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_owner_digest_card_words.py"
+ ]
+}
