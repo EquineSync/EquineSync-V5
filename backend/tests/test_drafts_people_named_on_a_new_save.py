@@ -1,11 +1,11 @@
 """Add forms, PR 3 of 4: the people a barn-wide draft names (the lead on #1700, 18 Dec 2026, 7825164368, item 2), on
 the real app and MongoDB.
 
-Staff scheduling, time clock and handoff reports name staff; Add lesson names a rider; Add training plan names a
-trainer; a document request names a template, its subject, a countersigner and guardians. Once one of these left the
-barn (or a staff member stopped holding a staff role), opening the form answered 404 and the form was locked for
-everyone. Now each is asked only of a save that newly names it, as the horse is (PR 2): never on opening, reading,
-export or restore; each command still asks on submit.
+Staff scheduling, time clock and handoff reports name staff; Add lesson names a rider and, when the person booking
+isn't a trainer, who teaches it; Add training plan names a trainer; a document request names a template, its subject, a
+countersigner and guardians. Once one of these left the barn (or a staff member stopped holding a staff role), opening
+the form answered 404 and the form was locked for everyone. Now each is asked only of a save that newly names it, as the
+horse is (PR 2): never on opening, reading, export or restore; each command still asks on submit.
 
 What each draft holds: the person's typed words, the app's defaults (a date or time, a status, "normal", "unknown")
 and ids they picked or typed (a guardian list is typed as comma-separated ids). The staff screens add ``staff_name``,
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import secrets
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -79,6 +80,8 @@ CASES = {
                          form(lambda v: {"incoming_staff_user_id": v, "priority": "normal"})),
     "lesson-rider": ("quick_add_lesson", "rider_id", "r1", moves("riders", "r1"), "r9",
                      form(lambda v: {"rider_id": v, "duration_min": 60})),
+    "lesson-trainer": ("quick_add_lesson", "trainer_id", "t1", moves("users", "t1"), "t9",
+                       form(lambda v: {"trainer_id": v, "duration_min": 60})),
     "plan-trainer": ("quick_add_training_plans", "trainer_user_id", "t1", moves("users", "t1"), "t9",
                      form(lambda v: {"trainer_user_id": v, "status": "planned"})),
     "document-template": ("quick_add_document_request", "template_id", "tpl1", moves("document_templates", "tpl1"),
@@ -107,11 +110,11 @@ def open_form(client, adapter):
     return client.post("/api/recovery-drafts/open", headers=h(), json={"adapter": adapter})
 
 
-def save(client, opened, payload):
+def save(client, opened, payload, headers=None):
     nonce = secrets.token_bytes(12)
     aad = recovery.canonical({**opened["binding"], "revision": opened["revision"] + 1})
     cipher = AESGCM(recovery.unb64(opened["key_b64"])).encrypt(nonce, recovery.canonical(payload), aad)
-    return client.put(f"/api/recovery-drafts/{opened['draft_id']}", headers=h(), json={
+    return client.put(f"/api/recovery-drafts/{opened['draft_id']}", headers=headers or h(), json={
         "expected_revision": opened["revision"], "write_id": f"w-{secrets.token_hex(4)}",
         "nonce_b64": recovery.b64(nonce), "ciphertext_b64": recovery.b64(cipher)})
 
@@ -215,6 +218,49 @@ def test_a_trainer_names_only_themselves_on_a_training_plan(client, isolated_app
         "expected_revision": body["revision"], "write_id": "w-plan", "nonce_b64": recovery.b64(nonce),
         "ciphertext_b64": recovery.b64(cipher)})
     assert (refused.status_code, refused.json().get("detail")) == (403, UNAVAILABLE)
+
+
+@pytest.mark.parametrize("trainer, accepted", [
+    ("t1", True), ("visiting", True), ("visit-ended", False), ("not-current", False), ("s1", False), ("t9", False)])
+def test_a_lesson_draft_names_exactly_the_trainers_the_booking_accepts(
+        client, isolated_app_database, trainer, accepted):
+    """A trainer whose home is here or who visits; not one whose visit ended or who isn't current, a groom or another
+    barn's trainer. The draft's answer and the booking's are read side by side, so the two can't drift apart."""
+    db = isolated_app_database
+    seed(db)
+    db.riders.update_one({"id": "r1"}, {"$set": {"minor_status": "adult"}})
+    db.users.insert_many([person("visiting", "trainer", ELSEWHERE), person("visit-ended", "trainer", ELSEWHERE),
+                          {**person("not-current", "trainer"), "role_status": "pending_review"}])
+    db.account_memberships.insert_many([
+        {"id": f"m_{uid}", "user_id": uid, "barn_id": BARN, "account_id": BARN, "account_type": "facility",
+         "membership_status": state, "source": "invite", "role": "trainer"}
+        for uid, state in (("visiting", "active"), ("visit-ended", "ended"))])
+    kept = save(client, reopened(client, "quick_add_lesson"), {"form": {"trainer_id": trainer, "duration_min": 60}})
+    start = (datetime.now(timezone.utc) + timedelta(days=5)).isoformat()
+    booked = client.post("/api/lessons", headers=h(), json={"rider_id": "r1", "start_time": start, "duration_min": 60,
+                                                            "trainer_id": trainer})
+    assert (kept.status_code, booked.status_code) == ((200, 200) if accepted else (404, 422)), (kept.text, booked.text)
+
+
+@pytest.mark.parametrize("trainer, status", [("t1", 200), ("t2", 404)])
+def test_a_trainers_lesson_draft_names_only_themselves(client, isolated_app_database, trainer, status):
+    seed(isolated_app_database)
+    isolated_app_database.users.insert_one(person("t2", "trainer"))
+    as_t1 = {"Authorization": f"Bearer {create_token('t1', 'trainer', BARN)}"}
+    opened = client.post("/api/recovery-drafts/open", headers=as_t1, json={"adapter": "quick_add_lesson"})
+    assert opened.status_code == 200, opened.text
+    saved = save(client, opened.json(), {"form": {"trainer_id": trainer, "duration_min": 60}}, headers=as_t1)
+    assert saved.status_code == status, saved.text
+
+
+@pytest.mark.parametrize("trainer", ["t1", "__none__"], ids=["a-trainer-here", "nobody-chosen"])
+def test_a_lesson_draft_keeps_its_trainer_choice(client, isolated_app_database, trainer):
+    """Schedule Lesson holds its empty trainer choice as ``__none__``, which names nobody, so a save keeps it."""
+    seed(isolated_app_database)
+    payload = {"form": {"trainer_id": trainer, "duration_min": 60, "focus": "Canter work"}}
+    kept = save(client, reopened(client, "quick_add_lesson"), payload)
+    assert kept.status_code == 200, kept.text
+    assert snapshot(reopened(client, "quick_add_lesson")) == payload
 
 
 def test_a_template_less_request_newly_naming_someone_not_here_is_bad_input(client, isolated_app_database):

@@ -189,7 +189,7 @@ async def _stamp_trainer_identity(db, user: Dict[str, Any], doc: Dict[str, Any])
         doc["trainer_id"] = trainer["id"]
         doc["trainer_name"] = trainer.get("full_name") or trainer.get("email") or trainer["id"]
         return doc
-    doc["trainer_name"] = user.get("full_name")
+    # Nobody was chosen, so the record names no trainer: whoever makes it is not always the one who teaches it.
     return doc
 
 
@@ -2542,7 +2542,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             requested_suitability_status=body.suitability_status,
         )
         await _stamp_trainer_identity(db, user, doc)
-        doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
+        doc.update({"id": new_id(), "created_at": _iso(_now_utc()), "created_by_user_id": user.get("id")})
         stamp_barn(user, doc)
         students = await _students_for_subjects(
             user=user,
