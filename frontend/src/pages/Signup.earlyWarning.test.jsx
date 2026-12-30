@@ -191,3 +191,52 @@ test("a tab return clears the catalog warning when the server rolls back to the 
   expect(screen.queryByTestId("signup-error")).not.toBeInTheDocument();
   expect(screen.queryByTestId("signup-error-next")).not.toBeInTheDocument();
 });
+
+test("a matching catalog retires the old draft even if the next page cannot read the catalog", async () => {
+  served = B;
+  const page = open();
+  await screen.findByTestId("signup-error-next");
+  type("signup-first-name", "Ada");
+  const saved = () => window.sessionStorage.getItem(SIGNUP_KEPT_KEY);
+  expect(JSON.parse(saved())).toMatchObject({ server: B, form: { first_name: "Ada" } });
+
+  served = CURRENT;
+  comeBack();
+  await waitFor(() => expect(screen.queryByTestId("signup-error")).toBeNull());
+  expect(screen.getByTestId("signup-first-name")).toHaveValue("Ada");
+  type("signup-first-name", "Adaline");
+  expect(screen.getByTestId("signup-first-name")).toHaveValue("Adaline");
+
+  // A hard reload keeps the tab's storage, unlike an in-app unmount.
+  const atReload = saved();
+  page.unmount();
+  if (atReload !== null) window.sessionStorage.setItem(SIGNUP_KEPT_KEY, atReload);
+  api.get.mockRejectedValueOnce(new Error("Catalog unavailable"));
+  await act(async () => { open(); });
+  expect(catalogReads()).toBe(3);
+  expect(api.post).not.toHaveBeenCalled();
+  expect({
+    savedBeforeReload: atReload,
+    firstName: screen.getByTestId("signup-first-name").value,
+    warning: screen.queryByTestId("signup-error")?.textContent,
+  }).toEqual({ savedBeforeReload: null, firstName: "", warning: undefined });
+});
+
+test.each([
+  ["a refusal", C],
+  ["a page ahead of the server", { terms_version: "2000-01-01", privacy_version: "2000-01-02" }],
+])("a matching catalog preserves the draft kept for %s", async (_reason, pair) => {
+  api.post.mockRejectedValueOnce({ response: { data: { detail: { code: "legal_versions_changed", ...pair } } } });
+  open();
+  await waitFor(() => expect(catalogReads()).toBe(1));
+  fillAccountForm();
+  fireEvent.click(screen.getByTestId("signup-step-next"));
+  await waitFor(() => expect(keptPair()).toEqual(pair));
+
+  comeBack();
+  await act(async () => {});
+  expect(catalogReads()).toBe(2);
+  expect(keptPair()).toEqual(pair);
+  expect(screen.getByTestId("signup-error")).toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
