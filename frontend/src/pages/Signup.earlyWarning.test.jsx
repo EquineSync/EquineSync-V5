@@ -173,3 +173,21 @@ test("successful signup after mixed version warnings leaves the draft cleared", 
   expect(api.post.mock.calls.filter(([url]) => url === "/auth/signup")).toHaveLength(2);
   expect(window.sessionStorage.getItem(SIGNUP_KEPT_KEY)).toBeNull();
 });
+
+test("a tab return clears the catalog warning when the server rolls back to the displayed pair", async () => {
+  served = B;
+  open();
+  expect(await screen.findByTestId("signup-error-next")).toHaveAttribute("href", PAGE);
+  expect(screen.getByTestId("signup-error")).toBeInTheDocument();
+  expect(screen.queryByTestId("signup-birthdate")).not.toBeInTheDocument();
+  type("signup-first-name", "Ada");
+
+  api.get.mockResolvedValueOnce({ data: { ...catalog(CURRENT).data, birthdate_required: true } });
+  comeBack();
+  await screen.findByTestId("signup-birthdate");
+  expect(catalogReads()).toBe(2);
+  expect(screen.getByTestId("signup-first-name")).toHaveValue("Ada");
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.queryByTestId("signup-error")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("signup-error-next")).not.toBeInTheDocument();
+});

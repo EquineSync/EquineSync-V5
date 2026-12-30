@@ -558,6 +558,8 @@ export default function Signup() {
                 && previous.server.privacy_version === server.privacy_version) return previous;
               return { server };
             });
+          } else if (pageShows(server)) {
+            setUnconfirmed(null);
           }
         })
         .catch(() => {});
