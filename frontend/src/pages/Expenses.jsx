@@ -52,6 +52,7 @@ function ScopedExpenses() {
   const archiveOpener = useRef(null);
   const refreshButton = useRef(null);
   const [correcting, setCorrecting] = useState(null);
+  const correctionOpener = useRef(null);
 
   const request = useRef(0);
   const exporting = useRef(false);
@@ -353,7 +354,10 @@ function ScopedExpenses() {
                       </a>
                     ) : <span className="text-sm text-equine-inkMuted">No receipt</span>}
                     {(correctionsEnabled || carriesCorrectionState(record)) && (
-                      <button type="button" onClick={() => setCorrecting(record)} className="text-sm text-equine-navy hover:underline" data-testid={`expense-correct-${record.id}`}>
+                      <button type="button" onClick={(event) => {
+                        correctionOpener.current = event.currentTarget;
+                        setCorrecting(record);
+                      }} className="text-sm text-equine-navy hover:underline" data-testid={`expense-correct-${record.id}`}>
                         Correct
                       </button>
                     )}
@@ -375,7 +379,10 @@ function ScopedExpenses() {
           record={correcting}
           fields={ADD_FIELDS}
           onSubmit={(payload) => correctRecord(correcting, payload)}
-          onClose={() => setCorrecting(null)}
+          onClose={() => {
+            setCorrecting(null);
+            if (correctionOpener.current?.isConnected) correctionOpener.current.focus();
+          }}
           onReload={() => { setCorrecting(null); load(); }}
         />
       )}
