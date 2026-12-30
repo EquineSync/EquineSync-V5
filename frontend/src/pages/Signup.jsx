@@ -516,7 +516,7 @@ export default function Signup() {
   useEffect(() => forgetKept, []);
   const keeping = nativeShell ? null : refused || unconfirmed || ahead;
   useEffect(() => {
-    if (keeping) keepTyped(pagePath, keeping.server, form, profile);
+    if (keeping && !created.current) keepTyped(pagePath, keeping.server, form, profile);
   }, [keeping, pagePath, form, profile]);
   // The page's own errors (a missing password, unticked boxes, the server's answer) come first; with none, the warning.
   const versionsWords = nativeShell ? LEGAL_VERSIONS_CHANGED_IN_APP : LEGAL_VERSIONS_CHANGED_ON_WEB;
@@ -552,7 +552,13 @@ export default function Signup() {
           lastApplied = sequence;
           setBirthdateRequired(r?.data?.birthdate_required === true);
           const server = serverVersionsOf(r?.data);
-          if (pageBehind(server)) setUnconfirmed({ server });
+          if (pageBehind(server)) {
+            setUnconfirmed((previous) => {
+              if (previous?.server?.terms_version === server.terms_version
+                && previous.server.privacy_version === server.privacy_version) return previous;
+              return { server };
+            });
+          }
         })
         .catch(() => {});
     };
