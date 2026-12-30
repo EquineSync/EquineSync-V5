@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams, Link } from "react-router-dom";
 import { GUARDIAN_SIGNUP, selfSignupRefusal } from "../lib/signupBirthdate";
 import { useAuth } from "../context/AuthContext";
@@ -491,6 +491,8 @@ export default function Signup() {
   const pagePath = `${here.pathname}${here.search}`;
   const [refused, setRefused] = useState(() => (refusalHolds() ? refusedHere : null));
   const [unconfirmed, setUnconfirmed] = useState(null);
+  // Set once the account is created: the page can stay for the membership step, and nothing on it warns again.
+  const created = useRef(false);
   const [ahead, setAhead] = useState(null);
   const [keptNote, setKeptNote] = useState(null);       // which note: "current" or "password"
   useEffect(() => {
@@ -514,7 +516,7 @@ export default function Signup() {
   useEffect(() => forgetKept, []);
   const keeping = nativeShell ? null : refused || unconfirmed || ahead;
   useEffect(() => {
-    if (keeping) keepTyped(pagePath, keeping.server, form, profile);
+    if (keeping && !created.current) keepTyped(pagePath, keeping.server, form, profile);
   }, [keeping, pagePath, form, profile]);
   // The page's own errors (a missing password, unticked boxes, the server's answer) come first; with none, the warning.
   const versionsWords = nativeShell ? LEGAL_VERSIONS_CHANGED_IN_APP : LEGAL_VERSIONS_CHANGED_ON_WEB;
@@ -538,16 +540,30 @@ export default function Signup() {
     // FF-02-R009 (IDENTITY_FEATURES=account_terms): the catalog names the pair sign-up checks. A page that shows an older
     // version says so now, as a page reloaded after a refusal does (`unconfirmed`), and the server still checks at
     // submit. Read again when the tab comes back into view, so a tab left open across a version change hears of it.
-    const read = () => Promise.resolve().then(() => api.get("/auth/signup/profile-types"))
-      .then((r) => {
-        if (!alive) return;
-        setBirthdateRequired(r?.data?.birthdate_required === true);
-        const server = serverVersionsOf(r?.data);
-        if (pageBehind(server)) setUnconfirmed((shown) => shown || { server });
-      })
-      .catch(() => {});
+    // Each read is numbered: the latest pair the server names is the one kept (a reload is judged against it), and a
+    // success can supersede an earlier success, but a failed refresh supplies no new state. None warns after creation.
+    let started = 0;
+    let lastApplied = 0;
+    const read = () => {
+      const sequence = ++started;
+      return Promise.resolve().then(() => api.get("/auth/signup/profile-types"))
+        .then((r) => {
+          if (!alive || sequence < lastApplied || created.current) return;
+          lastApplied = sequence;
+          setBirthdateRequired(r?.data?.birthdate_required === true);
+          const server = serverVersionsOf(r?.data);
+          if (pageBehind(server)) {
+            setUnconfirmed((previous) => {
+              if (previous?.server?.terms_version === server.terms_version
+                && previous.server.privacy_version === server.privacy_version) return previous;
+              return { server };
+            });
+          }
+        })
+        .catch(() => {});
+    };
     read();
-    const back = () => { if (document.visibilityState === "visible") read(); };
+    const back = () => { if (document.visibilityState === "visible" && !created.current) read(); };
     document.addEventListener("visibilitychange", back);
     return () => { alive = false; document.removeEventListener("visibilitychange", back); };
   }, []);
@@ -637,6 +653,7 @@ export default function Signup() {
         birthdate: form.birthdate || null,
       };
       const { data } = await api.post("/auth/signup", payload);
+      created.current = true;
       setUnconfirmed(null);
       forgetKept();
       if (data.pending_verification) {
