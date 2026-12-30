@@ -511,10 +511,13 @@ export default function Signup() {
     // Once, on arrival: the entry is removed as it is read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  // Leaving sign-up within the app forgets what was kept. A reload unloads the page without unmounting it, so the
-  // entry is still there for the reload it was kept for.
-  useEffect(() => forgetKept, []);
   const keeping = nativeShell ? null : refused || unconfirmed || ahead;
+  // Drop the draft on in-app departure or when the last reason to keep it clears.
+  // A hard reload unloads the page without running this cleanup.
+  const keepForReload = Boolean(keeping);
+  useEffect(() => {
+    if (keepForReload) return forgetKept;
+  }, [keepForReload]);
   useEffect(() => {
     if (keeping && !created.current) keepTyped(pagePath, keeping.server, form, profile);
   }, [keeping, pagePath, form, profile]);
