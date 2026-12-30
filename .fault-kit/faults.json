@@ -1,0 +1,200 @@
+{
+  "head": "e5a56b078eb0e8ab6c7f9fd5d08eb5262935b354",
+  "tests": {
+    "ja_ahead": {
+      "runner": "jest",
+      "file": "src/pages/AcceptInvite.earlyWarning.test.jsx",
+      "name": "a try-later answer gives way to the warning and its reload once the server has moved past the page"
+    },
+    "ja_kept": {
+      "runner": "jest",
+      "file": "src/pages/AcceptInvite.earlyWarning.test.jsx",
+      "name": "a send that fails for another reason leaves the warning and its reload"
+    },
+    "js_created": {
+      "runner": "jest",
+      "file": "src/pages/Signup.earlyWarning.test.jsx",
+      "name": "once the account is created, a tab that comes back says nothing and keeps nothing"
+    },
+    "js_latest": {
+      "runner": "jest",
+      "file": "src/pages/Signup.earlyWarning.test.jsx",
+      "name": "the pair kept for a reload is the latest the server named"
+    },
+    "js_order": {
+      "runner": "jest",
+      "file": "src/pages/Signup.earlyWarning.test.jsx",
+      "name": "a read that comes back after a later one is ignored"
+    },
+    "ja_inflight": {
+      "runner": "jest",
+      "file": "src/pages/AcceptInvite.earlyWarning.test.jsx",
+      "name": "a verification already in flight cannot replace a later try-later refusal"
+    },
+    "js_refresh_failure": {
+      "runner": "jest",
+      "file": "src/pages/Signup.earlyWarning.test.jsx",
+      "name": "an earlier catalog success survives a refresh failure arriving before it"
+    },
+    "js_equal_expiry": {
+      "runner": "jest",
+      "file": "src/pages/Signup.earlyWarning.test.jsx",
+      "name": "an unchanged catalog pair on tab return preserves the original draft expiry"
+    },
+    "js_cleared_after_success": {
+      "runner": "jest",
+      "file": "src/pages/Signup.earlyWarning.test.jsx",
+      "name": "successful signup after mixed version warnings leaves the draft cleared"
+    }
+  },
+  "controls": [
+    {
+      "id": "S7-screen-real",
+      "what": "control: a real screen fault (the reload goes to the wrong address)",
+      "file": "frontend/src/pages/AcceptInvite.jsx",
+      "old": "          : { words: LEGAL_VERSIONS_CHANGED_ON_WEB, next: `/accept-invite?token=${encodeURIComponent(token)}`, early: true }));\n",
+      "new": "          : { words: LEGAL_VERSIONS_CHANGED_ON_WEB, next: `/accept-invite?link=${encodeURIComponent(token)}`, early: true }));\n",
+      "test": "ja_kept",
+      "expect": "caught"
+    },
+    {
+      "id": "S8-screen-comment",
+      "what": "control: a screen comment",
+      "file": "frontend/src/pages/AcceptInvite.jsx",
+      "old": "      // A send clears the last answer's words, not the early warning:",
+      "new": "      // A send clears the last answer's words (unchanged), not the early warning:",
+      "test": "ja_kept",
+      "expect": "passed"
+    },
+    {
+      "id": "S4-screen-attribute",
+      "what": "control: an attribute no test reads",
+      "file": "frontend/src/pages/AcceptInvite.jsx",
+      "old": "role=\"alert\" data-testid=\"accept-terms-error\">",
+      "new": "role=\"alert\" data-testid=\"accept-terms-error\" data-kit=\"s4\">",
+      "test": "ja_kept",
+      "expect": "passed"
+    },
+    {
+      "id": "S9-screen-syntax",
+      "what": "control: a syntax break at module level in AcceptInvite.jsx, which the named Jest test imports",
+      "file": "frontend/src/pages/AcceptInvite.jsx",
+      "old": "import { Link, useNavigate, useSearchParams } from \"react-router-dom\";\n",
+      "new": "import { Link, useNavigate, useSearchParams } from \"react-router-dom\";\n)\n",
+      "test": "ja_kept",
+      "expect": "not run"
+    },
+    {
+      "id": "S10-signup-syntax",
+      "what": "control: a syntax break at module level in Signup.jsx, which the other named Jest test imports",
+      "file": "frontend/src/pages/Signup.jsx",
+      "old": "export const SIGNUP_KEPT_KEY = \"equinesync.signup.kept\";\n",
+      "new": "export const SIGNUP_KEPT_KEY = \"equinesync.signup.kept\";\n)\n",
+      "test": "js_latest",
+      "expect": "not run"
+    }
+  ],
+  "faults": [
+    {
+      "id": "W1-ahead-kept",
+      "what": "a try-later answer stays after the server moves past the page, with no reload (as at main)",
+      "file": "frontend/src/pages/AcceptInvite.jsx",
+      "old": "      setTermsError((shown) => (shown && !shown.ahead ? shown\n",
+      "new": "      setTermsError((shown) => (shown ? shown\n",
+      "test": "ja_ahead"
+    },
+    {
+      "id": "W2-ahead-unmarked",
+      "what": "the try-later answer isn't marked, so the warning can't replace it",
+      "file": "frontend/src/pages/AcceptInvite.jsx",
+      "old": "        setTermsError({ words: nativeShell ? LEGAL_VERSIONS_AHEAD_IN_APP : LEGAL_VERSIONS_AHEAD_ON_WEB, ahead: true });\n",
+      "new": "        setTermsError({ words: nativeShell ? LEGAL_VERSIONS_AHEAD_IN_APP : LEGAL_VERSIONS_AHEAD_ON_WEB });\n",
+      "test": "ja_ahead"
+    },
+    {
+      "id": "W3-send-clears",
+      "what": "a send clears the early warning, and a failure for another reason leaves none (as at main)",
+      "file": "frontend/src/pages/AcceptInvite.jsx",
+      "old": "      setTermsError((shown) => (shown?.early ? shown : null));\n",
+      "new": "      setTermsError(null);\n",
+      "test": "ja_kept"
+    },
+    {
+      "id": "W4-web-unmarked",
+      "what": "the web warning isn't marked early, so a send clears it",
+      "file": "frontend/src/pages/AcceptInvite.jsx",
+      "old": "          : { words: LEGAL_VERSIONS_CHANGED_ON_WEB, next: `/accept-invite?token=${encodeURIComponent(token)}`, early: true }));\n",
+      "new": "          : { words: LEGAL_VERSIONS_CHANGED_ON_WEB, next: `/accept-invite?token=${encodeURIComponent(token)}` }));\n",
+      "test": "ja_kept"
+    },
+    {
+      "id": "W5-never-created",
+      "what": "the account's creation isn't recorded, so the membership step warns again (as at main)",
+      "file": "frontend/src/pages/Signup.jsx",
+      "old": "      created.current = true;\n",
+      "new": "      created.current = created.current;\n",
+      "test": "js_created"
+    },
+    {
+      "id": "W6-reads-after-creation",
+      "what": "a tab that comes back after the account is created reads again",
+      "file": "frontend/src/pages/Signup.jsx",
+      "old": "    const back = () => { if (document.visibilityState === \"visible\" && !created.current) read(); };\n",
+      "new": "    const back = () => { if (document.visibilityState === \"visible\") read(); };\n",
+      "test": "js_created"
+    },
+    {
+      "id": "W7-first-pair-kept",
+      "what": "the first behind pair is kept for the reload, not the latest (as at main)",
+      "file": "frontend/src/pages/Signup.jsx",
+      "old": "          if (pageBehind(server)) {\n            setUnconfirmed((previous) => {\n              if (previous?.server?.terms_version === server.terms_version\n                && previous.server.privacy_version === server.privacy_version) return previous;\n              return { server };\n            });\n          }\n",
+      "new": "          if (pageBehind(server)) setUnconfirmed((shown) => shown || { server });\n",
+      "test": "js_latest"
+    },
+    {
+      "id": "W8-order-ignored",
+      "what": "a read that comes back after a later one overwrites it",
+      "file": "frontend/src/pages/Signup.jsx",
+      "old": "          if (!alive || sequence < lastApplied || created.current) return;\n",
+      "new": "          if (!alive || created.current) return;\n",
+      "test": "js_order"
+    },
+    {
+      "id": "W9-inflight-invite",
+      "what": "verification begun before an acceptance refusal replaces the newer try-later message",
+      "file": "frontend/src/pages/AcceptInvite.jsx",
+      "old": "      if (!current || refusalsAtRead !== aheadRefusals.current || !pageBehind(serverVersionsOf(data))) return;\n",
+      "new": "      if (!current || !pageBehind(serverVersionsOf(data))) return;\n",
+      "test": "ja_inflight"
+    },
+    {
+      "id": "W10-failed-refresh",
+      "what": "starting a later catalog read discards an earlier valid catalog even when the refresh fails",
+      "file": "frontend/src/pages/Signup.jsx",
+      "old": "          if (!alive || sequence < lastApplied || created.current) return;\n",
+      "new": "          if (!alive || sequence !== started || created.current) return;\n",
+      "test": "js_refresh_failure"
+    },
+    {
+      "id": "W11-equal-pair-renews-draft",
+      "what": "An identical catalog pair creates a new warning object and renews the saved draft.",
+      "file": "frontend/src/pages/Signup.jsx",
+      "old": "              if (previous?.server?.terms_version === server.terms_version\n                && previous.server.privacy_version === server.privacy_version) return previous;\n",
+      "new": "              if (previous?.server?.terms_version === server.terms_version\n                && previous.server.privacy_version === server.privacy_version) return { server };\n",
+      "test": "js_equal_expiry"
+    },
+    {
+      "id": "W12-draft-after-success",
+      "what": "A remaining version warning can persist the draft again after successful signup.",
+      "file": "frontend/src/pages/Signup.jsx",
+      "old": "    if (keeping && !created.current) keepTyped(pagePath, keeping.server, form, profile);\n",
+      "new": "    if (keeping) keepTyped(pagePath, keeping.server, form, profile);\n",
+      "test": "js_cleared_after_success"
+    }
+  ],
+  "pytest_files": [],
+  "jest_files": [
+    "src/pages/AcceptInvite.earlyWarning.test.jsx",
+    "src/pages/Signup.earlyWarning.test.jsx"
+  ]
+}
