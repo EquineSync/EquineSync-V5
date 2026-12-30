@@ -74,7 +74,16 @@ async function runTab() {
 }
 
 if (!isMainThread) {
-  await runTab();
+  // A pending Node LockManager request alone does not keep a worker alive.
+  // Keep its event loop available until the tab finishes or the existing test deadline expires.
+  let deadline;
+  try {
+    await Promise.race([runTab(), new Promise((_, reject) => {
+      deadline = setTimeout(() => reject(new Error("tab did not finish publication")), 20000);
+    })]);
+  } finally {
+    clearTimeout(deadline);
+  }
 } else {
   test("overlapping seal attempts preserve the first envelope and the intervening genuine refusal", {timeout: 20000}, async () => {
     const dir = mkdtempSync(join(tmpdir(), "daily-check-publication-"));
