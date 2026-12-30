@@ -7,7 +7,7 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import Signup, { SIGNUP_KEPT_KEY, __forgetRefusalForTests } from "./Signup";
+import Signup, { SIGNUP_KEPT_KEY, SIGNUP_KEPT_MAX_AGE_MS, __forgetRefusalForTests } from "./Signup";
 import { api } from "../lib/api";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 
@@ -46,9 +46,7 @@ const comeBack = () => act(() => {
 });
 const keptPair = () => JSON.parse(window.sessionStorage.getItem(SIGNUP_KEPT_KEY) || "null")?.server;
 
-test("once the account is created, a tab that comes back says nothing and keeps nothing", async () => {
-  open();
-  await waitFor(() => expect(catalogReads()).toBe(1));
+function fillAccountForm() {
   type("signup-first-name", "Ada");
   type("signup-last-name", "Lovelace");
   type("signup-email", "ada@example.test");
@@ -61,6 +59,12 @@ test("once the account is created, a tab that comes back says nothing and keeps 
   type("signup-profile-horse_relationship", "owner");
   fireEvent.click(screen.getByTestId("signup-accept-terms"));
   fireEvent.click(screen.getByTestId("signup-accept-privacy"));
+}
+
+test("once the account is created, a tab that comes back says nothing and keeps nothing", async () => {
+  open();
+  await waitFor(() => expect(catalogReads()).toBe(1));
+  fillAccountForm();
   fireEvent.click(screen.getByTestId("signup-step-next"));
   await screen.findByTestId("signup-step-membership");
   served = B;
@@ -125,4 +129,47 @@ test.each(["before", "after"])("an earlier catalog success survives a refresh fa
   expect(screen.getByTestId("signup-error-next")).toHaveAttribute("href", PAGE);
   expect(keptPair()).toEqual(B);
   expect(api.post).not.toHaveBeenCalled();
+});
+
+test("an unchanged catalog pair on tab return preserves the original draft expiry", async () => {
+  const start = Date.now();
+  const clock = jest.spyOn(Date, "now").mockReturnValue(start);
+  try {
+    served = B;
+    open();
+    await waitFor(() => expect(keptPair()).toEqual(B));
+    type("signup-first-name", "Ada");
+    const snapshot = () => JSON.parse(window.sessionStorage.getItem(SIGNUP_KEPT_KEY));
+    expect(snapshot().form.first_name).toBe("Ada");
+    expect(snapshot().saved_at).toBe(start);
+    clock.mockReturnValue(start + SIGNUP_KEPT_MAX_AGE_MS - 1);
+    comeBack();
+    await act(async () => {});
+    expect(catalogReads()).toBe(2);
+    expect(snapshot().saved_at).toBe(start);
+    // A real edit still updates the draft.
+    type("signup-first-name", "Adaline");
+    expect(snapshot().form.first_name).toBe("Adaline");
+    expect(snapshot().saved_at).toBe(start + SIGNUP_KEPT_MAX_AGE_MS - 1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("successful signup after mixed version warnings leaves the draft cleared", async () => {
+  const older = { terms_version: "2000-01-01", privacy_version: "2000-01-02" };
+  api.post.mockRejectedValueOnce({ response: { data: { detail: { code: "legal_versions_changed", ...older } } } });
+  open();
+  await waitFor(() => expect(catalogReads()).toBe(1));
+  fillAccountForm();
+  fireEvent.click(screen.getByTestId("signup-step-next"));
+  await waitFor(() => expect(keptPair()).toEqual(older));
+  served = B;
+  comeBack();
+  await waitFor(() => expect(keptPair()).toEqual(B));
+  fireEvent.click(screen.getByTestId("signup-step-next"));
+  await screen.findByTestId("signup-step-membership");
+  await act(async () => {});
+  expect(api.post.mock.calls.filter(([url]) => url === "/auth/signup")).toHaveLength(2);
+  expect(window.sessionStorage.getItem(SIGNUP_KEPT_KEY)).toBeNull();
 });
