@@ -2,12 +2,16 @@
 
 Behind FINANCE_FEATURES=export_provenance. Off, the export is exactly today's.
 """
+import asyncio
 from datetime import datetime, timezone
 
+import httpx
 import pytest
+from fastapi import FastAPI
 
 from core import accounting_export_provenance as provenance
-from test_backlog_financial_boundary import call, expense, invoice
+from routes.backlog import build_router
+from test_backlog_financial_boundary import DB, call, expense, invoice
 
 PATH = "/integrations/quickbooks/export"
 EXTRA = set(provenance.COLUMNS)
@@ -209,3 +213,39 @@ def test_a_minor_is_refused_before_any_read(monkeypatch):
     monkeypatch.setenv("FINANCE_FEATURES", "export_provenance")
     response, db = call(PATH, method="POST", body={}, age="minor_13_to_17", forbid_finance=True)
     assert response.status_code == 403 and "barns" not in db.reads
+
+
+def test_second_client_change_requires_fresh_accounting_review(monkeypatch):
+    switch(monkeypatch, True)
+    db = DB(rows_with(expenses=[expense("feed-a")], invoices=[]))
+
+    async def user():
+        return {"id": "actor", "barn_id": "barn-a", "role": "barn_manager", "minor_status": "adult"}
+
+    app = FastAPI()
+    app.include_router(build_router(db=db, get_current_user=user, new_id=lambda: "audit-one"), prefix="/api")
+
+    async def check():
+        path = f"/api{PATH}"
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://isolated") as manager:
+            async with httpx.AsyncClient(transport=transport, base_url="http://isolated") as other_session:
+                original = await manager.get(path + "/preview")
+                assert original.status_code == 200
+                assert original.json()["unmapped_items"] == []
+                db.rows["expenses"].append(uncategorized("added-by-other-session"))
+                latest = await other_session.get(path + "/preview")
+                assert latest.status_code == 200
+                refused = await manager.post(path, json={"reviewed_mapping": original.json()})
+                assert refused.status_code == 409
+                assert refused.json()["detail"] == {"code": "accounting_mapping_changed", "preview": latest.json()}
+                assert latest.json()["unmapped_items"] == [{
+                    "source": "expense", "transaction_id": "added-by-other-session", "reason": provenance.UNMAPPED_REASON,
+                }]
+                assert db.writes == []
+                exported = await manager.post(path, json={"reviewed_mapping": latest.json()})
+                assert exported.status_code == 200
+                assert by_id(exported.json(), "added-by-other-session")["account_mapping"] == "unmapped"
+                assert [event["action"] for _, event in db.writes] == ["quickbooks_export_requested"]
+
+    asyncio.run(check())

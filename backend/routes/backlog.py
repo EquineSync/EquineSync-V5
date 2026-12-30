@@ -293,9 +293,24 @@ class CalendarExportIn(BaseModel):
     sources: List[str] = Field(default_factory=list)
 
 
+class QuickBooksMappingPreview(BaseModel):
+    mapping_version: str
+    mapping_preview: List[Dict[str, str]]
+    unmapped_items: List[Dict[str, Any]]
+
+    def review_basis(self):
+        # Ties in transaction dates may change the display order between reads.
+        return (
+            self.mapping_version,
+            sorted(json.dumps(rule, sort_keys=True) for rule in self.mapping_preview),
+            sorted(json.dumps(item, sort_keys=True) for item in self.unmapped_items),
+        )
+
+
 class QuickBooksExportIn(BaseModel):
     include_expenses: bool = True
     include_invoices: bool = True
+    reviewed_mapping: Optional[QuickBooksMappingPreview] = None
 
 
 class PushPreviewIn(BaseModel):
@@ -3210,7 +3225,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if not _export_provenance_on():
             raise HTTPException(404, "Accounting mapping preview is unavailable.")
         manifest = await quickbooks_manifest(QuickBooksExportIn(), user, provenance_on=True)
-        return {key: manifest[key] for key in ("mapping_version", "mapping_preview", "unmapped_items")}
+        return QuickBooksMappingPreview.model_validate(manifest)
 
     @router.post(
         "/integrations/quickbooks/export",
@@ -3219,7 +3234,17 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     async def export_quickbooks(body: QuickBooksExportIn, user=Depends(get_current_user)):
         from core.financial_report_projection import require_financial_read
         require_financial_read(user)
-        manifest = await quickbooks_manifest(body, user, provenance_on=_export_provenance_on())
+        provenance_on = _export_provenance_on()
+        if body.reviewed_mapping is not None and not provenance_on:
+            raise HTTPException(409, "Accounting mappings are unavailable. Refresh before exporting.")
+        manifest = await quickbooks_manifest(body, user, provenance_on=provenance_on)
+        if body.reviewed_mapping is not None:
+            current_preview = QuickBooksMappingPreview.model_validate(manifest)
+            if current_preview.review_basis() != body.reviewed_mapping.review_basis():
+                raise HTTPException(409, detail={
+                    "code": "accounting_mapping_changed",
+                    "preview": current_preview.model_dump(),
+                })
         await write_audit(
             action="quickbooks_export_requested",
             user=user,

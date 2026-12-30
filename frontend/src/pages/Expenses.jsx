@@ -118,6 +118,9 @@ function ScopedExpenses() {
   }, [expenseReport]);
   const expensePositions = useMemo(() => new Map((Array.isArray(expenseReport?.expense_rows) ? expenseReport.expense_rows : []).filter(row => row && typeof row === "object").map(row => [row.id, row])), [expenseReport]);
 
+  const isMappingPreview = (data) => Boolean(data?.mapping_version &&
+    Array.isArray(data.mapping_preview) && Array.isArray(data.unmapped_items));
+
   const exportQuickBooks = async () => {
     if (!permitted || locked || loading || error || exporting.current) return;
     const current = capture(); exporting.current = true;
@@ -128,7 +131,7 @@ function ScopedExpenses() {
       if (needsPreview) {
         const { data } = await api.get("/integrations/quickbooks/export/preview", requestConfig);
         if (!current() || sequence !== request.current) return;
-        if (!Array.isArray(data?.mapping_preview) || !Array.isArray(data?.unmapped_items) || !data.mapping_version) {
+        if (!isMappingPreview(data)) {
           throw new Error("Incomplete accounting mapping preview");
         }
         setMappingPreview(data);
@@ -137,6 +140,7 @@ function ScopedExpenses() {
       const r = await api.post("/integrations/quickbooks/export", {
         include_expenses: true,
         include_invoices: true,
+        ...(mappingPreview && { reviewed_mapping: mappingPreview }),
       }, requestConfig);
       if (!current()) return;
       const manifest = r.data;
@@ -153,8 +157,16 @@ function ScopedExpenses() {
       a.click();
       URL.revokeObjectURL(url);
       toast.success("CSV export prepared for download");
-    } catch {
-      if (current()) toast.error(needsPreview ? "Could not load accounting mappings." : "Could not prepare CSV export");
+    } catch (error) {
+      if (!current() || sequence !== request.current) return;
+      const detail = error.response?.data?.detail;
+      if (error.response?.status === 409 && detail?.code === "accounting_mapping_changed" &&
+          isMappingPreview(detail.preview)) {
+        setMappingPreview(detail.preview);
+        toast.error("Accounting mappings changed. Review them before exporting.");
+        return;
+      }
+      toast.error(needsPreview ? "Could not load accounting mappings." : "Could not prepare CSV export");
     } finally {
       if (current()) { exporting.current = false; setExportingQuickBooks(false); }
     }

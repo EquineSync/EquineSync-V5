@@ -249,3 +249,28 @@ test("manager reviews accounting rules and each unknown expense before requestin
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
 });
+
+test("changed unmapped items require another review before CSV download", async () => {
+  const original = {mapping_version: "manual-csv-v1", mapping_preview: [], unmapped_items: []};
+  const changed = {...original, unmapped_items: [
+    {source: "expense", transaction_id: "added-expense", reason: "No category is recorded."},
+  ]};
+  api.get.mockImplementation(async (path) => ({data: path === "/feature-modules/expenses"
+    ? {records: [], export_preview_enabled: true} : original}));
+  api.post.mockRejectedValueOnce({response: {status: 409, data: {detail: {
+    code: "accounting_mapping_changed", preview: changed,
+  }}}}).mockResolvedValueOnce({data: {filename: "synthetic.csv", row_count: 1, columns: [], rows: [],
+    ...changed}});
+  render(<MemoryRouter><Expenses /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", {name: "Review mappings"}));
+  expect(await screen.findByText("No unmapped items.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", {name: "Export CSV"}));
+  expect(await screen.findByText("expense · added-expense · No category is recorded.")).toBeVisible();
+  expect(api.post.mock.calls[0][1].reviewed_mapping).toEqual(original);
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name: "Export CSV"}));
+  expect(await screen.findByTestId("quickbooks-unmapped")).toBeVisible();
+  expect(api.post.mock.calls[1][1].reviewed_mapping).toEqual(changed);
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+});
