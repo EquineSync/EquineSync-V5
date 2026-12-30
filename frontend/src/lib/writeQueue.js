@@ -335,21 +335,32 @@ async function prepareStoredTask(id, context) {
         throw Object.assign(new Error(UNSAVED_TASK), { unreadable: true });
       }
       const sealed = await context.protection.seal(item);
-      if (currentContext !== context) return;
-      // Only statuses up to the first seal can come from an older tab that read the original command.
-      if (openedOnlyStatus(sealed)) sealed.sealedAfter = Math.max(0, ...records(context).map(row => row.order || 0));
-      // Another tab may have sealed or dismissed this command while we waited for its key.
-      // Reuse the winning envelope and its cutoff, even if a later legacy refusal has arrived.
-      const current = JSON.parse(target.getItem(record.key));
-      if (!current || current.item.protectedBody) {
-        context.protection.forget(sealed);
-        if (current && await context.protection.unlock(current.item)) opened = true;
-        continue;
+      // The origin lock spans the final read, cutoff selection, write and readback.
+      // Key fetches and encryption can proceed independently in different tabs.
+      const publish = () => {
+        if (currentContext !== context) return null;
+        const current = JSON.parse(target.getItem(record.key));
+        if (!current || current.item.protectedBody) return current?.item;
+        if (openedOnlyStatus(sealed)) sealed.sealedAfter = Math.max(0, ...records(context).map(row => row.order || 0));
+        const {key, ...original} = record;
+        const serialized = JSON.stringify({...original, item: sealed});
+        target.setItem(key, serialized);
+        if (target.getItem(key) !== serialized) throw new Error(UNSAVED_TASK);
+        return sealed;
+      };
+      let winner;
+      try {
+        if (openedOnlyStatus(sealed)) {
+          const locks = globalThis.navigator?.locks;
+          if (!locks) throw new Error(UNSAVED_TASK);
+          winner = await locks.request(record.key, publish);
+        } else {
+          winner = publish();
+        }
+      } finally {
+        if (winner !== sealed) context.protection.forget(sealed);
       }
-      const {key, ...original} = record;
-      const serialized = JSON.stringify({...original, item: sealed});
-      target.setItem(key, serialized);
-      if (target.getItem(key) !== serialized) throw new Error(UNSAVED_TASK);
+      if (winner && winner !== sealed && currentContext === context && await context.protection.unlock(winner)) opened = true;
     }
   }
   return opened;

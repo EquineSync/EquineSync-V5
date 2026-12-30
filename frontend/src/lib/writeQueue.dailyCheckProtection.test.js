@@ -13,6 +13,11 @@ globalThis.TextEncoder = TextEncoder;
 globalThis.TextDecoder = TextDecoder;
 import * as wq from "./writeQueue";
 
+// jsdom supplies storage but no origin lock manager. Exercise the native Node 24
+// lock implementation also used by the two-worker publication regression.
+beforeAll(() => Object.defineProperty(navigator, "locks", {value: require("node:worker_threads").locks, configurable: true}));
+afterAll(() => { delete navigator.locks; });
+
 let store;
 let openKey;
 const storageAdapter = () => ({
