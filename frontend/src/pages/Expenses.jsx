@@ -148,7 +148,10 @@ function ScopedExpenses() {
       setMappingPreview(null);
       setQuickBooksManifest(manifest);
       const columns = manifest.columns || [];
-      const rows = (manifest.rows || []).map((row) => columns.map((column) => csvCell(row[column])).join(","));
+      const rows = (manifest.rows || []).map((row) => columns.map((column) => {
+        const value = column === "transaction_id" ? row.transaction_id_text ?? row[column] : row[column];
+        return csvCell(value);
+      }).join(","));
       const csv = [columns.join(","), ...rows].join("\n");
       const blob = new Blob([csv], { type: manifest.content_type || "text/csv;charset=utf-8" });
       const url = URL.createObjectURL(blob);

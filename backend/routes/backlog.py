@@ -3268,6 +3268,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     "code": "accounting_mapping_changed",
                     "preview": current_preview.model_dump(),
                 })
+        if "reviewed_mapping" in body.model_fields_set:
+            for row in manifest["rows"]:
+                identity = row["transaction_id"]
+                if isinstance(identity, (int, float)) and not isinstance(identity, bool):
+                    row["transaction_id_text"] = format(Decimal(str(identity)), "f")
         await write_audit(
             action="quickbooks_export_requested",
             user=user,

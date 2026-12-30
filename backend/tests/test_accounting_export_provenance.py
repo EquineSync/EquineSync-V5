@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 import httpx
 import pytest
+from bson.int64 import Int64
 from fastapi import FastAPI
 
 from core import accounting_export_provenance as provenance
@@ -267,7 +268,7 @@ def test_current_expenses_client_must_preview_if_provenance_was_enabled_after_lo
     assert [row["action"] for _, row in legacy_db.writes] == ["quickbooks_export_requested"]
 
 
-@pytest.mark.parametrize("identity,encoded", [(7.0, "7.0"), (9007199254740993, "9007199254740993")])
+@pytest.mark.parametrize("identity,encoded", [(7.0, "7.0"), (Int64(9007199254740993), "9007199254740993")])
 def test_review_uses_lossless_text_for_legacy_numeric_expense_ids(monkeypatch, identity, encoded):
     switch(monkeypatch, True)
     rows = rows_with(expenses=[uncategorized(identity)], invoices=[])
@@ -281,8 +282,12 @@ def test_review_uses_lossless_text_for_legacy_numeric_expense_ids(monkeypatch, i
     assert preview_db.writes == []
     exported, db = call(PATH, method="POST", body={"reviewed_mapping": preview}, rows=rows)
     assert exported.status_code == 200
-    actual_id = exported.json()["rows"][0]["transaction_id"]
-    assert actual_id == identity and type(actual_id) is type(identity)
+    [row] = exported.json()["rows"]
+    assert row["transaction_id"] == identity
+    assert type(row["transaction_id"]) is (float if isinstance(identity, float) else int)
+    assert row["transaction_id_text"] == encoded
+    legacy, _ = call(PATH, method="POST", body={}, rows=rows)
+    assert "transaction_id_text" not in legacy.json()["rows"][0]
     assert [row["action"] for _, row in db.writes] == ["quickbooks_export_requested"]
 
 

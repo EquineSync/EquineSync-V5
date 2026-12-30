@@ -327,3 +327,26 @@ test("unavailable accounting mappings require Refresh before download", async ()
   expect(api.post.mock.calls[1][1].reviewed_mapping).toBeNull();
   expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
 });
+
+test("CSV keeps the exact legacy numeric expense ID through the browser response", async () => {
+  const preview = {mapping_version: "manual-csv-v1", mapping_preview: [], unmapped_items: [
+    {source: "expense", transaction_id: "9007199254740993", transaction_id_encoding: "json", reason: "No category."},
+  ]};
+  api.get.mockImplementation(async (path) => ({data: path === "/feature-modules/expenses"
+    ? {records: [], export_preview_enabled: true} : preview}));
+  const manifest = JSON.parse(`{"filename":"synthetic.csv","row_count":2,"columns":["source","transaction_id"],
+    "rows":[{"source":"expense","transaction_id":9007199254740993,"transaction_id_text":"9007199254740993"},
+    {"source":"expense","transaction_id":7.0,"transaction_id_text":"7.0"}]}`);
+  api.post.mockResolvedValue({data: manifest});
+  render(<MemoryRouter><Expenses /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", {name: "Review mappings"}));
+  expect(await screen.findByText("expense · 9007199254740993 · No category.")).toBeVisible();
+  expect(api.post).not.toHaveBeenCalled();
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name: "Export CSV"}));
+  expect(await screen.findByTestId("quickbooks-export-manifest")).toBeVisible();
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+  const blob = URL.createObjectURL.mock.calls[0][0];
+  expect(await readCsvBlob(blob)).toBe('source,transaction_id\n"expense","9007199254740993"\n"expense","7.0"');
+});
