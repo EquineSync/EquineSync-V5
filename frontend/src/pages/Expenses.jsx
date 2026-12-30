@@ -140,7 +140,7 @@ function ScopedExpenses() {
       const r = await api.post("/integrations/quickbooks/export", {
         include_expenses: true,
         include_invoices: true,
-        ...(mappingPreview && { reviewed_mapping: mappingPreview }),
+        reviewed_mapping: mappingPreview,
       }, requestConfig);
       if (!current()) return;
       const manifest = r.data;
@@ -162,6 +162,7 @@ function ScopedExpenses() {
       const detail = error.response?.data?.detail;
       if (error.response?.status === 409 && detail?.code === "accounting_mapping_changed" &&
           isMappingPreview(detail.preview)) {
+        setPreviewEnabled(true);
         setMappingPreview(detail.preview);
         toast.error("Accounting mappings changed. Review them before exporting.");
         return;

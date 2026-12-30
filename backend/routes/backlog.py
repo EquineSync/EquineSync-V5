@@ -3238,9 +3238,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if body.reviewed_mapping is not None and not provenance_on:
             raise HTTPException(409, "Accounting mappings are unavailable. Refresh before exporting.")
         manifest = await quickbooks_manifest(body, user, provenance_on=provenance_on)
-        if body.reviewed_mapping is not None:
+        # Omission is the existing API contract. Explicit null comes from an
+        # Expenses page that has no preview to confirm yet.
+        if provenance_on and "reviewed_mapping" in body.model_fields_set:
             current_preview = QuickBooksMappingPreview.model_validate(manifest)
-            if current_preview.review_basis() != body.reviewed_mapping.review_basis():
+            if body.reviewed_mapping is None or current_preview.review_basis() != body.reviewed_mapping.review_basis():
                 raise HTTPException(409, detail={
                     "code": "accounting_mapping_changed",
                     "preview": current_preview.model_dump(),

@@ -249,3 +249,18 @@ def test_second_client_change_requires_fresh_accounting_review(monkeypatch):
                 assert [event["action"] for _, event in db.writes] == ["quickbooks_export_requested"]
 
     asyncio.run(check())
+
+
+def test_current_expenses_client_must_preview_if_provenance_was_enabled_after_load(monkeypatch):
+    switch(monkeypatch, True)
+    rows = rows_with(expenses=[uncategorized("newly-visible")], invoices=[])
+    response, db = call(PATH, method="POST", body={"reviewed_mapping": None}, rows=rows)
+    assert response.status_code == 409
+    current = response.json()["detail"]
+    assert current["code"] == "accounting_mapping_changed"
+    assert current["preview"]["unmapped_items"][0]["transaction_id"] == "newly-visible"
+    assert db.writes == []
+    # Older API clients omit the field and retain their ordinary export.
+    legacy, legacy_db = call(PATH, method="POST", body={}, rows=rows)
+    assert legacy.status_code == 200
+    assert [row["action"] for _, row in legacy_db.writes] == ["quickbooks_export_requested"]

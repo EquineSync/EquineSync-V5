@@ -137,7 +137,7 @@ test("CSV action preserves exact manifest download and describes manual preparat
  fireEvent.click(await screen.findByTestId("export-quickbooks"));
  const manifest=await screen.findByTestId("quickbooks-export-manifest");
  expect(api.post).toHaveBeenCalledTimes(1);
- expect(api.post).toHaveBeenCalledWith("/integrations/quickbooks/export",{include_expenses:true,include_invoices:true},{_expectedUser:"manager-a",_expectedBarn:"barn-a"});
+ expect(api.post).toHaveBeenCalledWith("/integrations/quickbooks/export",{include_expenses:true,include_invoices:true,reviewed_mapping:null},{_expectedUser:"manager-a",_expectedBarn:"barn-a"});
  expect(manifest).toHaveTextContent("Latest CSV Export");expect(manifest).toHaveTextContent("CSV ready");
  expect(manifest).not.toHaveTextContent("Latest QuickBooks export");
  expect(manifest).toHaveTextContent("Expense · USD: $25.00");
@@ -272,5 +272,26 @@ test("changed unmapped items require another review before CSV download", async 
   fireEvent.click(screen.getByRole("button", {name: "Export CSV"}));
   expect(await screen.findByTestId("quickbooks-unmapped")).toBeVisible();
   expect(api.post.mock.calls[1][1].reviewed_mapping).toEqual(changed);
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+});
+
+test("a page opened with preview off still reviews when the server enables it", async () => {
+  const preview = {mapping_version: "manual-csv-v1", mapping_preview: [], unmapped_items: [
+    {source: "expense", transaction_id: "newly-visible", reason: "No category is recorded."},
+  ]};
+  api.post.mockRejectedValueOnce({response: {status: 409, data: {detail: {
+    code: "accounting_mapping_changed", preview,
+  }}}}).mockResolvedValueOnce({data: {filename: "synthetic.csv", row_count: 1, columns: [], rows: [],
+    ...preview}});
+  render(<MemoryRouter><Expenses /></MemoryRouter>);
+  const button = await screen.findByRole("button", {name: "Export CSV"});
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  expect(api.post.mock.calls[0][1].reviewed_mapping).toBeNull();
+  expect(await screen.findByText("expense · newly-visible · No category is recorded.")).toBeVisible();
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name: "Export CSV"}));
+  expect(await screen.findByTestId("quickbooks-unmapped")).toBeVisible();
+  expect(api.post.mock.calls[1][1].reviewed_mapping).toEqual(preview);
   expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
 });
