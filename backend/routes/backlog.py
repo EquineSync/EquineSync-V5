@@ -298,6 +298,24 @@ class QuickBooksMappingPreview(BaseModel):
     mapping_preview: List[Dict[str, str]]
     unmapped_items: List[Dict[str, Any]]
 
+    @classmethod
+    def from_manifest(cls, manifest):
+        # Preserve typed legacy IDs through JavaScript's JSON number conversion.
+        # Only the review projection is encoded. CSV rows keep the source ID.
+        items = []
+        for item in manifest["unmapped_items"]:
+            identity = item["transaction_id"]
+            if isinstance(identity, str):
+                items.append(item)
+            else:
+                items.append({
+                    **item,
+                    "transaction_id": json.dumps(identity, sort_keys=True, ensure_ascii=False),
+                    "transaction_id_encoding": "json",
+                })
+        return cls(mapping_version=manifest["mapping_version"], mapping_preview=manifest["mapping_preview"],
+                   unmapped_items=items)
+
     def review_basis(self):
         # Ties in transaction dates may change the display order between reads.
         return (
@@ -3225,7 +3243,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if not _export_provenance_on():
             raise HTTPException(404, "Accounting mapping preview is unavailable.")
         manifest = await quickbooks_manifest(QuickBooksExportIn(), user, provenance_on=True)
-        return QuickBooksMappingPreview.model_validate(manifest)
+        return QuickBooksMappingPreview.from_manifest(manifest)
 
     @router.post(
         "/integrations/quickbooks/export",
@@ -3236,12 +3254,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         require_financial_read(user)
         provenance_on = _export_provenance_on()
         if body.reviewed_mapping is not None and not provenance_on:
-            raise HTTPException(409, "Accounting mappings are unavailable. Refresh before exporting.")
+            raise HTTPException(409, detail={
+                "code": "accounting_mapping_unavailable",
+                "message": "Accounting mappings are unavailable. Refresh before exporting.",
+            })
         manifest = await quickbooks_manifest(body, user, provenance_on=provenance_on)
         # Omission is the existing API contract. Explicit null comes from an
         # Expenses page that has no preview to confirm yet.
         if provenance_on and "reviewed_mapping" in body.model_fields_set:
-            current_preview = QuickBooksMappingPreview.model_validate(manifest)
+            current_preview = QuickBooksMappingPreview.from_manifest(manifest)
             if body.reviewed_mapping is None or current_preview.review_basis() != body.reviewed_mapping.review_basis():
                 raise HTTPException(409, detail={
                     "code": "accounting_mapping_changed",

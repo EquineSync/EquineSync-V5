@@ -295,3 +295,35 @@ test("a page opened with preview off still reviews when the server enables it", 
   expect(api.post.mock.calls[1][1].reviewed_mapping).toEqual(preview);
   expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
 });
+
+test("unavailable accounting mappings require Refresh before download", async () => {
+  const preview = JSON.parse(JSON.stringify({
+    mapping_version: "manual-csv-v1", mapping_preview: [], unmapped_items: [
+      {source: "expense", transaction_id: "9007199254740993", transaction_id_encoding: "json",
+        reason: "No category is recorded."},
+    ],
+  }));
+  let previewEnabled = true;
+  api.get.mockImplementation(async (path) => ({data: path === "/feature-modules/expenses"
+    ? {records: [], export_preview_enabled: previewEnabled} : preview}));
+  api.post.mockRejectedValueOnce({response: {status: 409, data: {detail: {
+    code: "accounting_mapping_unavailable",
+    message: "Accounting mappings are unavailable. Refresh before exporting.",
+  }}}}).mockResolvedValueOnce({data: {filename: "synthetic.csv", row_count: 0, columns: [], rows: []}});
+  render(<MemoryRouter><Expenses /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", {name: "Review mappings"}));
+  expect(await screen.findByText("expense · 9007199254740993 · No category is recorded.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", {name: "Export CSV"}));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Refresh before exporting.");
+  expect(api.post.mock.calls[0][1].reviewed_mapping).toEqual(preview);
+  expect(screen.getByRole("button", {name: "Review mappings"})).toBeDisabled();
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  previewEnabled = false;
+  fireEvent.click(screen.getByRole("button", {name: "Refresh"}));
+  const exportButton = await screen.findByRole("button", {name: "Export CSV"});
+  await waitFor(() => expect(exportButton).toBeEnabled());
+  fireEvent.click(exportButton);
+  expect(await screen.findByTestId("quickbooks-export-manifest")).toBeVisible();
+  expect(api.post.mock.calls[1][1].reviewed_mapping).toBeNull();
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+});

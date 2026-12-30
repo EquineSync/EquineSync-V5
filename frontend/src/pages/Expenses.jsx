@@ -48,6 +48,7 @@ function ScopedExpenses() {
   const [quickBooksManifest, setQuickBooksManifest] = useState(null);
   const [previewEnabled, setPreviewEnabled] = useState(false);
   const [mappingPreview, setMappingPreview] = useState(null);
+  const [mappingRefreshRequired, setMappingRefreshRequired] = useState(false);
   const [correctionsEnabled, setCorrectionsEnabled] = useState(false);
   const [archiving, setArchiving] = useState(null);
   // Where focus goes when the Archive sheet closes: the row's own button, or Refresh once a reload has replaced the row.
@@ -59,7 +60,7 @@ function ScopedExpenses() {
   const request = useRef(0);
   const exporting = useRef(false);
   const { user, barnId, requestConfig, capture, locked } = useOperationalContext(() => {
-    setMappingPreview(null); setPreviewEnabled(false);
+    setMappingPreview(null); setPreviewEnabled(false); setMappingRefreshRequired(false);
     setRecords([]); setExpenseReport(null); setQuickBooksManifest(null); setAddOpen(false); setLoading(false);
     setCorrectionsEnabled(false); setCorrecting(null); setArchiving(null);
   });
@@ -68,7 +69,7 @@ function ScopedExpenses() {
     if (!permitted || locked) return;
     const current = capture(); const sequence = ++request.current;
     const accepts = () => current() && sequence === request.current;
-    setMappingPreview(null); setPreviewEnabled(false);
+    setMappingPreview(null); setPreviewEnabled(false); setMappingRefreshRequired(false);
     setRecords([]); setExpenseReport(null); setQuickBooksManifest(null); setCorrectionsEnabled(false); setCorrecting(null);
     setArchiving(null);
     setLoading(true);
@@ -122,7 +123,7 @@ function ScopedExpenses() {
     Array.isArray(data.mapping_preview) && Array.isArray(data.unmapped_items));
 
   const exportQuickBooks = async () => {
-    if (!permitted || locked || loading || error || exporting.current) return;
+    if (!permitted || locked || loading || error || mappingRefreshRequired || exporting.current) return;
     const current = capture(); exporting.current = true;
     const sequence = request.current;
     const needsPreview = previewEnabled && !mappingPreview;
@@ -160,6 +161,11 @@ function ScopedExpenses() {
     } catch (error) {
       if (!current() || sequence !== request.current) return;
       const detail = error.response?.data?.detail;
+      if (error.response?.status === 409 && detail?.code === "accounting_mapping_unavailable") {
+        setMappingPreview(null);
+        setMappingRefreshRequired(true);
+        return;
+      }
       if (error.response?.status === 409 && detail?.code === "accounting_mapping_changed" &&
           isMappingPreview(detail.preview)) {
         setPreviewEnabled(true);
@@ -262,7 +268,7 @@ function ScopedExpenses() {
               <button
                 type="button"
                 onClick={exportQuickBooks}
-                disabled={loading || Boolean(error) || exportingQuickBooks}
+                disabled={loading || Boolean(error) || mappingRefreshRequired || exportingQuickBooks}
                 className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
                 data-testid="export-quickbooks"
               >
@@ -272,6 +278,10 @@ function ScopedExpenses() {
           </div>
         </Card>
       </div>
+
+      {mappingRefreshRequired && (
+        <p role="alert">Accounting mappings are unavailable. Refresh before exporting.</p>
+      )}
 
       {mappingPreview && (
         <Card hover={false} className="mb-6">

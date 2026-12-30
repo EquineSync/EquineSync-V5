@@ -3,6 +3,7 @@
 Behind FINANCE_FEATURES=export_provenance. Off, the export is exactly today's.
 """
 import asyncio
+import json
 from datetime import datetime, timezone
 
 import httpx
@@ -264,3 +265,40 @@ def test_current_expenses_client_must_preview_if_provenance_was_enabled_after_lo
     legacy, legacy_db = call(PATH, method="POST", body={}, rows=rows)
     assert legacy.status_code == 200
     assert [row["action"] for _, row in legacy_db.writes] == ["quickbooks_export_requested"]
+
+
+@pytest.mark.parametrize("identity,encoded", [(7.0, "7.0"), (9007199254740993, "9007199254740993")])
+def test_review_uses_lossless_text_for_legacy_numeric_expense_ids(monkeypatch, identity, encoded):
+    switch(monkeypatch, True)
+    rows = rows_with(expenses=[uncategorized(identity)], invoices=[])
+    response, preview_db = call(PATH + "/preview", rows=rows)
+    assert response.status_code == 200
+    preview = json.loads(response.text)
+    assert preview["unmapped_items"] == [{
+        "source": "expense", "transaction_id": encoded, "transaction_id_encoding": "json",
+        "reason": provenance.UNMAPPED_REASON,
+    }]
+    assert preview_db.writes == []
+    exported, db = call(PATH, method="POST", body={"reviewed_mapping": preview}, rows=rows)
+    assert exported.status_code == 200
+    actual_id = exported.json()["rows"][0]["transaction_id"]
+    assert actual_id == identity and type(actual_id) is type(identity)
+    assert [row["action"] for _, row in db.writes] == ["quickbooks_export_requested"]
+
+
+def test_disabling_provenance_requires_refresh_before_audited_export(monkeypatch):
+    switch(monkeypatch, True)
+    rows = rows_with()
+    preview, _ = call(PATH + "/preview", rows=rows)
+    assert preview.status_code == 200
+    switch(monkeypatch, False)
+    response, db = call(PATH, method="POST", body={"reviewed_mapping": preview.json()}, rows=rows)
+    assert response.status_code == 409
+    assert response.json()["detail"] == {
+        "code": "accounting_mapping_unavailable",
+        "message": "Accounting mappings are unavailable. Refresh before exporting.",
+    }
+    assert db.writes == []
+    export_after_refresh, refreshed_db = call(PATH, method="POST", body={"reviewed_mapping": None}, rows=rows)
+    assert export_after_refresh.status_code == 200
+    assert [row["action"] for _, row in refreshed_db.writes] == ["quickbooks_export_requested"]
