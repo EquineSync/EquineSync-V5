@@ -738,6 +738,7 @@ export const stateLabel = (state) => ({
 }[state] || state);
 
 // test seam
+export const __isProcessingForTests = () => processing;
 export const __setStorageForTests = (fn) => { storage = fn; };
 
 export const __queueStorageKeyForTests = () => recordPrefix(currentContext);

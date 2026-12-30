@@ -2,6 +2,7 @@
 // fields its route takes, and an unsent one older than 14 days waits for the person to confirm it.
 jest.mock("./api", () => ({ api: { post: jest.fn(), patch: jest.fn() } }));
 
+import {waitFor} from "@testing-library/dom";
 import {webcrypto} from "crypto";
 import {TextEncoder, TextDecoder} from "util";
 import {TaskCompletionProtection, UNSAVED_DAILY_CHECK} from "./taskCompletionProtection";
@@ -39,7 +40,13 @@ beforeEach(() => {
   wq.clearAll();
   api.post.mockReset(); api.patch.mockReset(); api.get = jest.fn();
 });
-afterEach(() => jest.restoreAllMocks());
+// Background retries can outlive a row notification. Finish the current pass
+// before replacing its storage, account context or mocks in the next case.
+const waitForIdleQueue = () => waitFor(() => expect(wq.__isProcessingForTests()).toBe(false));
+afterEach(async () => {
+  try { await waitForIdleQueue(); }
+  finally { jest.restoreAllMocks(); }
+});
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const offline = () => api.post.mockRejectedValue(new Error("network"));
@@ -359,7 +366,7 @@ test("an entry a newer app version stored encrypted, of a kind this version cann
 test("an amendment whose stored check id was changed cannot be opened, so it is never sent to another check", async () => {
   api.patch.mockRejectedValue(new Error("network"));
   await amend();
-  await flush();
+  await waitForIdleQueue();
   const [key, raw] = Object.entries(store).find(([, value]) => JSON.parse(value).type === "command");
   const record = JSON.parse(raw);
   record.item.meta.check_id = "check-2";
@@ -367,8 +374,25 @@ test("an amendment whose stored check id was changed cannot be opened, so it is 
   wq.setWriteQueueContext(null);
   wq.setWriteQueueContext({ id: "groom", barn_id: "barn" });
   api.patch.mockReset().mockResolvedValue({ data: { id: "check-2" } });
-  wq.retryItem("cw-2");
-  await flush(); await flush(); await flush();
+  // Hold the real decryption path at its key request. An accepted but dropped
+  // retry fails the immediate request-count check; a slow retry can finish.
+  const getKey = openKey.getMockImplementation();
+  let releaseKey;
+  const held = new Promise(resolve => { releaseKey = resolve; });
+  openKey.mockClear().mockImplementationOnce(async function(...args) {
+    await held;
+    return getKey.apply(this, args);
+  });
+  try {
+    expect(wq.retryItem("cw-2")).toBe(true);
+    expect(openKey).toHaveBeenCalledTimes(1);
+    expect(wq.__isProcessingForTests()).toBe(true);
+    expect(wq.load()[0].keyRefused).toBeFalsy();
+    expect(api.patch).not.toHaveBeenCalled();
+  } finally {
+    releaseKey();
+  }
+  await waitForIdleQueue();
   expect(api.patch).not.toHaveBeenCalled();
   expect(wq.load()[0]).toMatchObject({ id: "cw-2", keyRefused: true });
 });
@@ -377,13 +401,13 @@ test("a check an older app version stored readable, refused by the Terms hold th
   legacyCheck("old-5");
   olderTabRefusal("old-5", 2, 403, TERMS_HOLD_REFUSAL);
   await wq.processQueue();
-  await flush();
+  await waitForIdleQueue();
   expect(stored()).not.toContain("Left hind warm");
   expect(api.post).not.toHaveBeenCalled();
   expect(wq.isRetryEligible(wq.load()[0])).toBe(true);
   api.post.mockResolvedValue({ data: { id: "dc-5" } });
   wq.resumeAfterTermsHold();
-  await flush(); await flush(); await flush();
+  await waitForIdleQueue();
   expect(api.post).toHaveBeenCalledWith("/horse-ledger/horse-a/daily-checks",
     expect.objectContaining({ notes: "Left hind warm to touch" }), expect.anything());
 });
