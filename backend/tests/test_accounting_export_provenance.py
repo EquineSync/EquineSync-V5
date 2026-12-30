@@ -133,6 +133,32 @@ def test_provenance_never_changes_amounts_totals_or_row_count(monkeypatch):
         assert {k: stamped[k] for k in row if k != "account"} == {k: v for k, v in row.items() if k != "account"}
 
 
+def test_mapping_read_identifies_unmapped_expense_before_download(monkeypatch):
+    switch(monkeypatch, True)
+    rows = rows_with(expenses=[expense("feed-a"), expense("feed-b"), uncategorized("missing-category")],
+                     invoices=[])
+    # Proposed route spelling; use the original writer's read endpoint when adopted.
+    response, db = call(PATH + "/preview", method="GET", rows=rows)
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("application/json")
+    assert "attachment" not in response.headers.get("content-disposition", "").lower()
+    preview = response.json()
+    assert preview["mapping_version"] == "manual-csv-v1"
+    assert preview["mapping_preview"] == [{"source": "expense", "from": "feed", "account": "feed"}]
+    assert preview["unmapped_items"] == [{
+        "source": "expense", "transaction_id": "missing-category", "reason": provenance.UNMAPPED_REASON,
+    }]
+    assert all(row.get("action") != "quickbooks_export_requested" for _, row in db.writes)
+
+
+@pytest.mark.parametrize("enabled,age,status", [(False, "adult", 404), (True, "minor_13_to_17", 403)])
+def test_preview_refused_before_financial_records(monkeypatch, enabled, age, status):
+    switch(monkeypatch, enabled)
+    response, db = call(PATH + "/preview", age=age, forbid_finance=True)
+    assert response.status_code == status
+    assert db.writes == []
+
+
 def test_the_mapping_preview_lists_each_mapping_once(monkeypatch):
     rows = rows_with()
     rows["expenses"].append(expense("second-feed", 10))
