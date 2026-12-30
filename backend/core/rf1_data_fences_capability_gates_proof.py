@@ -69,12 +69,33 @@ def _barn_scoped_invoice_reads(node) -> bool:
     )
 
 
+def _guarded_quickbooks_route(node, decorator: str, reader_call: str) -> bool:
+    gate = _direct_call(node, "require_financial_read(user)")
+    expected = ast.dump(ast.parse(reader_call).body[0])
+    reader = next((statement for statement in node.body if ast.dump(statement) == expected), None)
+    reader_calls = [
+        call for call in ast.walk(node) if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name) and call.func.id == "quickbooks_manifest"
+    ]
+    return (
+        gate is not None and reader is not None and gate.lineno < reader.lineno
+        and len(reader_calls) == 1
+        and _direct_statement(node, "from core.financial_report_projection import require_financial_read")
+        and isinstance(node, ast.AsyncFunctionDef)
+        and bool(node.args.args) and node.args.args[-1].arg == "user"
+        and bool(node.args.defaults) and ast.unparse(node.args.defaults[-1]) == "Depends(get_current_user)"
+        and any(ast.dump(entry) == ast.dump(ast.parse(decorator, mode="eval").body)
+                for entry in node.decorator_list)
+        and not _has(node, "db.invoices")
+    )
+
+
 def financial_source_fences(root: Path = ROOT) -> Dict[str, bool]:
     """Source shape proof only; runtime authority remains covered by route tests."""
     backlog = _read(root, "backend/routes/backlog.py")
     projection = _read(root, "backend/core/financial_report_projection.py")
     permissions = _read(root, "backend/core/permissions.py")
-    quickbooks = _function(backlog, "export_quickbooks")
+    quickbooks = _function(backlog, "quickbooks_manifest")
     dashboard = _function(backlog, "backlog_dashboard")
     financial_gate = _function(projection, "require_financial_read")
     current_barn = _function(projection, "_current_barn")
@@ -96,14 +117,22 @@ def financial_source_fences(root: Path = ROOT) -> Dict[str, bool]:
         and _direct_call(_function(permissions, "require_permission"), "require(user, capability)") is not None \
         and _has(permission_gate, "not has_capability(user, capability)") \
         and _has(permission_gate, "HTTPException(status_code=403, detail=message)")
-    financial_import = "from core.financial_report_projection import require_financial_read, invoice_report_rows"
-    quickbooks_gate = _direct_call(quickbooks, "require_financial_read(user)")
     quickbooks_ready = (
-        helper_ready and financial_import in ast.unparse(quickbooks)
+        helper_ready
+        and _direct_statement(quickbooks, "from core.financial_report_projection import invoice_report_rows")
         and _direct_statement(quickbooks, 'barn_id = user.get("barn_id") or DEFAULT_BARN_ID')
-        and quickbooks_gate is not None and _barn_scoped_invoice_reads(quickbooks)
-        and all(quickbooks_gate.lineno < read.lineno for read in _invoice_reads(quickbooks))
+        and _barn_scoped_invoice_reads(quickbooks)
         and _has(quickbooks, "invoice_report_rows(db, user, raw)")
+        and _guarded_quickbooks_route(
+            _function(backlog, "export_quickbooks"),
+            'router.post("/integrations/quickbooks/export", dependencies=[Depends(require_capability("financial:read", get_current_user))])',
+            "manifest = await quickbooks_manifest(body, user, provenance_on=provenance_on)",
+        )
+        and _guarded_quickbooks_route(
+            _function(backlog, "preview_quickbooks"),
+            'router.get("/integrations/quickbooks/export/preview", dependencies=[Depends(require_capability("financial:read", get_current_user))])',
+            "manifest = await quickbooks_manifest(QuickBooksExportIn(), user, provenance_on=True)",
+        )
     )
     financial_branches = [node for node in dashboard.body if isinstance(node, ast.If)
                           and ast.dump(node.test) == ast.dump(ast.parse("financial_read_allowed(user)", mode="eval").body)]
