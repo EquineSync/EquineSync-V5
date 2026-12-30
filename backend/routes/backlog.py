@@ -1182,6 +1182,11 @@ def _check_medication_log_status(module_key: str, sent: Dict[str, Any]) -> None:
         raise HTTPException(422, "Medication log status must be scheduled, administered, missed or held")
 
 
+def _export_provenance_on() -> bool:
+    from core import finance_features
+    return finance_features.enabled(finance_features.EXPORT_PROVENANCE)
+
+
 def _expense_corrections_on() -> bool:
     from core import finance_features
     return finance_features.enabled(finance_features.EXPENSE_CORRECTIONS)
@@ -2418,6 +2423,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == "expenses":
             result["expense_report"] = _financial_report_summary([], _expense_report_rows(records[:500]),
                 as_of=datetime.now(timezone.utc).date(), truncated=len(records) > 500)
+            if _export_provenance_on():
+                result["export_preview_enabled"] = True
             if _expense_corrections_on():
                 result["corrections_enabled"] = True  # FF-36-R005: the screen offers Correct; off, the response is unchanged
         from core import clinical_corrections
@@ -3130,17 +3137,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         )
         return manifest
 
-    @router.post(
-        "/integrations/quickbooks/export",
-        dependencies=[Depends(require_capability("financial:read", get_current_user))],
-    )
-    async def export_quickbooks(body: QuickBooksExportIn, user=Depends(get_current_user)):
-        from core.financial_report_projection import require_financial_read, invoice_report_rows
-        require_financial_read(user)
+    async def quickbooks_manifest(body: QuickBooksExportIn, user, *, provenance_on: bool):
+        from core.financial_report_projection import invoice_report_rows
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         rows = []; totals = {}
-        from core import finance_features
-        provenance_on = finance_features.enabled(finance_features.EXPORT_PROVENANCE)  # FF-36-R004
         def append(row):
             key = (row["transaction_type"], row["currency"])
             totals[key] = totals.get(key, 0) + row.pop("_amount_cents")
@@ -3198,6 +3198,28 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             manifest.update(provenance.stamp(rows, barn_id=barn_id, barn_name=barn.get("name")))
             manifest["columns"] = provenance.columns(manifest["columns"])
 
+        return manifest
+
+    @router.get(
+        "/integrations/quickbooks/export/preview",
+        dependencies=[Depends(require_capability("financial:read", get_current_user))],
+    )
+    async def preview_quickbooks(user=Depends(get_current_user)):
+        from core.financial_report_projection import require_financial_read
+        require_financial_read(user)
+        if not _export_provenance_on():
+            raise HTTPException(404, "Accounting mapping preview is unavailable.")
+        manifest = await quickbooks_manifest(QuickBooksExportIn(), user, provenance_on=True)
+        return {key: manifest[key] for key in ("mapping_version", "mapping_preview", "unmapped_items")}
+
+    @router.post(
+        "/integrations/quickbooks/export",
+        dependencies=[Depends(require_capability("financial:read", get_current_user))],
+    )
+    async def export_quickbooks(body: QuickBooksExportIn, user=Depends(get_current_user)):
+        from core.financial_report_projection import require_financial_read
+        require_financial_read(user)
+        manifest = await quickbooks_manifest(body, user, provenance_on=_export_provenance_on())
         await write_audit(
             action="quickbooks_export_requested",
             user=user,
@@ -3207,7 +3229,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "provider": "quickbooks",
                 "row_count": manifest["row_count"],
                 "totals": manifest["totals"],
-                "filename": filename,
+                "filename": manifest["filename"],
             },
         )
         return manifest

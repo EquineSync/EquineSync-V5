@@ -220,3 +220,32 @@ test("an original kept from an edit before the log began is labelled as that, no
  const line=await screen.findByTestId("expense-original-pre");
  expect(line).toHaveTextContent("Corrected 1 time. Before the first logged correction $27.00.");expect(line).not.toHaveTextContent("First recorded");
 });
+
+test("manager reviews accounting rules and each unknown expense before requesting the CSV", async () => {
+  const unknown = {source: "expense", transaction_id: "missing-category", reason: "No category is recorded."};
+  const version = "manual-csv-v1";
+  api.get.mockImplementation(async path => {
+    if (path === "/feature-modules/expenses") return {data: {records: [], export_preview_enabled: true}};
+    if (path === "/integrations/quickbooks/export/preview") return {data: {
+      mapping_version: version, mapping_preview: [{source: "expense", from: "feed", account: "feed"}],
+      unmapped_items: [unknown],
+    }};
+    throw new Error("Unexpected read " + path);
+  });
+  api.post.mockResolvedValue({data: {filename: "synthetic.csv", row_count: 1, columns: [], rows: [],
+    mapping_version: version, unmapped_items: [unknown]}});
+  render(<MemoryRouter><Expenses /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", {name: "Review mappings"}));
+  expect(await screen.findByText("expense · feed → feed")).toBeVisible();
+  expect(screen.getByText("expense · missing-category · No category is recorded.")).toBeVisible();
+  expect(screen.getByText("Mapping version manual-csv-v1")).toBeVisible();
+  expect(api.get).toHaveBeenCalledWith("/integrations/quickbooks/export/preview",
+    {_expectedUser: "manager-a", _expectedBarn: "barn-a"});
+  expect(api.post).not.toHaveBeenCalled();
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name: "Export CSV"}));
+  expect(await screen.findByTestId("quickbooks-unmapped")).toHaveTextContent("1 row(s) have no category");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+});
