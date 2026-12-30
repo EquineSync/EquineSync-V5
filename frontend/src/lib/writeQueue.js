@@ -335,9 +335,17 @@ async function prepareStoredTask(id, context) {
         throw Object.assign(new Error(UNSAVED_TASK), { unreadable: true });
       }
       const sealed = await context.protection.seal(item);
-      if (currentContext !== context || target.getItem(record.key) == null) return;
-      // The statuses its older version already recorded keep counting; later ones count only if this version wrote them.
+      if (currentContext !== context) return;
+      // Only statuses up to the first seal can come from an older tab that read the original command.
       if (openedOnlyStatus(sealed)) sealed.sealedAfter = Math.max(0, ...records(context).map(row => row.order || 0));
+      // Another tab may have sealed or dismissed this command while we waited for its key.
+      // Reuse the winning envelope and its cutoff, even if a later legacy refusal has arrived.
+      const current = JSON.parse(target.getItem(record.key));
+      if (!current || current.item.protectedBody) {
+        context.protection.forget(sealed);
+        if (current && await context.protection.unlock(current.item)) opened = true;
+        continue;
+      }
       const {key, ...original} = record;
       const serialized = JSON.stringify({...original, item: sealed});
       target.setItem(key, serialized);
