@@ -46,16 +46,20 @@ function ScopedExpenses() {
   const [query, setQuery] = useState("");
   const [exportingQuickBooks, setExportingQuickBooks] = useState(false);
   const [quickBooksManifest, setQuickBooksManifest] = useState(null);
+  const [previewEnabled, setPreviewEnabled] = useState(false);
+  const [mappingPreview, setMappingPreview] = useState(null);
   const [correctionsEnabled, setCorrectionsEnabled] = useState(false);
   const [archiving, setArchiving] = useState(null);
   // Where focus goes when the Archive sheet closes: the row's own button, or Refresh once a reload has replaced the row.
   const archiveOpener = useRef(null);
   const refreshButton = useRef(null);
   const [correcting, setCorrecting] = useState(null);
+  const correctionOpener = useRef(null);
 
   const request = useRef(0);
   const exporting = useRef(false);
   const { user, barnId, requestConfig, capture, locked } = useOperationalContext(() => {
+    setMappingPreview(null); setPreviewEnabled(false);
     setRecords([]); setExpenseReport(null); setQuickBooksManifest(null); setAddOpen(false); setLoading(false);
     setCorrectionsEnabled(false); setCorrecting(null); setArchiving(null);
   });
@@ -64,6 +68,7 @@ function ScopedExpenses() {
     if (!permitted || locked) return;
     const current = capture(); const sequence = ++request.current;
     const accepts = () => current() && sequence === request.current;
+    setMappingPreview(null); setPreviewEnabled(false);
     setRecords([]); setExpenseReport(null); setQuickBooksManifest(null); setCorrectionsEnabled(false); setCorrecting(null);
     setArchiving(null);
     setLoading(true);
@@ -73,6 +78,7 @@ function ScopedExpenses() {
       if (!accepts()) return;
       setRecords(moduleRes.data.records || []);
       setExpenseReport(moduleRes.data.expense_report || null);
+      setPreviewEnabled(moduleRes.data.export_preview_enabled === true);
       setCorrectionsEnabled(moduleRes.data.corrections_enabled === true);
     } catch {
       if (accepts()) setError("Could not load current expenses.");
@@ -113,16 +119,28 @@ function ScopedExpenses() {
   const expensePositions = useMemo(() => new Map((Array.isArray(expenseReport?.expense_rows) ? expenseReport.expense_rows : []).filter(row => row && typeof row === "object").map(row => [row.id, row])), [expenseReport]);
 
   const exportQuickBooks = async () => {
-    if (!permitted || locked || exporting.current) return;
+    if (!permitted || locked || loading || error || exporting.current) return;
     const current = capture(); exporting.current = true;
+    const sequence = request.current;
+    const needsPreview = previewEnabled && !mappingPreview;
     setQuickBooksManifest(null); setExportingQuickBooks(true);
     try {
+      if (needsPreview) {
+        const { data } = await api.get("/integrations/quickbooks/export/preview", requestConfig);
+        if (!current() || sequence !== request.current) return;
+        if (!Array.isArray(data?.mapping_preview) || !Array.isArray(data?.unmapped_items) || !data.mapping_version) {
+          throw new Error("Incomplete accounting mapping preview");
+        }
+        setMappingPreview(data);
+        return;
+      }
       const r = await api.post("/integrations/quickbooks/export", {
         include_expenses: true,
         include_invoices: true,
       }, requestConfig);
       if (!current()) return;
       const manifest = r.data;
+      setMappingPreview(null);
       setQuickBooksManifest(manifest);
       const columns = manifest.columns || [];
       const rows = (manifest.rows || []).map((row) => columns.map((column) => csvCell(row[column])).join(","));
@@ -136,7 +154,7 @@ function ScopedExpenses() {
       URL.revokeObjectURL(url);
       toast.success("CSV export prepared for download");
     } catch {
-      if (current()) toast.error("Could not prepare CSV export");
+      if (current()) toast.error(needsPreview ? "Could not load accounting mappings." : "Could not prepare CSV export");
     } finally {
       if (current()) { exporting.current = false; setExportingQuickBooks(false); }
     }
@@ -231,16 +249,34 @@ function ScopedExpenses() {
               <button
                 type="button"
                 onClick={exportQuickBooks}
-                disabled={exportingQuickBooks}
+                disabled={loading || Boolean(error) || exportingQuickBooks}
                 className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
                 data-testid="export-quickbooks"
               >
-                <Download className="w-3.5 h-3.5" /> {exportingQuickBooks ? "Preparing" : "Export CSV"}
+                <Download className="w-3.5 h-3.5" /> {exportingQuickBooks ? "Preparing" : previewEnabled && !mappingPreview ? "Review mappings" : "Export CSV"}
               </button>
             </div>
           </div>
         </Card>
       </div>
+
+      {mappingPreview && (
+        <Card hover={false} className="mb-6">
+          <h2>Accounting mappings</h2>
+          <p>Mapping version {mappingPreview.mapping_version}</p>
+          {mappingPreview.mapping_preview.length ? (
+            <ul>{mappingPreview.mapping_preview.map((rule) => (
+              <li key={JSON.stringify([rule.source, rule.from])}>{rule.source} · {rule.from} → {rule.account}</li>
+            ))}</ul>
+          ) : <p>No mapped items.</p>}
+          <h3>Unmapped items</h3>
+          {mappingPreview.unmapped_items.length ? (
+            <ul>{mappingPreview.unmapped_items.map((item, index) => (
+              <li key={index}>{item.source} · {typeof item.transaction_id === "string" ? item.transaction_id : JSON.stringify(item.transaction_id)} · {item.reason}</li>
+            ))}</ul>
+          ) : <p>No unmapped items.</p>}
+        </Card>
+      )}
 
       {quickBooksManifest && (
         <Card hover={false} className="mb-6" data-testid="quickbooks-export-manifest">
@@ -353,7 +389,10 @@ function ScopedExpenses() {
                       </a>
                     ) : <span className="text-sm text-equine-inkMuted">No receipt</span>}
                     {(correctionsEnabled || carriesCorrectionState(record)) && (
-                      <button type="button" onClick={() => setCorrecting(record)} className="text-sm text-equine-navy hover:underline" data-testid={`expense-correct-${record.id}`}>
+                      <button type="button" onClick={(event) => {
+                        correctionOpener.current = event.currentTarget;
+                        setCorrecting(record);
+                      }} className="text-sm text-equine-navy hover:underline" data-testid={`expense-correct-${record.id}`}>
                         Correct
                       </button>
                     )}
@@ -375,7 +414,10 @@ function ScopedExpenses() {
           record={correcting}
           fields={ADD_FIELDS}
           onSubmit={(payload) => correctRecord(correcting, payload)}
-          onClose={() => setCorrecting(null)}
+          onClose={() => {
+            setCorrecting(null);
+            if (correctionOpener.current?.isConnected) correctionOpener.current.focus();
+          }}
           onReload={() => { setCorrecting(null); load(); }}
         />
       )}
