@@ -75,7 +75,9 @@ export default function ExpenseCorrectionSheet({ record, fields, onSubmit, onClo
   const inputCls = "w-full bg-equine-soft border border-equine-field rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] transition-colors";
   return (
     <div className="fixed inset-0 z-[60] flex justify-end" data-testid="expense-correct-sheet"
-      onKeyDown={(e) => { if (e.key === "Escape" && !saving) onClose(); }}>
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented && !saving) onClose();
+      }}>
       <div className="absolute inset-0 bg-equine-black/70 backdrop-blur-sm" onClick={() => { if (!saving) onClose(); }} />
       <div role="dialog" aria-modal="true" aria-labelledby="expense-correct-title"
         className="relative h-full w-full max-w-md bg-equine-card border-l border-equine-hairline shadow-2xl overflow-y-auto scrollbar-luxe">
