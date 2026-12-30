@@ -258,6 +258,67 @@ test("a refusal an older app version recorded for an encrypted check does not co
   clock.mockRestore();
 });
 
+test("two tabs sealing a readable check keep the first cutoff and send it after an older tab's 404", async () => {
+  const id = "shared-check";
+  const prefix = wq.__queueStorageKeyForTests();
+  const command = () => JSON.parse(store[prefix + id]).item;
+  legacyCheck(id);
+  // Both tabs can migrate the check, but the next send is due only after reload.
+  const due = Date.now() + 10000;
+  store[prefix + "delay"] = JSON.stringify({ type: "event", id, eventId: "delay", order: 2,
+    change: { state: "queued", nextAttemptAt: due } });
+
+  let otherQueue, otherPost;
+  jest.isolateModules(() => {
+    const otherProtection = require("./taskCompletionProtection").TaskCompletionProtection;
+    jest.spyOn(otherProtection.prototype, "openKey").mockImplementation(openKey.getMockImplementation());
+    otherPost = require("./api").api.post;
+    otherQueue = require("./writeQueue");
+  });
+  const user = { id: "groom", barn_id: "barn" };
+  otherQueue.__setStorageForTests(storageAdapter);
+  otherQueue.setWriteQueueContext(user);
+
+  // Hold this tab at the key request until the other tab has sealed the shared command.
+  const getKey = openKey.getMockImplementation();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  openKey.mockImplementationOnce(async function(...args) {
+    await gate;
+    return getKey.apply(this, args);
+  });
+  const slowPass = wq.processQueue();
+  let first;
+  try {
+    expect(openKey).toHaveBeenCalledTimes(1);
+    await otherQueue.processQueue();
+    first = command();
+    expect(first.sealedAfter).toBe(2);
+    olderTabRefusal(id, lastOrder() + 1);
+    expect(otherQueue.load()[0].state).toBe("queued");
+  } finally {
+    otherQueue.setWriteQueueContext(null);
+    release();
+    await slowPass;
+  }
+  expect(otherPost).not.toHaveBeenCalled();
+  expect(api.post).not.toHaveBeenCalled();
+  expect(command().sealedAfter).toBe(first.sealedAfter);
+  expect(command().protectedBody).toEqual(first.protectedBody);
+  expect(wq.load()[0].body).toEqual({ ...CHECK, client_write_id: id });
+
+  wq.setWriteQueueContext(null);
+  wq.setWriteQueueContext(user);
+  expect(wq.isRetryEligible(wq.load()[0])).toBe(true);
+  jest.spyOn(Date, "now").mockReturnValue(due + 1);
+  api.post.mockResolvedValue({ data: { id: "dc-shared" } });
+  await wq.processQueue();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith("/horse-ledger/horse-a/daily-checks",
+    { ...CHECK, client_write_id: id }, expect.objectContaining({ _expectedUser: user.id, _expectedBarn: user.barn_id }));
+  expect(wq.load()[0]).toMatchObject({ id, state: "synced", result: { id: "dc-shared" } });
+});
+
 test("a check an older app version stored readable keeps the refusal it already had when it is sealed in place", async () => {
   legacyCheck("old-4");
   olderTabRefusal("old-4", 2, 422);
