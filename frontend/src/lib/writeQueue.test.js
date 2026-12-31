@@ -349,7 +349,7 @@ test('unbound Today turnout metadata holds a lost reply and exact duplicate attr
 
 test('a mixed Today bulk confirmation isolates turnout receipts while retaining the original non-turnout bulk command', async () => {
   const tasks = require('./taskSync'); api.post.mockRejectedValue(new Error('offline'));
-  const firstId = await tasks.enqueueBulkComplete(['feed', 'turnout-out', 'turnout-in'], { shared_note: 'Explicit bulk choice', turnout_task_ids: ['turnout-out', 'turnout-in'] }); await flush();
+  const firstId = await tasks.enqueueBulkComplete(['feed', 'turnout-out', 'turnout-in'].map(task_id => ({ task_id, outcome: 'done' })), { shared_note: 'Explicit bulk choice', turnout_task_ids: ['turnout-out', 'turnout-in'] }); await flush();
   const queue = wq.load(); expect(queue).toHaveLength(3);
   const bulk = queue.find(row => row.kind === 'task_bulk_complete');
   expect(firstId).toBe(bulk.id);
@@ -358,6 +358,38 @@ test('a mixed Today bulk confirmation isolates turnout receipts while retaining 
   expect(queue.filter(row => row.meta.turnout).map(row => row.meta.task_id)).toEqual(['turnout-out', 'turnout-in']);
   expect(queue.filter(row => row.meta.turnout).every(row => row.state === 'held')).toBe(true);
   expect(bulk.state).toBe('queued');
+});
+
+// FF-21-R005: each row says its own outcome; the queue never fills one in (C5).
+test('a bulk row with no outcome, an unknown one, or no reason for a non-done outcome queues nothing at all', async () => {
+  const tasks = require('./taskSync'); api.post.mockRejectedValue(new Error('offline'));
+  for (const rows of [['feed', 'water'], [{ task_id: 'feed', outcome: 'done' }, { task_id: 'water' }],
+    [{ task_id: 'feed', outcome: 'completed' }], [{ task_id: 'feed', outcome: 'done' }, { task_id: 'water', outcome: 'skipped', reason: '  ' }],
+    [{ task_id: 'feed', outcome: 'issue' }], [{ task_id: '', outcome: 'done' }],
+    // A reason never stands in for the outcome itself.
+    [{ task_id: 'feed', outcome: 'completed', reason: 'Fed' }], [{ task_id: 'water', reason: 'Trough frozen' }],
+    [{ task_id: 'feed', outcome: '__proto__', reason: 'Fed' }]]) {
+    await expect(tasks.enqueueBulkComplete(rows, { shared_note: 'Recorded in bulk on Today' })).rejects.toThrow(tasks.BULK_UNCHOSEN);
+  }
+  await flush(); expect(wq.load()).toEqual([]); expect(api.post).not.toHaveBeenCalled();
+});
+
+test('each bulk row carries its own outcome and reason, a Done row exactly as before, and a turnout row keeps its own', async () => {
+  const tasks = require('./taskSync'); api.post.mockRejectedValue(new Error('offline'));
+  await tasks.enqueueBulkComplete([{ task_id: 'feed', outcome: 'done', reason: 'ignored for done' },
+    { task_id: 'water', outcome: 'skipped', reason: ' Trough frozen ' }, { task_id: 'hay', outcome: 'issue', reason: 'Net torn' },
+    { task_id: 'turnout-out', outcome: 'refused', reason: 'Would not leave the stall' }],
+  { shared_note: 'Recorded in bulk on Today', turnout_task_ids: ['turnout-out'] }); await flush();
+  const queue = wq.load();
+  const bulk = queue.find(row => row.kind === 'task_bulk_complete');
+  expect(bulk.body.shared_note).toBe('Recorded in bulk on Today');
+  expect(bulk.body.items.map(({ task_id, outcome, payload_actual }) => ({ task_id, outcome, payload_actual }))).toEqual([
+    { task_id: 'feed', outcome: 'done', payload_actual: undefined },
+    { task_id: 'water', outcome: 'skipped', payload_actual: { reason: 'Trough frozen' } },
+    { task_id: 'hay', outcome: 'issue', payload_actual: { reason: 'Net torn' } }]);
+  expect(Object.keys(bulk.body.items[0]).sort()).toEqual(['client_completion_id', 'completed_at', 'outcome', 'task_id']);
+  const turnout = queue.find(row => row.meta.turnout);
+  expect(turnout.body).toMatchObject({ outcome: 'refused', payload_actual: { reason: 'Would not leave the stall' }, notes: 'Recorded in bulk on Today' });
 });
 
 // FF-39-R005/R007/R008: current authority decides; retry is per eligible item.
@@ -412,7 +444,7 @@ test("a bulk completion with refused tasks stays itemized instead of reading sav
   api.post.mockResolvedValueOnce({ status: 200, data: { results: [
     { task_id: "feed", ok: true, deduped: false }, { task_id: "water", ok: false, error: "Task not found" },
   ], succeeded: 1, total: 2 } });
-  const id = tasks.enqueueBulkComplete(["feed", "water", "hay"]); await flush();
+  const id = tasks.enqueueBulkComplete(["feed", "water", "hay"].map((task_id) => ({ task_id, outcome: "done" }))); await flush();
   const item = wq.load().find((x) => x.id === id);
   expect(item).toMatchObject({ state: "failed", partial: true, failedTaskIds: ["water", "hay"] });
   expect(item.error).toMatch(/^2 of 3 tasks were not saved: Task not found/);
@@ -457,7 +489,7 @@ test("Today's task shape names only the refused tasks of a partly refused bulk",
   const tasks = require("./taskSync");
   api.post.mockResolvedValueOnce({ status: 200, data: { results: [{ task_id: "feed", ok: true }, { task_id: "water", ok: false, error: "Task not found" }] } });
   const seen = []; const unsub = tasks.subscribeSyncState((q) => seen.push(q));
-  tasks.enqueueBulkComplete(["feed", "water"]); await flush(); unsub();
+  tasks.enqueueBulkComplete(["feed", "water"].map((task_id) => ({ task_id, outcome: "done" }))); await flush(); unsub();
   const last = seen[seen.length - 1].find((x) => x.kind === "bulk");
   expect(last.state).toBe("failed"); expect(last.task_ids).toEqual(["water"]);
 });

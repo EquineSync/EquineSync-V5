@@ -48,16 +48,33 @@ export const enqueueSkip = (task_id, { refused = false, reason, notes, client_co
   });
 };
 
-export const enqueueBulkComplete = (task_ids, { shared_note, turnout_task_ids = [] } = {}) => {
-  if (!task_ids.length) return null;
-  const turnoutIds = new Set(turnout_task_ids.filter(id => task_ids.includes(id)));
+// FF-21-R005: each row is {task_id, outcome, reason}, its outcome chosen by the worker. Nothing here sets one (C5): a
+// row with no outcome, or with no reason where one is asked, refuses the whole send before anything is queued.
+const OUTCOMES = new Set(["done", "partial", "skipped", "refused", "issue"]);
+const reasonText = (row) => String(row?.reason || "").trim();
+const rowProblem = (row) => !row || typeof row !== "object" || typeof row.task_id !== "string" || !row.task_id
+  || !OUTCOMES.has(row.outcome) || (row.outcome !== "done" && !reasonText(row));
+// A Done row is sent exactly as before this change, with no payload of its own; any other carries its reason, where
+// the skip route has always put it (task_engine.skip_task).
+const reasonPayload = (row) => (row.outcome === "done" ? {} : { payload_actual: { reason: reasonText(row) } });
+export const BULK_UNCHOSEN = "Choose an outcome for each selected task, with a reason where one is asked.";
+
+export const enqueueBulkComplete = (rows, { shared_note, turnout_task_ids = [] } = {}) => {
+  if (!rows.length) return null;
+  if (rows.some(rowProblem)) return Promise.reject(new Error(BULK_UNCHOSEN));
+  const task_ids = rows.map((row) => row.task_id);
+  const byId = new Map(rows.map((row) => [row.task_id, row]));
+  const turnoutIds = new Set(turnout_task_ids.filter(id => byId.has(id)));
   if (turnoutIds.size) {
     // Each turnout gets its existing exact-receipt reconciliation surface.
     // Non-turnout selections retain the existing bulk command and retries.
-    const otherIds = task_ids.filter(id => !turnoutIds.has(id));
+    const others = rows.filter(row => !turnoutIds.has(row.task_id));
     return wq.withCompletionKeys([...turnoutIds], async () => {
-      const commands = otherIds.length ? [enqueueBulkComplete(otherIds, { shared_note })] : [];
-      for (const id of turnoutIds) commands.push(enqueueComplete(id, { notes: shared_note, turnout: true }));
+      const commands = others.length ? [enqueueBulkComplete(others, { shared_note })] : [];
+      for (const id of turnoutIds) {
+        const row = byId.get(id);
+        commands.push(enqueueComplete(id, { outcome: row.outcome, ...reasonPayload(row), notes: shared_note, turnout: true }));
+      }
       const results = await Promise.allSettled(commands);
       const accepted = results.filter(result => result.status === "fulfilled");
       if (accepted.length === results.length) return accepted[0].value;
@@ -67,8 +84,9 @@ export const enqueueBulkComplete = (task_ids, { shared_note, turnout_task_ids = 
       throw error;
     });
   }
-  const items = task_ids.map((tid) => ({
-    task_id: tid, client_completion_id: newClientCompletionId(), outcome: "done", completed_at: new Date().toISOString(),
+  const items = rows.map((row) => ({
+    task_id: row.task_id, client_completion_id: newClientCompletionId(), outcome: row.outcome,
+    ...reasonPayload(row), completed_at: new Date().toISOString(),
   }));
   return wq.enqueue("task_bulk_complete", {
     path: "/tasks/bulk-complete",
