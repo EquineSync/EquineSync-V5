@@ -81,7 +81,7 @@ const sessionContext = () => {
   return userId ? JSON.stringify([userId, activeBarn?.get?.() || null]) : "";
 };
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ink focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
 const humanize = (v) => String(v || "").replace(/[:_]/g, " ");
 // A read refused: a 4xx, except a timeout (408) or a throttle (429), which fail like a lost response or a 5xx.
 const refused = (status) => status >= 400 && status < 500 && status !== 408 && status !== 429;
@@ -225,14 +225,14 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
   return (
     <Card className={className} data-testid="delegation-card">
       <CareEditorStatus editor={editor} /><div className="label-eyebrow">Cover</div>
-      <h3 className="font-display text-2xl text-equine-ivory mt-1 flex items-center gap-2"><UserCheck className="w-5 h-5 text-equine-lilac" /> Delegation</h3>
+      <h3 className="font-display text-2xl text-equine-ink mt-1 flex items-center gap-2"><UserCheck className="w-5 h-5 text-equine-lilac" /> Delegation</h3>
       <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">{offers && !data.can_delegate
         ? "A delegation offered to you hands you one or more of the delegator's capabilities for a window. It grants nothing until you accept it, works only while they are a current member here, and ends on its date or when it is revoked. An offer you don't answer lapses at that date. Nothing here changes your role."
         : offers
         ? "Offer one or more of your capabilities to a named person for a window, with a reason. It applies once they accept it, while you are a current member here, and ends on the date or when you revoke it. An offer nobody answers lapses at that date. Nothing here changes anyone's role."
         : "Hand one of your capabilities to a named person for a window, with a reason. It applies on their next request and ends on the date or when you revoke it. Nothing here changes anyone's role."}</p>
-      {unconfirmed && <div role="status" className="mt-3 text-sm text-equine-ivory flex flex-wrap items-center gap-3" data-testid="delegation-unconfirmed"><span>The list could not be read again, so what it shows may be out of date. Check again to see what was saved.</span><button type="button" onClick={() => load()} data-testid="delegation-check-again" className="btn-secondary text-sm !py-1.5 !px-3">Check again</button></div>}
-      {data.active_for_me.length > 0 && <div className="mt-3 text-sm text-equine-ivory" data-testid="delegation-active-for-me">Delegated to you now: {data.active_for_me.map(humanize).join(", ")}</div>}
+      {unconfirmed && <div role="status" className="mt-3 text-sm text-equine-ink flex flex-wrap items-center gap-3" data-testid="delegation-unconfirmed"><span>The list could not be read again, so what it shows may be out of date. Check again to see what was saved.</span><button type="button" onClick={() => load()} data-testid="delegation-check-again" className="btn-secondary text-sm !py-1.5 !px-3">Check again</button></div>}
+      {data.active_for_me.length > 0 && <div className="mt-3 text-sm text-equine-ink" data-testid="delegation-active-for-me">Delegated to you now: {data.active_for_me.map(humanize).join(", ")}</div>}
       {data.can_delegate && (
         <form onSubmit={submit} className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="delegation-form">
           <label className="block"><div className="label-eyebrow mb-1.5">To</div>
@@ -250,7 +250,7 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
           {data.delegations.map((d) => (
             <div key={d.id} className="py-2 hairline flex items-start justify-between gap-3" data-testid={`delegation-${d.id}`}>
               <div className="min-w-0 text-sm">
-                <div className="text-equine-ivory">{d.from_name} → {d.to_name}: {d.capabilities.map(humanize).join(", ")}</div>
+                <div className="text-equine-ink">{d.from_name} → {d.to_name}: {d.capabilities.map(humanize).join(", ")}</div>
                 <div className="text-equine-inkMuted text-sm">{fmtDate(d.starts_at)} to {fmtDate(d.ends_at)} · {d.reason}{d.status === "revoked" ? ` · ${unanswered(d) ? "ended" : "revoked"}: ${d.revoke_reason}` : ""}{d.status === "declined" && d.decline_reason ? ` · declined: ${d.decline_reason}` : ""}</div>
               </div>
               {revokeId === d.id && <div><input disabled={editor.busy || editor.pending || editor.locked} aria-label={d.status === "pending" ? "Reason for withdrawing the offer" : "Reason for revoking delegation"} value={revokeReason} onChange={e => setRevokeReason(e.target.value)} className={input} /><button type="button" className="btn-secondary" disabled={!revokeReason.trim() || editor.disabled || unconfirmed || held} onClick={() => revoke(d)}>{d.status === "pending" ? "Confirm withdraw" : "Confirm revoke"}</button><button type="button" onClick={() => editor.guardLeave(() => setRevokeId(""))}>Cancel</button></div>}

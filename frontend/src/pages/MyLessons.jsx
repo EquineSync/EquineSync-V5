@@ -98,7 +98,7 @@ function MyLessonsWorkspace() {
             for (const booking of remaining.values()) schedule.push({ booking });
             if (bookings.length) schedule.sort((a, b) => Date.parse((a.lesson || a.booking).start_time) - Date.parse((b.lesson || b.booking).start_time));
             const allowances = data.allowances.filter((row) => row.rider_id === rider.id);
-            return <section key={rider.id} className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label={`${rider.name} lessons`}>
+            return <section key={rider.id} className="bg-equine-surface border border-equine-hairline rounded-2xl p-6 mb-6" aria-label={`${rider.name} lessons`}>
               <h2 className="font-display text-2xl text-equine-ink" tabIndex={-1}
                 ref={node => { if (node) scheduleHeadings.current.set(rider.id, node); else scheduleHeadings.current.delete(rider.id); }}>{rider.name}</h2>
               {data.practice_available === true && <Link className="underline" to={riderProfilePath(rider.id)}

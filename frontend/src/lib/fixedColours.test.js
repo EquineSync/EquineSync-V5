@@ -33,11 +33,13 @@ const counts = () => Object.fromEntries(sources(SRC).map((full) => {
 }).filter(([, found]) => Object.keys(found).length > 0));
 
 test("the scan finds the app's fixed colours", () => {
+  // Count the files it reads, not the files with a fixed colour: that second number falls with each area moved.
+  expect(sources(SRC).length).toBeGreaterThan(500);
   const all = counts();
-  expect(Object.keys(all).length).toBeGreaterThan(50);
   expect(all["components/Logo.jsx"]).toBeDefined();
   expect(FIXED_NAMES).toEqual(expect.arrayContaining(["ivory", "silver", "field", "cream"]));
   for (const name of ["ink", "card", "graphite", "navy"]) expect(FIXED_NAMES).not.toContain(name);
+  expect("bg-white hover:bg-white/80 bg-whitesmoke".match(FIXED.white)).toEqual(["bg-white", "bg-white"]);
   expect("hover:text-equine-ivory border-t-equine-silver/40 text-equine-ink bg-equine-navy bg-equine-fielder".match(FIXED.name))
     .toEqual(["text-equine-ivory", "border-t-equine-silver"]);
 });

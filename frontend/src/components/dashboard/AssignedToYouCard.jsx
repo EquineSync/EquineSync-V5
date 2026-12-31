@@ -45,7 +45,7 @@ export default function AssignedToYouCard({ today, userId, onRetry }) {
     <Card hover={false} data-testid="assigned-to-you-card">
       <div className="flex items-center justify-between gap-3 mb-4">
         <div className="label-eyebrow">Assigned to you</div>
-        <Link to="/today" className="text-sm text-equine-inkMuted hover:text-equine-ivory inline-flex items-center gap-1">
+        <Link to="/today" className="text-sm text-equine-inkMuted hover:text-equine-ink inline-flex items-center gap-1">
           Open Today's Tasks <ArrowRight className="w-3 h-3" />
         </Link>
       </div>
@@ -69,7 +69,7 @@ export default function AssignedToYouCard({ today, userId, onRetry }) {
             return (
               <li key={task.id} data-testid={`assigned-task-${task.id}`} className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-[15px] text-equine-ivory break-words">{task.title || "Task"}</div>
+                  <div className="text-[15px] text-equine-ink break-words">{task.title || "Task"}</div>
                   <div className="text-sm text-equine-inkMuted">
                     {barnTaskTime(task.scheduled_at, today.data.timezone, today.data.local_date)}
                   </div>
