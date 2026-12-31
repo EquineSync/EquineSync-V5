@@ -514,11 +514,28 @@ async def _booked_quarters(db, user, request, decision, reads):
 
     first, last = decision.segment_start, decision.segment_end
     agreement_id = decision.agreement["id"]
-    trainer_id, rider_id = request["trainer_user_id"], request["rider_id"]
+    trainer_id = request["trainer_user_id"]
+    beneficiary = decision.version["beneficiary"]
+    kind, subject_id = beneficiary["kind"], beneficiary["id"]
+    # A changed beneficiary could have bookings outside the current subject in this segment.
+    if any(v.get("beneficiary") != beneficiary for v in decision.agreement["versions"]
+           if v.get("status") == "accepted"):
+        return None
+    rider_filter = subject_id
+    if kind == "student":
+        linked = await _read(reads, ("student_riders", subject_id), lambda: db.riders.find(
+            barn_filter(user, {"student_profile_id": subject_id}), {"_id": 0, "id": 1}
+        ).limit(501).to_list(501))
+        if len(linked) > 500 or any(not isinstance(row.get("id"), str) or not row["id"] for row in linked):
+            return None
+        ids = [row["id"] for row in linked]
+        if request["rider_id"] not in ids:
+            return None
+        rider_filter = {"$in": ids}
     zone = barn_clock.zone_for(decision.zone)
-    bookings = await _read(reads, ("bookings", trainer_id, rider_id), lambda: db.lessons.find(barn_filter(user, {
-        "rider_id": rider_id,
-        "$or": [{"trainer_id": trainer_id}, {"trainer_user_id": trainer_id}],
+    bookings = await _read(reads, ("bookings", trainer_id, kind, subject_id), lambda: db.lessons.find(barn_filter(user, {
+        "rider_id": rider_filter,
+        "$or": [{"trainer_id": trainer_id}, {"trainer_id": {"$in": [None, ""]}, "trainer_user_id": trainer_id}],
         "status": {"$nin": ["cancelled", "completed"]},
         "deleted_at": None,
         "cancelled": {"$ne": True},
