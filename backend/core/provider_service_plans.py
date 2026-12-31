@@ -551,17 +551,64 @@ async def provider_may_read(db, user: Dict[str, Any], plan_id: Any) -> bool:
     return bool(plan) and plan.get("offeror_id") == user["id"] and await _provider_reaches(db, plan)
 
 
+# --- The price a day bills at, and a reduced charge below it (FF-46-R006 Q10, approved 28 Dec 2026) -------------
+
+def _continuing(plan: Dict[str, Any], version: Dict[str, Any], day: str) -> bool:
+    """Whether ``day`` is in ``version``'s month-to-month continuation: past its end, as the days its agreed pauses
+    added moved it. Continuing is a matter of dates, whatever the state shows (notice given during it reads
+    ending_soon)."""
+    end = al.effective_end(plan, version)
+    return bool(end) and day > end and version.get("continuation") == al.MONTH_TO_MONTH
+
+
+def _price_on(plan: Dict[str, Any], version: Dict[str, Any], day: str) -> Any:
+    """The price invoices charge on ``day`` under ``version``: the continuation's price once it continues month to
+    month, else the term's price."""
+    if _continuing(plan, version, day):
+        return (version.get("continuation_terms") or {}).get("price_cents")
+    return version["terms"]["price_cents"]
+
+
+REDUCED_NOT_BELOW = "A reduced charge must be lower than the plan's price when the pause starts."
+REDUCED_NO_LONGER_BELOW = ("The plan's price when this pause starts is no longer above its reduced charge. "
+                           "Decline this pause, then propose a new one with a lower reduced charge.")
+
+
+def _reduced_not_below(plan: Dict[str, Any], pause: Dict[str, Any]) -> bool:
+    """Whether a reduced-charge pause asks as much as the plan's price on its start date, or more: the price the
+    version governing that day bills at. A pause's own days added to the end never move its start across the end
+    (only a pause inside the term may add any), so the plan before or after this pause gives the same price."""
+    effects = pause.get("effects") or {}
+    if effects.get("charges") != "reduced":
+        return False
+    version = al.governing_version(plan, pause["starts_on"])
+    price = _price_on(plan, version, pause["starts_on"]) if version else None
+    return _cents(price) and effects.get("reduced_price_cents") >= price
+
+
 async def propose_pause(db, user, plan_id: str, body: Dict[str, Any]):
     days = body.get("end_date_effect_days", 0)
-    return await _apply(db, user, plan_id, lambda p: al.propose_pause(
-        SUBJECT, p, by=user["id"], starts_on=body.get("starts_on"), expected_return_on=body.get("expected_return_on"),
-        effects=body.get("effects"), end_date_effect_days=days),
-        "provider_service_plan.pause_proposed", "A pause to this plan is waiting for your decision.")
+
+    def change(plan):
+        after = al.propose_pause(SUBJECT, plan, by=user["id"], starts_on=body.get("starts_on"),
+                                 expected_return_on=body.get("expected_return_on"), effects=body.get("effects"),
+                                 end_date_effect_days=days)
+        if _reduced_not_below(after, after["pauses"][-1]):
+            raise HTTPException(422, REDUCED_NOT_BELOW)
+        return after
+    return await _apply(db, user, plan_id, change,
+                        "provider_service_plan.pause_proposed", "A pause to this plan is waiting for your decision.")
 
 
 async def decide_pause(db, user, plan_id: str, pause_id: str, *, accept: bool, effects_hash: Optional[str]):
-    return await _apply(db, user, plan_id, lambda p: al.decide_pause(p, pause_id, by=user["id"], accept=accept,
-                                                                     effects_hash_seen=effects_hash),
+    def change(plan):
+        after = al.decide_pause(plan, pause_id, by=user["id"], accept=accept, effects_hash_seen=effects_hash)
+        # Checked again on accept: a price change agreed while the pause waited can bring the start-date price down
+        # to its reduced charge. A reduced charge is agreed only here, so a decline or a return is never refused.
+        if accept and _reduced_not_below(plan, next(p for p in plan["pauses"] if p["id"] == pause_id)):
+            raise HTTPException(409, REDUCED_NO_LONGER_BELOW)
+        return after
+    return await _apply(db, user, plan_id, change,
                         "provider_service_plan.pause_decided", "Pause accepted." if accept else "Pause declined.")
 
 
@@ -596,13 +643,12 @@ async def billing_terms(db, plan_or_id: Any, on: str) -> Optional[Dict[str, Any]
     if not version or status["state"] in (al.NOT_STARTED, al.ENDED):
         return None
     end = al.effective_end(plan, version)
-    # Continuing is a matter of dates, whatever the state shows (notice given during it reads ending_soon).
-    continuing = bool(end) and on > end and version.get("continuation") == al.MONTH_TO_MONTH
+    continuing = _continuing(plan, version, on)
     accepting = version["proposed_by"] if version.get("proposed_by") in (plan.get("acceptor_ids") or []) \
         else version.get("decided_by")
     owner = accepting if accepting in current else current[0]   # the accepting owner first, else another asked one
     terms = version["terms"]
-    price = (version.get("continuation_terms") or {}).get("price_cents") if continuing else terms["price_cents"]
+    price = _price_on(plan, version, on)   # the same price a pause's reduced charge must be lower than
     pause = status.get("pause")
     return {
         "plan_id": plan["id"], "horse_id": plan.get("subject_id"), "barn_id": horse.get("barn_id"),

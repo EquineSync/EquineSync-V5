@@ -291,7 +291,7 @@ function PlanWorkspace({ side, planId }) {
   const needsSupersede = (from) => nextAgreed.some((v) => v.effective_from >= from);
   const sendPause = async (event) => {
     event.preventDefault();
-    const why = pauseProblem(pause, today);
+    const why = pauseProblem(pause, today, plan);
     if (why) { setError(why); return; }
     await write("pause", "/pauses", pauseBody(pause, Boolean(ruling?.ends_on) && !end), "Pause proposed. Nothing changes until the other side accepts it.");
   };
