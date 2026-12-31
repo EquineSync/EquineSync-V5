@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date
-from typing import Any, Dict, Set
+from typing import Any, Dict, Optional, Set
 
 from fastapi import HTTPException
 from pymongo.errors import PyMongoError
@@ -39,6 +39,20 @@ async def _live_rows(db, barn_id: str, student: Dict[str, Any], **match) -> list
     return [row for row in rows if is_live_record(row)]
 
 
+def _bill_names(row: Dict[str, Any], logins: Set[str], riders: Set[str], student: Dict[str, Any]) -> bool:
+    """Whether a billing responsibility is for this rider. With no subject named it covers the payer's own services:
+    for the rider, that is this rider."""
+    from core import billing_responsibility as br
+    their_own = row["payer_user_id"] in logins and not any(row.get(field) for field in br.SUBJECT_FIELDS)
+    return their_own or row.get("rider_id") in riders or row.get("student_profile_id") == student["id"]
+
+
+def _version_names(version: Dict[str, Any], riders: Set[str], student: Dict[str, Any]) -> bool:
+    """Whether a trainer agreement's version is for this rider."""
+    kind, named = version["beneficiary"]["kind"], version["beneficiary"]["id"]
+    return (kind == "rider" and named in riders) or (kind == "student" and named == student["id"])
+
+
 async def accepted_payers(db, barn_id: str, student: Dict[str, Any]) -> Set[str]:
     """Everyone who has accepted paying for this rider in this barn, by a record that is current today."""
     from core import adulthood, billing_responsibility as br, trainer_billing_authority as tba
@@ -48,9 +62,7 @@ async def accepted_payers(db, barn_id: str, student: Dict[str, Any]) -> Set[str]
     for row in await db[br.COLLECTION].find({"barn_id": barn_id, "status": "active", "$or": [
             {"rider_id": {"$in": sorted(riders)}}, {"student_profile_id": student["id"]},
             {"payer_user_id": {"$in": sorted(logins)}}]}, {"_id": 0}).to_list(length=None):
-        # With no subject named it covers the payer's own services: for the rider, that is this rider.
-        their_own = row["payer_user_id"] in logins and not any(row.get(field) for field in br.SUBJECT_FIELDS)
-        if br._active(row) and (their_own or row.get("rider_id") in riders or row.get("student_profile_id") == student["id"]):
+        if br._active(row) and _bill_names(row, logins, riders, student):
             payers.add(row["payer_user_id"])
     for agreement in await db[tba.AGREEMENTS].find({
             "barn_id": barn_id, "status": "active", "versions.beneficiary.id": {"$in": sorted(riders | {student["id"]})}},
@@ -58,13 +70,37 @@ async def accepted_payers(db, barn_id: str, student: Dict[str, Any]) -> Set[str]
         version = tba.version_at(agreement, date.today().isoformat())
         if not version:
             continue
-        kind, named = version["beneficiary"]["kind"], version["beneficiary"]["id"]
         # The acceptance trainer_billing_authority.resolve_binding asks for: by the payer, of these exact terms.
-        if ((kind == "rider" and named in riders) or (kind == "student" and named == student["id"])) and \
+        if _version_names(version, riders, student) and \
                 version.get("accepted_by") == version["payer_user_id"] and \
                 version.get("accepted_source_hash") == version.get("source_hash"):
             payers.add(version["payer_user_id"])
     return payers
+
+
+def _not_ended(item: Dict[str, Any]) -> bool:
+    """Whether a bill's or version's end date, if it has one, is today or later. ``br._active`` and ``tba.version_at``
+    count one only from its start date to its end date, so one whose end has passed is never counted."""
+    through = item.get("effective_through")
+    return not through or date.today().isoformat() <= through
+
+
+async def counted_once_accepted(db, barn_id: str, student: Dict[str, Any], *, bill: Optional[Dict[str, Any]] = None,
+                                version: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether this pending billing responsibility or trainer version, once accepted, is one ``accepted_payers``
+    counts for this rider: it is for this rider (a bill for a horse or for another rider isn't; #2367, 8143254977),
+    and its end date hasn't passed. One current today is counted at acceptance (billing_takeover.after_acceptance);
+    one starting later is counted from its start date, and the rider is settled at a later pass of the sweep (hourly,
+    a batch of riders at a time, those asked longest ago first). Whose it is to accept is the caller's to check: with
+    one of the rider's own logins as its payer, accepting it is the rider's own takeover (``taken_over``)."""
+    from core import adulthood
+    item = bill if bill is not None else version
+    if item is None or not _not_ended(item):
+        return False
+    riders = {row["id"] for row in await _live_rows(db, barn_id, student)}
+    if bill is not None:
+        return _bill_names(bill, set(await adulthood.rider_user_ids(db, student)), riders, student)
+    return _version_names(version, riders, student)
 
 
 async def taken_over(db, barn_id: str, student: Dict[str, Any]) -> bool:

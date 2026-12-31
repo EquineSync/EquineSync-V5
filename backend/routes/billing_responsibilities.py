@@ -5,7 +5,7 @@ from uuid import uuid4
 import hashlib
 import json
 from pymongo.errors import DuplicateKeyError
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
@@ -164,12 +164,19 @@ def build_router(*, db, get_current_user):
         return await db[br.COLLECTION].find(barn_filter(user, {'payer_user_id': user['id']}), {'_id': 0}).sort('created_at', -1).to_list(length=None)
 
     @router.get('/billing/guardian-access-notice')
-    async def guardian_access_notice(response: Response, user=Depends(get_current_user)):
-        # Turning 18 (#1672, approved 25 Dec 2026): whether the acceptance screens tell this login, before it
-        # accepts here, that accepting can end a guardian's access. True only while billing_takeover_ends_link is on.
+    async def guardian_access_notice(response: Response, user=Depends(get_current_user),
+                                     responsibility_id: Optional[str] = Query(None, max_length=100),
+                                     agreement_id: Optional[str] = Query(None, max_length=100),
+                                     version: Optional[int] = Query(None, ge=1)):
+        # Turning 18 (#1672): whether the acceptance screens show this login the financial-independence line (the
+        # words approved on 27 Dec 2026, 8113098092). Only where it's true: a guardian link at this barn, since
+        # accepting here settles only this barn's links; only while billing_takeover_ends_link is on; and, when the read
+        # names the item being accepted, only if accepting it is the rider's own takeover (#2367, 8143254977).
         response.headers['Cache-Control'] = 'no-store'
         from core import billing_takeover
-        return {'show': await billing_takeover.notice_applies(db, user_id=user['id'], barn_id=resolve_barn_id(user))}
+        return {'show': await billing_takeover.notice_applies(
+            db, user_id=user['id'], barn_id=resolve_barn_id(user), responsibility_id=responsibility_id,
+            agreement_id=agreement_id, version=version)}
 
     async def require_related_access(user):
         br.billing_access.require_not_minor(user)
