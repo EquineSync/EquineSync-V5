@@ -109,7 +109,7 @@ def test_the_block_is_read_for_the_readers_barn_only(honest):
     assert (block["completion_id"], block["outcome"]) == (cid, "issue")
     # And a reader in another barn is given no block for this barn's task.
     other = _user("admin-other", "admin", barn_id="barn-2")
-    assert _client(db, other).get("/api/tasks/task-feed/outcome-corrections").json() == {"items": []}
+    assert _client(db, other).get("/api/tasks/task-feed/outcome-corrections").json() == {"items": [], "recorded": None}
 
 
 def test_an_open_partial_names_its_progress_record_and_that_record_can_be_corrected(honest):
@@ -320,4 +320,4 @@ def test_the_history_route_keeps_items_and_adds_the_same_block(honest):
     assert [(i["before"]["outcome"], i["after"]["outcome"]) for i in body["items"]] == [("issue", "done")]
     assert body["recorded"] == _board(db, GROOM)[outcomes.RECORDED_BLOCK]
     assert body["recorded"]["outcome"] == "done"
-    assert _client(db, GROOM).get("/api/tasks/no-such-task/outcome-corrections").json() == {"items": []}
+    assert _client(db, GROOM).get("/api/tasks/no-such-task/outcome-corrections").json() == {"items": [], "recorded": None}

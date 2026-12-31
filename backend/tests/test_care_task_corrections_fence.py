@@ -6,12 +6,14 @@ can't see on Today can't be read or corrected by id either. Fake DB, no Mongo.
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from core import care_task_outcomes as outcomes
+from core import care_task_outcomes as outcomes, hlc_features
 from core.horse_ledger_grants import REMOVED_FIELD
 from routes.care_task_corrections import build_router as build_corrections_router
 from task_engine import CompleteBody, TaskEngine, build_router as build_task_router
@@ -94,12 +96,40 @@ def test_a_removed_reader_correcting_gets_the_unknown_task_answer_and_nothing_ch
     assert [(c["id"], c["outcome"]) for c in db.task_completions.rows] == [(cid, "done")]
 
 
+def _stored_turnout(db, task_id):
+    """A turnout completion as turnout's own writer stores it, seeded: that writer needs a transaction this fake lacks."""
+    next(t for t in db.tasks.rows if t["id"] == task_id)["status"] = "completed"
+    db.seed("task_completions", [{"id": "c-turnout", "task_id": task_id, "barn_id": "barn-1", "tenant_id": "default",
+                                  "outcome": "done", "completed_by_user_id": GROOM["id"], "voided": False,
+                                  "server_received_at": "2026-12-01T08:00:00Z"}])
+    return "c-turnout"
+
+
+@pytest.mark.parametrize("task_id,horse_id,recorded", [("task-vet", "horse-2", _record),
+                                                       ("task-turnout", "horse-3", _stored_turnout)],
+                         ids=["vet", "turnout"])
+def test_a_removed_reader_correcting_a_task_that_keeps_its_own_record_gets_the_unknown_task_answer(
+        honest, monkeypatch, task_id, horse_id, recorded):
+    # The own-record refusal (409) reads the named record and this reader's line, so it must never run for a reader
+    # the fence refuses: they get what an unknown id gets, and nothing changes.
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)   # a vet line can name the Health tab
+    db = _db()
+    cid = recorded(db, task_id)
+    _remove(db, GROOM, horse_id)
+    kept = [deepcopy(db[name].rows) for name in (outcomes.CORRECTIONS, "task_completions", "vet_records")]
+    r = _correct(db, GROOM, task_id, cid)
+    unknown = _correct(db, GROOM, "task-nobody-has", cid)
+    assert (r.status_code, r.json()) == (unknown.status_code, unknown.json()) == UNKNOWN
+    assert [deepcopy(db[name].rows) for name in (outcomes.CORRECTIONS, "task_completions", "vet_records")] == kept
+    assert _correct(db, MANAGER, task_id, cid).status_code == 409   # a reader not removed is refused as before
+
+
 @pytest.mark.parametrize("task_id", ["task-water", "task-pair"], ids=["bella", "comet-and-bella"])
 def test_a_removed_reader_reading_the_history_gets_the_unknown_task_answer(honest, task_id):
     db = _db()
     assert _correct(db, MANAGER, task_id, _record(db, task_id)).status_code == 200
     _remove(db, GROOM)
-    assert _history(db, GROOM, task_id) == _history(db, GROOM, "task-nobody-has") == {"items": []}
+    assert _history(db, GROOM, task_id) == _history(db, GROOM, "task-nobody-has") == {"items": [], "recorded": None}
     for reader in (MANAGER, GROOM_2):   # everyone else reads it as before
         assert [i["after"]["outcome"] for i in _history(db, reader, task_id)["items"]] == ["skipped"]
 
@@ -140,10 +170,25 @@ def test_removed_or_missing_history_is_empty_while_the_recorder_keeps_the_progre
                                   payload_actual={"reason": "Bucket split"}), GROOM))["completion"]["id"]
     _remove(db, GROOM_2)
     missing = _history(db, GROOM_2, "task-nobody-has")
-    assert _history(db, GROOM_2, "task-pair") == missing == {"items": []}
+    assert _history(db, GROOM_2, "task-pair") == missing == {"items": [], "recorded": None}
     record = _history(db, GROOM, "task-pair")["recorded"]
     assert (record["completion_id"], record["outcome"], record["can_correct"]) == (cid, "partial", True)
     neighbor = _history(db, GROOM, "task-feed")["recorded"]
     assert (neighbor["completion_id"], neighbor["outcome"]) == (issue_id, "issue")
     assert issue_id != cid
     assert not db[outcomes.CORRECTIONS].rows
+
+
+def test_unavailable_history_never_reads_corrections_or_recorded_details(honest, monkeypatch):
+    db = _db()
+    _record(db, "task-pair")
+    _remove(db, GROOM_2)
+    foreign = dict(GROOM, barn_id="barn-2")
+    history = AsyncMock(return_value=[])
+    recorded = AsyncMock(return_value=None)
+    monkeypatch.setattr(outcomes, "history", history)
+    monkeypatch.setattr(outcomes, "recorded_for", recorded)
+    for user, task in [(GROOM_2, "task-pair"), (foreign, "task-pair"), (GROOM, "task-nobody-has")]:
+        assert _history(db, user, task) == {"items": [], "recorded": None}
+    history.assert_not_awaited()
+    recorded.assert_not_awaited()
