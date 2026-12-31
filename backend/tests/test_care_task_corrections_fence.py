@@ -128,3 +128,22 @@ def test_a_task_on_a_horse_the_reader_was_not_removed_from_is_corrected_as_befor
     _remove(db, GROOM)               # from Bella
     assert _correct(db, GROOM, "task-feed", cid).status_code == 200
     assert len(_history(db, GROOM, "task-feed")["items"]) == 1
+
+
+def test_removed_or_missing_history_is_empty_while_the_recorder_keeps_the_progress_id(honest):
+    db = _db()
+    cid = asyncio.run(TaskEngine(db).complete_task(
+        "task-pair", CompleteBody(client_completion_id="partial-two-horses", outcome="partial",
+                                  payload_actual={"reason": "Only half eaten"}), GROOM))["completion"]["id"]
+    issue_id = asyncio.run(TaskEngine(db).complete_task(
+        "task-feed", CompleteBody(client_completion_id="issue-neighbor", outcome="issue",
+                                  payload_actual={"reason": "Bucket split"}), GROOM))["completion"]["id"]
+    _remove(db, GROOM_2)
+    missing = _history(db, GROOM_2, "task-nobody-has")
+    assert _history(db, GROOM_2, "task-pair") == missing == {"items": []}
+    record = _history(db, GROOM, "task-pair")["recorded"]
+    assert (record["completion_id"], record["outcome"], record["can_correct"]) == (cid, "partial", True)
+    neighbor = _history(db, GROOM, "task-feed")["recorded"]
+    assert (neighbor["completion_id"], neighbor["outcome"]) == (issue_id, "issue")
+    assert issue_id != cid
+    assert not db[outcomes.CORRECTIONS].rows

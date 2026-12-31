@@ -62,9 +62,16 @@ def _refusal(user, *, recorded_by, recorded_at, now) -> Optional[str]:
     return None
 
 
+def corrector_refusal(user: Optional[Dict[str, Any]], *, recorded_by: Any, recorded_at: Any,
+                      now: Optional[datetime] = None) -> Optional[str]:
+    """Why this person may not correct this dose (C59), or None: the question require_corrector asks, without raising,
+    for a screen that offers the correction only where it would be allowed."""
+    return _refusal(user, recorded_by=recorded_by, recorded_at=recorded_at, now=now)
+
+
 def require_corrector(user: Optional[Dict[str, Any]], *, recorded_by: Any, recorded_at: Any,
                       now: Optional[datetime] = None) -> None:
-    refusal = _refusal(user, recorded_by=recorded_by, recorded_at=recorded_at, now=now)
+    refusal = corrector_refusal(user, recorded_by=recorded_by, recorded_at=recorded_at, now=now)
     if refusal:
         raise HTTPException(403, refusal)
 

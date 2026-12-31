@@ -20,6 +20,7 @@ export const CATEGORY_META = {
 };
 
 export const GROUP_META = {
+  pending_feed: { label: "Feed outcomes awaiting confirmation", tone: "neutral" },
   overdue_critical: { label: "Overdue · Critical",       tone: "critical",  always: true },
   due_now:          { label: "Due now",                  tone: "warning",   always: true },
   upcoming_next_4h: { label: "Upcoming · next 4 hours",  tone: "info",      always: true },

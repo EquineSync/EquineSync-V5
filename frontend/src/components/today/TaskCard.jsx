@@ -13,7 +13,8 @@ import useFeedInstructionReview from "../../hooks/useFeedInstructionReview";
 import { limitLines, observationPayload } from "../../lib/rehabLimits";
 import RehabObservationForm, { emptyObservation } from "../RehabObservationForm";
 import TaskOutcomeForm, { emptyChoice, outcomeReady } from "./TaskOutcomeForm";
-import { PARTLY_DONE_SO_FAR, completes, otherOutcomesFor, outcomesFor, reasonOf, recordedWords, skips } from "../../lib/taskOutcomes";
+import OutcomeCorrection from "./OutcomeCorrection";
+import { PARTLY_DONE_SO_FAR, completes, labelOf, otherOutcomesFor, outcomesFor, reasonOf, recordedWords, skips } from "../../lib/taskOutcomes";
 
 /**
  * TaskCard — swipe right/left on touch, button on desktop. Bulk-select
@@ -32,7 +33,7 @@ function InstructionsLink({ horseId, label }) {
 const TaskCard = ({
   task, horses, onComplete, onSkip, onSelectToggle,
   selected, bulkMode, syncStateForTask, onFeedReviewChange, instructionReviews, timezone, localDate,
-  bulkChoice, onBulkChoice,
+  bulkChoice, onBulkChoice, onCorrected,
 }) => {
   const meta = CATEGORY_META[task.category] || CATEGORY_META.custom;
   const Icon = meta.icon;
@@ -53,15 +54,16 @@ const TaskCard = ({
   const [picking, setPicking] = useState(null);
   const startRef = useRef({ x: 0, t: 0, active: false });
   const completed = task.status === "completed" || task.status === "skipped";
+  const readOnly = completed || Boolean(task.pendingFeedOutcome);
   const feedReview = useFeedInstructionReview(task);
   const updateFeedReview = feedReview.update;
   const reportFeedReview = useCallback(state=>{
     updateFeedReview(state);onFeedReviewChange?.(task.id,state);
   },[updateFeedReview,onFeedReviewChange,task.id]);
 
-  const files = usePrivateAttachments({ adapter: "care_editor_task_evidence", subjectId: task.id, sourceVersion: "everyday-editor:v1", enabled: !completed });
+  const files = usePrivateAttachments({ adapter: "care_editor_task_evidence", subjectId: task.id, sourceVersion: "everyday-editor:v1", enabled: !readOnly });
   const editor = useCareEditor({ name: "task_evidence", subjectId: task.id, form: { files: evidence },
-    setForm: saved => setEvidence(saved.files || []), enabled: !completed, label: `Evidence for ${task.title}` });
+    setForm: saved => setEvidence(saved.files || []), enabled: !readOnly, label: `Evidence for ${task.title}` });
   const [attachmentError, setAttachmentError] = useState("");
   const selectionGate = useRef(false);
   const selectEvidence = async selectedFiles => {
@@ -114,7 +116,7 @@ const TaskCard = ({
   };
 
   const onTouchStart = (e) => {
-    if (completed || bulkMode) return;
+    if (readOnly || bulkMode) return;
     const t = e.touches[0];
     startRef.current = { x: t.clientX, t: Date.now(), active: true };
   };
@@ -209,7 +211,9 @@ const TaskCard = ({
 
           <div className="ml-auto flex items-center gap-1.5 flex-shrink-0">
             {sync && <SyncDot state={sync} />}
-            {completed ? (
+            {task.pendingFeedOutcome ? (
+              <span>{labelOf(task.pendingFeedOutcome) || "Outcome"} awaiting confirmation</span>
+            ) : completed ? (
               <span className={`inline-flex items-center gap-1.5 text-sm ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-ink"}`}
                 data-testid={`task-recorded-${task.id}`}>
                 {task.status === "skipped" ? <X aria-hidden="true" className="w-5 h-5" />
@@ -265,36 +269,38 @@ const TaskCard = ({
             {limits.map((l) => <div key={l.key} className="text-sm text-equine-inkMuted">{l.text}{l.notes ? ` · ${l.notes}` : ""}</div>)}
           </div>
         )}
-        {!completed && !bulkMode && observing && (
+        {!readOnly && !bulkMode && observing && (
           <RehabObservationForm value={observing} onChange={setObserving} onRecord={recordObserved} onCancel={() => setObserving(null)}
             disabled={files.busy || editor.locked || !feedReview.ready} testPrefix="task-observe" taskId={task.id} className="mt-2 ml-[54px]" />
         )}
-        {!completed && !bulkMode && picking && (
+        {!readOnly && !bulkMode && picking && (
           <TaskOutcomeForm task={task} choices={otherOutcomesFor(task)} value={picking} onChange={setPicking}
             onRecord={recordPicked} onCancel={() => setPicking(null)} observes={observes}
             disabled={files.busy || editor.locked || (completes(picking.outcome) && !feedReview.ready)}
             testPrefix="task-outcome" className="mt-2 ml-[54px]" />
         )}
         {/* FF-21-R005: in bulk mode each selected row says its own outcome before anything is sent. */}
-        {!completed && bulkMode && selected && onBulkChoice && (
+        {!readOnly && bulkMode && selected && onBulkChoice && (
           <TaskOutcomeForm task={task} choices={outcomesFor(task)} value={bulkChoice || emptyChoice()}
             onChange={(choice) => onBulkChoice(task.id, choice)} observes={false}
             testPrefix="bulk-outcome" className="mt-2 ml-[38px]" />
         )}
-        {!completed && task.status === "in_progress" && task.recorded_outcome === "partial" && (
+        {!readOnly && task.status === "in_progress" && task.recorded_outcome === "partial" && (
           <div className="mt-1 ml-[54px] text-sm text-equine-inkMuted" data-testid={`task-partly-done-${task.id}`}>{PARTLY_DONE_SO_FAR}</div>
         )}
-        {!completed && <InstructionReviewNotices task={task} horses={horses} reviews={instructionReviews} />}
+        {/* FF-21-R005 PR 2: a recorded outcome is corrected where the server says this person may. */}
+        {!task.pendingFeedOutcome && !bulkMode && onCorrected && <OutcomeCorrection task={task} onCorrected={onCorrected} />}
+        {!readOnly && <InstructionReviewNotices task={task} horses={horses} reviews={instructionReviews} />}
         {/* FF-08-R009: the horse's current care plan, one tap from the task. */}
         {(task.linked_horse_ids || []).filter((id) => horses[id]).slice(0, 3).map((id) => (
           <InstructionsLink key={id} horseId={id}
                             label={(task.linked_horse_ids || []).length > 1 ? ` for ${horses[id]?.name || "this horse"}` : ""} />
         ))}
-        {!completed && !bulkMode && <div className="mt-2"><CareEditorStatus editor={editor} />
+        {!readOnly && !bulkMode && <div className="mt-2"><CareEditorStatus editor={editor} />
           {(attachmentError || files.error) && <div role="alert">{attachmentError || files.error}</div>}
           {files.files.filter(file => !evidence.some(selectedFile => selectedFile.attachment_id === file.attachment_id)).map(file => <button type="button" key={file.attachment_id} className="underline text-sm mr-3" onClick={() => setEvidence(previous => [...previous, file])}>Use retained file: {file.name}</button>)}
         </div>}
-        {!completed && !bulkMode && evidence.length > 0 && (
+        {!readOnly && !bulkMode && evidence.length > 0 && (
           <div
             data-testid={`task-evidence-summary-${task.id}`}
             className="mt-3 ml-[54px] rounded-lg border border-equine-lilac/25 bg-equine-lilac/10 px-3 py-2 text-sm text-equine-inkMuted"

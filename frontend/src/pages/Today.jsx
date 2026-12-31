@@ -164,13 +164,14 @@ export default function Today() {
   const [bulkChoices, setBulkChoices] = useState({});
   // Sync state map: { [task_id]: 'queued' | 'syncing' | 'failed' }
   const [queueState, setQueueState] = useState({});
+  const [queuedOutcomes, setQueuedOutcomes] = useState({});
   const submissions = useRef(new Set());
   const feedReviews = useRef(new Map());
   const [,setFeedReviewVersion] = useState(0);
   // FF-01-R006 (R006-1c-4): the lock also ends the spinner and the sync time, as the engine task pages' lock ends their
   // loading. The page is sealed from then on: if the read that was out comes back, it is out of scope and shows nothing,
   // so it can never end them.
-  const scope = useOperationalContext(() => { setData(null); setPulseOn(false); showFailure(null); setHorses({}); setSelected(new Set()); setBulkChoices({}); setOptimistic({}); setOptimisticOutcome({}); setQueueState({}); setLoading(false); setLastSyncedAt(null); submissions.current.clear(); feedReviews.current.clear(); });
+  const scope = useOperationalContext(() => { setData(null); setPulseOn(false); showFailure(null); setHorses({}); setSelected(new Set()); setBulkChoices({}); setOptimistic({}); setOptimisticOutcome({}); setQueueState({}); setQueuedOutcomes({}); setLoading(false); setLastSyncedAt(null); submissions.current.clear(); feedReviews.current.clear(); });
 
   const { capture, requestConfig } = scope;
   // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off).
@@ -312,6 +313,7 @@ export default function Today() {
     let lastFailed = null;   // the first snapshot sets the baseline, so failures already queued at mount reload nothing
     return subscribeSyncState((q) => {
       const map = {};
+      const outcomes = {};
       let synced = 0;
       const { failed, taskIds } = newlyRefused(q, lastFailed);
       if (taskIds.size) {
@@ -326,6 +328,10 @@ export default function Today() {
         if (item.state === "synced") { synced += 1; continue; }
         const ids = item.kind === "bulk" ? (item.task_ids || []) : [item.task_id];
         for (const tid of ids) {
+          if (item.state !== "failed") {
+            const input = item.kind === "bulk" ? item.body?.items?.find(row => row.task_id === tid) : item.body;
+            outcomes[tid] = item.action === "skip" ? "skipped" : input?.outcome || true;
+          }
           if (item.state === "held") map[tid] = "held";
           else if (item.state === "failed" && map[tid] !== "held") map[tid] = "failed";
           else if (item.state === "syncing" && !["failed", "held"].includes(map[tid])) map[tid] = "syncing";
@@ -333,6 +339,7 @@ export default function Today() {
         }
       }
       setQueueState(map);
+      setQueuedOutcomes(outcomes);
       if (synced > lastSyncedCount) {
         lastSyncedCount = synced;
         reload();
@@ -387,7 +394,7 @@ export default function Today() {
       if (["turnout_out", "turnout_in"].includes(task.category) && getPendingForTask(task.id).length) { toast.error("Check this turnout’s saved outcome before making another record."); return false; }
       await enqueueComplete(task.id, { ...options, outcome, ...(isTurnout(task) ? { turnout: true } : {}) });
       if (!current()) return false;
-      if (!isTurnout(task)) applyOptimistic(task.id, optimisticStatus(outcome), outcome);
+      if (!isTurnout(task) && task.category !== "feed") applyOptimistic(task.id, optimisticStatus(outcome), outcome);
       toast.success(`${task.title}: ${instructionReviews.unchecked ? UNCHECKED_ONE : savedWords(outcome)}`, { duration: 2200 });
       return true;
     } catch { if (current()) toast.error("The completion could not be saved. Keep this page open and try again."); return false; }
@@ -408,7 +415,7 @@ export default function Today() {
       const outcome = refused ? "refused" : "skipped";
       await enqueueSkip(task.id, { refused, reason: why, ...(isTurnout(task) ? { turnout: true } : {}) });
       if (!current()) return false;
-      if (!isTurnout(task)) applyOptimistic(task.id, "skipped", outcome);
+      if (!isTurnout(task) && task.category !== "feed") applyOptimistic(task.id, "skipped", outcome);
       toast(`${task.title}: ${savedWords(outcome)}`, { duration: 2200 });
       return true;
     } catch { if (current()) toast.error("The skip could not be saved. Keep this page open and try again."); return false; }
@@ -451,7 +458,7 @@ export default function Today() {
       await enqueueBulkComplete(rows.map(({task,choice})=>({ task_id: task.id, outcome: choice.outcome, reason: reasonOf(choice) })),
         { shared_note: "Recorded in bulk on Today", turnout_task_ids: turnoutRows.map(task => task.id) });
       if (!current()) return;
-      rows.filter(({task})=>!isTurnout(task)).forEach(({task,choice}) => applyOptimistic(task.id, optimisticStatus(choice.outcome), choice.outcome));
+      rows.filter(({task})=>!isTurnout(task)&&task.category!=="feed").forEach(({task,choice}) => applyOptimistic(task.id, optimisticStatus(choice.outcome), choice.outcome));
       const allDone = rows.every(({choice})=>choice.outcome==="done");
       toast.success(`${ids.length} ${allDone ? "completions" : "outcomes"} ${instructionReviews.unchecked ? UNCHECKED_MANY : "saved for synchronization"}`, { duration: 2200 });
       endBulk();
@@ -461,7 +468,7 @@ export default function Today() {
 
   const grouped = useMemo(() => {
     if (!data) return null;
-    const out = {};
+    const out = { pending_feed: [] };
     for (const key of GROUP_ORDER) out[key] = [];
     const seenIds = new Set();
     for (const key of GROUP_ORDER) {
@@ -472,7 +479,9 @@ export default function Today() {
         const mergedStatus = override || t.status;
         const merged = { ...t, status: mergedStatus, ...(override ? { recorded_outcome: optimisticOutcome[t.id] } : {}) };
         if (filter && merged.category !== filter) continue;
-        if (override === "completed" || override === "skipped") {
+        if (t.category === "feed" && key !== "completed_today" && queuedOutcomes[t.id]) {
+          out.pending_feed.push({ ...t, pendingFeedOutcome: queuedOutcomes[t.id] });
+        } else if (override === "completed" || override === "skipped") {
           out.completed_today.push(merged);
         } else {
           out[key].push(merged);
@@ -480,7 +489,7 @@ export default function Today() {
       }
     }
     return out;
-  }, [data, optimistic, optimisticOutcome, filter]);
+  }, [data, optimistic, optimisticOutcome, filter, queuedOutcomes]);
 
   const totalActionable = grouped
     ? (grouped.overdue_critical.length + grouped.due_now.length
@@ -636,7 +645,7 @@ export default function Today() {
         // Try again reads the day again; the list comes back with a new answer, never the one that threw.
         <WidgetBoundary name="Today's task list" what="Today's tasks" testid="today-tasks-boundary"
           onRetry={reload} retrying={loading} resetKey={data} onCaught={listCaught}>
-          {GROUP_ORDER.map((k) => (
+          {[...GROUP_ORDER, "pending_feed"].map((k) => (
             <TodayGroup
               key={k}
               groupKey={k}
@@ -646,19 +655,20 @@ export default function Today() {
               onSkip={onSkip}
               onSelectToggle={toggleSelect}
               selectedSet={selected}
-              bulkMode={bulkMode}
+              bulkMode={bulkMode && k !== "pending_feed"}
               bulkChoices={bulkChoices}
               onBulkChoice={onBulkChoice}
+              onCorrected={reload}
               syncStateForTask={syncStateForTask}
               onSelectGroup={selectGroup}
               onFeedReviewChange={reportFeedReview}
               instructionReviews={instructionReviews.byHorse}
-              reassign={reassign}
+              reassign={k === "pending_feed" ? null : reassign}
               timezone={data?.timezone}
               localDate={data?.local_date}
             />
           ))}
-          {!totalActionable && (
+          {!totalActionable && !grouped.pending_feed.length && (
             <Empty>
               <Sparkles className="w-7 h-7 text-equine-lilac mx-auto mb-2.5" />
               <div className="text-[15px] text-equine-ink mb-1">All caught up.</div>
