@@ -32,7 +32,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 from pymongo.errors import DuplicateKeyError
 
-from core import audit, barn_scope, refusal_detail
+from core import audit, barn_scope, medication_givers, refusal_detail
 from core.authorship import author_snapshot, strip_snapshot
 from core.helpers import clean, new_id
 from core.horse_scope import horse_read_filter
@@ -80,7 +80,8 @@ def draft_problem(payload: Dict[str, Any]) -> Optional[str]:
     form = payload.get("form")
     if form is not None:
         if any(form.get(key) is not None and not text(form[key], limit, True) for key, limit in DRAFT_TEXT.items()) \
-                or ("times" in form and not times(form["times"], True)):
+                or ("times" in form and not times(form["times"], True)) \
+                or ("givers" in form and not medication_givers.draft_givers_fit(form["givers"])):
             return "A medication order draft keeps the form's own text."
     submission = payload.get("submission")
     if submission is not None:
@@ -90,13 +91,17 @@ def draft_problem(payload: Dict[str, Any]) -> Optional[str]:
                 or (body.get("route") is not None and not text(body["route"], DRAFT_TEXT["route"], True)) \
                 or (body.get("times") is not None and not times(body["times"], False)):
             return "A pending medication order names the medicine, the dose and how often, as text."
+        if body.get("givers") is not None and not medication_givers.draft_givers_fit(body["givers"]):
+            return "A medication order draft keeps the form's own text."
     return None
 
 
 class MedicationOrderIn(MedicationIn):
     """POST /api/medications's body: an order, and the request id its form sends (read only while
-    CARE_ORDER_OPERATIONS_ENABLED is on; checked by create_medication_order, so off it is ignored as before)."""
+    CARE_ORDER_OPERATIONS_ENABLED is on; checked by create_medication_order, so off it is ignored as before), and who
+    may give it (C56: read only while CARE_ORDER_GIVERS_ENABLED is on; core/medication_givers)."""
     request_id: Optional[Any] = None
+    givers: Optional[Any] = None
 
 
 # FF-10-R010 (plan #1700): a person's order carries a request id, and a retry returns the one order it made.
@@ -142,7 +147,8 @@ def authors_enabled() -> bool:
 
 # Founder C54 (3 Nov 2026): orders are quick to enter (label, dose, frequency, route, times), nothing filled in for the
 # person. The horse profile offers the form where the server says this person may order for the horse; off, 404.
-# "Who may give it" is C56's, with the giver check at recording (lead's ruling, 11 Nov 2026): not in this form yet.
+# "Who may give it" is C56's, with the giver check at recording (lead's ruling, 11 Nov 2026): core/medication_givers,
+# offered on this form while CARE_ORDER_GIVERS_ENABLED is on.
 QUICK_ENTRY_ENV = "CARE_ORDER_QUICK_ENTRY_ENABLED"
 REQUIRED_FIELDS = ("name", "dosage", "frequency")
 
@@ -160,12 +166,15 @@ async def quick_entry(db, actor: Dict[str, Any], horse_id: Any) -> Dict[str, Any
     if await read_only_for(db, actor):
         return {"can_order": False}
     try:
-        await _authorize_order(db, actor, horse_id)
+        found, _basis = await _authorize_order(db, actor, horse_id)
     except HTTPException:
         return {"can_order": False}
     answer = {"can_order": True, "required": list(REQUIRED_FIELDS), "dosage_pattern": MEDICATION_DOSAGE_RE.pattern}
     if operations_enabled() and _private_drafts_work():   # the form sends a request id and keeps a private draft
         answer["operations"] = True
+    if medication_givers.enabled():   # C56: who the form offers to name, none chosen
+        horse = await db.horses.find_one({"id": found["id"]}, {"_id": 0})
+        answer["givers"] = await medication_givers.offered(db, horse) if horse else []
     return answer
 
 
@@ -378,7 +387,10 @@ def _record_fingerprint_version() -> str:
 def _fingerprint(order: Dict[str, Any]) -> str:
     """An order as stored (the horse and the order's fields, the dose and route trimmed), so a retry of the same words is
     the same order and anything else is another. Computed alike from a new save and from the order a request made."""
-    return hashlib.sha256(json.dumps([FINGERPRINT_VERSION, {k: order.get(k) for k in FINGERPRINT_FIELDS}], sort_keys=True,
+    words = {k: order.get(k) for k in FINGERPRINT_FIELDS}
+    if order.get("givers"):   # only when named (C56), so an order that names no one keeps its fingerprint
+        words["givers"] = order["givers"]
+    return hashlib.sha256(json.dumps([FINGERPRINT_VERSION, words], sort_keys=True,
                                      separators=(",", ":"), default=str).encode()).hexdigest()
 
 
@@ -440,7 +452,8 @@ async def _authorize_order(db, actor: Dict[str, Any], horse_id: Any):
 
 
 async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str, Any], fields: Dict[str, Any],
-                                  source: Optional[Dict[str, Any]] = None, request_id: Any = None) -> Dict[str, Any]:
+                                  source: Optional[Dict[str, Any]] = None, request_id: Any = None,
+                                  givers: Any = None) -> Dict[str, Any]:
     """Create one medication order as ``actor`` and return it as POST /api/medications does.
 
     ``horse`` is read only for its id: the horse is found again under the actor's own barn scope and removed-custodian
@@ -448,7 +461,9 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
     the order belongs to the horse's barn. ``fields`` are MedicationIn's names without horse_id. With ``source``, a second call for the same source
     returns the first order and writes nothing. With ``request_id`` (CARE_ORDER_OPERATIONS_ENABLED on; ignored off), a
     second call by the same person with the same id and the same order returns the first order and writes nothing, once
-    the person's authority for the horse is decided again above. No dose and no medication log is written here.
+    the person's authority for the horse is decided again above. With ``givers`` (CARE_ORDER_GIVERS_ENABLED on; ignored
+    off), the order names who may give it, each from the horse's pool (core/medication_givers). No dose and no
+    medication log is written here.
     """
     checked_source = _checked_source(source)
     if checked_source and request_id is not None:
@@ -459,6 +474,10 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
     doc = _order_body(horse_id, fields).model_dump()
     doc["dosage"] = (doc.get("dosage") or "").strip()
     doc["route"] = (doc.get("route") or "").strip() or None   # a blank route is no route, not an empty word
+    # C56: part of the order, so a retry naming others is another order; none named stores none (never filled in).
+    named = medication_givers.normalized(givers) if medication_givers.enabled() else None
+    if named:
+        doc["givers"] = named
     request = request_id if operations_enabled() else None
     if request is not None:
         if not valid_request_id(request):
@@ -470,6 +489,8 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
             return existing
         doc["request_id"] = request
     doc["dosage"] = validate_dosage(doc["dosage"])
+    if named:   # after a retry's lookup, as the dose rule: each must be someone who may give this horse's doses now
+        await medication_givers.require_in_pool(db, await db.horses.find_one({"id": horse_id}, {"_id": 0}) or {}, named)
     if checked_source:
         await ensure_source_index(db)
         existing = await _existing_for(db, checked_source, horse_id, order_barn)

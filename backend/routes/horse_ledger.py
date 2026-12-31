@@ -1001,9 +1001,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if barn_scope.is_barn_staff(user):
             return logs
         from core import care_item_instructions as ci  # read when used: harnesses stub core modules
+        from core import medication_givers   # a held dose's review is barn management's (C56)
         if await ci.speaks_for_horse(db, user, horse, barn_id or ""):
-            return logs
-        return [{k: v for k, v in row.items() if k not in ("corrections", "void_reason")} for row in logs]
+            return [medication_givers.for_reader(row) for row in logs]
+        return [{k: v for k, v in row.items() if k not in ("corrections", "void_reason", "giver_hold")} for row in logs]
 
     async def _load_horse_or_404(horse_id, user, *, store=None):
         horse = await (store if store is not None else db).horses.find_one(

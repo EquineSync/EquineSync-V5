@@ -309,11 +309,13 @@ ACTIONS: Tuple[Action, ...] = (
     Action("medication_administration", "FF-10", ("FF-10-R002", "FF-10-R003"),
            "Log, amend or void a medication administration", CURRENT,
            _r("POST /api/medication-logs", "PATCH /api/medication-logs/{log_id}",
-              "POST /api/medication-logs/{log_id}/void"),
+              "POST /api/medication-logs/{log_id}/void", "POST /api/care/giver-holds/{log_id}/review"),
            "care._reject_provider_care_write (barn staff); amend or void: dose_corrections.require_corrector (C59: the "
            "recorder within 24 hours or barn management, reason always; the Health Care Logs store and medication task "
-           "corrections and voids follow the same rule)",
-           ("medication_logs",)),
+           "corrections and voids follow the same rule); with CARE_ORDER_GIVERS_ENABLED (C56), a dose by someone "
+           "outside the order's givers is recorded and held, and its review is barn_scope.require_barn_management "
+           "(404 while off)",
+           ("medication_logs", "notifications", "audit_log")),
     Action("clinical_records", "FF-10", ("FF-10-R003", "FF-10-R007"), "Record vet visits, injuries and wellness",
            CURRENT,
            _r("POST /api/vet-records", "POST /api/injuries", "POST /api/wellness"),
