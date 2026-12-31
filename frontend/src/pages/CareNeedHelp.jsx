@@ -9,6 +9,7 @@ import { careHelpAvailable, careHelpKnownAbsent, careHelpRefusal, LEAD_ROLES, MA
 // is said to have it until they acknowledge, nor to be handling it until they take it.
 
 const REQUESTS = "/care-help/requests";
+const MINE = "/care-help/requests/mine";   // G-078: the reader's own requests (core/care_help.my_requests)
 const CONTACTS = "/care-help/contacts";
 const RECIPIENT_ROLES = ["admin", "barn_manager", "trainer"];   // core/care_help.RECIPIENT_ROLES
 const MAX_RECIPIENTS = 10;   // core/care_help.MAX_RECIPIENTS
@@ -94,16 +95,22 @@ function CloseForm({ requestId, onDone, testid }) {
 }
 
 // What the server said after asking: who it reached, who to reach directly, and who to call while nobody has it.
-function Answer({ answer, onClosed }) {
+// G-078: one of the reader's own requests, as the server answered it (core/care_help._answer), in Your Requests: the
+// same words after a reload as right after asking, each only once its action is recorded. Management are never told
+// to contact their manager.
+function Answer({ answer, horseName, management, onClosed }) {
   const record = answer.record;
   return (
-    <div className={`${card} grid gap-2 text-sm text-equine-inkMuted`} data-testid="care-help-answer">
+    <li className={`${card} grid gap-2 text-sm text-equine-inkMuted`} data-testid="care-help-answer">
+      <div className="text-equine-inkMuted">{URGENCY[record.urgency] || record.urgency} · {horseName}</div>
+      <p>{record.message}</p>
       <div data-testid="care-help-answer-state">{stateWords(record)}</div>
       {answer.direct_contact ? (
         <p data-testid="care-help-direct-contact">
           {answer.direct_contact.length
             ? `Not every inbox notice was confirmed written. Contact them directly: ${names(answer.direct_contact)}.`
-            : "Contact your manager directly, then record that contact below."}
+            : management ? "Contact someone who can help directly, then record that contact below."
+              : "Contact your manager directly, then record that contact below."}
         </p>
       ) : null}
       {answer.call_now ? (
@@ -115,13 +122,16 @@ function Answer({ answer, onClosed }) {
           ) : null}
         </p>
       ) : null}
-      {record.closure ? <p>{closureWords(record.closure)}</p> : (
+      {record.responsibility ? (
+        <div data-testid="care-help-answer-responsibility">{handlingWords(record.responsibility)}</div>
+      ) : null}
+      {record.closure ? <p data-testid="care-help-answer-closure">{closureWords(record.closure)}</p> : (
         <>
-          <p>Close it here when it is over. After you leave this page, whoever is handling it or barn management can close it.</p>
+          <p>Close it here when it is over. It stays in Your Requests until a day after it is closed.</p>
           <CloseForm requestId={record.id} testid="care-help-answer-close" onDone={(data) => data && onClosed(data)} />
         </>
       )}
-    </div>
+    </li>
   );
 }
 
@@ -131,6 +141,15 @@ function stateWords(record) {
   }
   return STATE[record.state] || record.state;
 }
+// A refusal in the server's own words, then ours, with exactly one stop between them whatever the server ended with.
+const thenSay = (refusal, next) => {
+  const words = String(refusal).trim();
+  return `${/[.!?]$/.test(words) ? words : `${words}.`} ${next}`;
+};
+
+function handlingWords(responsibility) {
+  return `${responsibility.by?.name || "Someone"} is handling it, since ${fmtDateTime(responsibility.at)}.`;
+}
 function closureWords(closure) {
   return `${CLOSURE[closure.kind] || closure.kind}, by ${closure.by?.name || "someone"}, ${fmtDateTime(closure.at)}: ${closure.outcome}`;
 }
@@ -139,13 +158,12 @@ function closureWords(closure) {
 // it is off only from the server's refusal, so the form says so before they need it. A lead refused as off reads the
 // setting again, and the refusal goes only when an answer to a read or save started after it says the setting is on;
 // while none has, the refusal stays, and if a read fails the settings say they may be out of date.
-function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
+function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff, onAsked }) {
   const reads = lead && barn.on !== null;
   const barnOn = reads ? barn.on : null;
   const { form, set, reset, operation } = useOperationForm({ horse_id: "", urgency: "routine", message: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const [answer, setAnswer] = useState(null);
   const [refusedOff, setRefusedOff] = useState(null);
   // A lead's "off" refusal is stamped with the newest settings request started when it arrives (seq). Only an answer to
   // a request started after it, saying on, retires it, in the same render that shows that answer.
@@ -156,13 +174,14 @@ function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
     setBusy(true); setError(null); setOffRefusal(null);
     try {
       const r = await api.post(REQUESTS, { operation_id: operation, ...form });
-      setAnswer(r.data);
+      onAsked(r.data);   // shown in Your Requests below
       reset();
     } catch (err) {
       if (err?.response?.data?.detail?.code === "need_help_off") {
         if (lead) { setOffRefusal({ text: err.response.data.detail.message, seq: seq.current }); onRefusedOff(); }   // the reread shows the off view
         else setRefusedOff(err.response.data.detail.message);
-      } else setError(errorText(err, "That did not go through. Try again, or contact your manager directly."));
+      } else setError(errorText(err, management ? "That did not go through. Try again, or contact someone who can help directly."
+        : "That did not go through. Try again, or contact your manager directly."));
     } finally {
       setBusy(false);
     }
@@ -187,7 +206,6 @@ function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
       <section className="space-y-3" data-testid="care-help-ask">
         <h2 className="text-xl font-serif text-equine-silver">Ask for Help</h2>
         <p className={`${card} text-sm text-equine-inkMuted`} data-testid="care-help-off">{off}</p>
-        {answer ? <Answer answer={answer} onClosed={(data) => setAnswer({ ...data })} /> : null}
       </section>
     );
   }
@@ -196,7 +214,9 @@ function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
       <h2 className="text-xl font-serif text-equine-silver">Ask for Help</h2>
       {!reads ? (
         <p className="text-sm text-equine-inkMuted" data-testid="care-help-ask-note">
-          Barn management decides whether Need Help is on for this barn. If it is off, your request is refused: contact your manager directly, then record that contact below.
+          {management
+            ? "Barn management decides whether Need Help is on for this barn. If it is off, your request is refused: contact someone who can help directly, then record that contact below."
+            : "Barn management decides whether Need Help is on for this barn. If it is off, your request is refused: contact your manager directly, then record that contact below."}
         </p>
       ) : null}
       <form onSubmit={submit} className={`${card} grid gap-3`}>
@@ -215,13 +235,75 @@ function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
         </label>
         {error || offRefusal ? (
           <p role="alert" className="text-equine-inkMuted text-sm" data-testid="care-help-ask-error">
-            {error || (offStill ? offRefusal.text : "Your last request was not sent. Need Help is on now: send it again.")}
+            {error || (offStill ? (management
+              ? "Need Help is off for this barn. Record the exception on the task and contact someone who can help directly, then record that contact."
+              : offRefusal.text)
+              : "Your last request was not sent. Need Help is on now: send it again.")}
           </p>
         ) : null}
         <div><button type="submit" className={button} disabled={busy || !form.horse_id || !form.message.trim()}
           data-testid="care-help-ask-send">Ask for help</button></div>
       </form>
-      {answer ? <Answer answer={answer} onClosed={(data) => setAnswer({ ...data })} /> : null}
+    </section>
+  );
+}
+
+// G-078 (CARE-WF-006): the reader's own requests as the server holds them now (GET /care-help/requests/mine): open
+// ones, and those closed in the last day. A request asked or closed on this page shows at once with the server's
+// answer, until a read started after it answers with that request; an older read's answer is dropped. While Need Help
+// is off they still read and close. Nobody else's requests are here.
+function YourRequests({ horseNames, management, latest }) {
+  const [rows, setRows] = useState(null);   // the newest read's answers; null until a read has answered
+  const [here, setHere] = useState({});     // answers given on this page that no later read has answered, by id
+  const [error, setError] = useState(null);
+  const reads = useRef(0);
+  const load = useCallback(() => {
+    const mine = ++reads.current;
+    setError(null);
+    api.get(MINE)
+      .then((r) => {
+        if (mine !== reads.current) return;
+        const read = Array.isArray(r.data) ? r.data : [];
+        const ids = new Set(read.map((a) => a.record?.id));
+        setRows(read);
+        setHere((h) => Object.fromEntries(Object.entries(h).filter(([id]) => !ids.has(id))));
+      })
+      .catch((e) => { if (mine === reads.current) setError(errorText(e, "Your requests could not be loaded.")); });
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const keep = useCallback((data) => {
+    if (data?.record?.id) setHere((h) => ({ ...h, [data.record.id]: data }));
+    load();
+  }, [load]);
+  useEffect(() => { if (latest) keep(latest); }, [latest, keep]);
+  const shown = useMemo(() => {
+    const read = rows || [];
+    const ids = new Set(read.map((a) => a.record?.id));
+    const added = Object.values(here).filter((a) => !ids.has(a.record.id))
+      .sort((a, b) => String(b.record.requested_at).localeCompare(String(a.record.requested_at)));
+    return [...added, ...read.map((a) => here[a.record?.id] || a)];
+  }, [rows, here]);
+  return (
+    <section className="space-y-3" data-testid="care-help-mine">
+      <h2 className="text-xl font-serif text-equine-inkMuted">Your Requests</h2>
+      {error ? (
+        <div className="space-y-2">
+          <p role="alert" className="text-equine-inkMuted" data-testid="care-help-mine-failed">{error}</p>
+          <button type="button" className={button} onClick={load}>Try Again</button>
+        </div>
+      ) : null}
+      {shown.length ? (
+        <ul className="grid gap-3">
+          {shown.map((a) => (
+            <Answer key={a.record.id} answer={a} horseName={horseNames[a.record.horse_id] || "A horse"}
+              management={management} onClosed={keep} />
+          ))}
+        </ul>
+      ) : rows !== null ? <p className="text-equine-inkMuted" data-testid="care-help-mine-empty">No open help requests from you.</p>
+        : !error ? <p role="status" className="text-equine-inkMuted">Loading your requests…</p> : null}
+      {rows !== null && !error ? (
+        <div><button type="button" className={button} onClick={load} data-testid="care-help-mine-again">Check Again</button></div>
+      ) : null}
     </section>
   );
 }
@@ -317,7 +399,7 @@ function RequestCard({ row, horseName, me, management, onChanged }) {
         </ul>
       ) : null}
       {row.responsibility ? (
-        <div data-testid="care-help-responsibility">{row.responsibility.by?.name || "Someone"} is handling it, since {fmtDateTime(row.responsibility.at)}.</div>
+        <div data-testid="care-help-responsibility">{handlingWords(row.responsibility)}</div>
       ) : null}
       {row.closure ? <div data-testid="care-help-closure">{closureWords(row.closure)}</div> : null}
       {note ? <p role="status">{note}</p> : null}
@@ -524,6 +606,7 @@ export default function CareNeedHelp() {
   const settingsSeq = useRef(0);
   const [reloadKey, setReloadKey] = useState(0);
   const [asked, setAsked] = useState(0);
+  const [latest, setLatest] = useState(null);   // the answer to the newest request asked on this page
   useEffect(() => {
     let live = true;
     careHelpAvailable().then((value) => live && setProbe({ available: value, absent: careHelpKnownAbsent(), refusal: careHelpRefusal() }));
@@ -557,17 +640,21 @@ export default function CareNeedHelp() {
           ? <p className="text-equine-inkMuted" data-testid="care-help-unavailable">Need Help is not available here.</p>
           : probe.refusal ? (
             <p role="alert" className="text-equine-inkMuted" data-testid="care-help-refused">
-              {`${probe.refusal.replace(/\.$/, "")}. Contact your manager directly.`}
+              {thenSay(probe.refusal, management ? "Contact someone who can help directly." : "Contact your manager directly.")}
             </p>
           ) : (
             <div className="space-y-2" data-testid="care-help-unreachable">
-              <p role="alert" className="text-equine-inkMuted">Need Help could not be reached. Try again, or contact your manager directly.</p>
+              <p role="alert" className="text-equine-inkMuted">{management
+                ? "Need Help could not be reached. Try again, or contact someone who can help directly."
+                : "Need Help could not be reached. Try again, or contact your manager directly."}</p>
               <button type="button" className={button} onClick={askAgain}>Try again</button>
             </div>
           ))
           : (
             <>
-              <AskForHelp horses={pickable} lead={lead} barn={barn} seq={settingsSeq} management={management} onRefusedOff={readSettingsAgain} />
+              <AskForHelp horses={pickable} lead={lead} barn={barn} seq={settingsSeq} management={management} onRefusedOff={readSettingsAgain}
+                onAsked={setLatest} />
+              <YourRequests horseNames={horseNames} management={management} latest={latest} />
               <DirectContact horses={pickable} />
               {lead ? <HelpRequests horseNames={horseNames} me={user?.id} management={management} /> : null}
               {lead ? <HelpSettings management={management} seq={settingsSeq} onLoaded={onSettings} onFailed={onSettingsFailed}

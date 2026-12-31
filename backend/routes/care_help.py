@@ -82,6 +82,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         result = await help_.close(db, user=user, barn_id=resolve_barn_id(user), request_id=request_id, body=body)
         return await _audit(request, user, "care.need_help.closed", result, "care_help_request")
 
+    @router.get("/care-help/requests/mine")
+    async def my_requests(user=Depends(get_current_user)):
+        # G-078: the person who asked reads their own requests, open and closed in the last day, whatever the barn's
+        # setting. The leads' list below doesn't change.
+        _staff(user)
+        return await help_.my_requests(db, user=user, barn_id=resolve_barn_id(user))
+
     @router.get("/care-help/requests")
     async def list_requests(user=Depends(get_current_user)):
         barn_scope.require_barn_lead(user, "Barn management or a trainer coordinates help requests")
