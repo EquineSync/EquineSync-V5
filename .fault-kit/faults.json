@@ -1,0 +1,657 @@
+{
+  "head": "6ae4023ecf521dfc4604ec61b38e7c156fa4bc78",
+  "controls": [
+    {
+      "id": "C1-a-real-fault",
+      "what": "control: a real fault (K10's)",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "        return DOSE_NOT_HERE\n",
+      "new": "        return None\n",
+      "test": "dose",
+      "expect": "caught"
+    },
+    {
+      "id": "C2-comment-only",
+      "what": "control: a comment",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "# effect already left its own record.\n",
+      "new": "# effect already left its own record; a comment only.\n",
+      "test": "block",
+      "expect": "passed"
+    },
+    {
+      "id": "C3-an-import-that-exists",
+      "what": "control: an import that exists",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "from __future__ import annotations\n",
+      "new": "from __future__ import annotations\nimport json as _kit_unused  # noqa: F401\n",
+      "test": "block",
+      "expect": "passed"
+    },
+    {
+      "id": "C4-a-broken-import",
+      "what": "control: an import that does not exist",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "from __future__ import annotations\n",
+      "new": "from __future__ import annotations\nimport equinesync_no_such_module_for_the_kit  # noqa: F401\n",
+      "test": "block",
+      "expect": "not run"
+    },
+    {
+      "id": "C5-screen-real",
+      "what": "control: a real screen fault (S03's)",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "  if (recorded.corrected_by !== \"correction\" && where) {",
+      "new": "  if (false) {",
+      "test": "j_where",
+      "expect": "caught"
+    },
+    {
+      "id": "C6-screen-broken-import",
+      "what": "control: a screen import that does not exist",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "import React, { useRef, useState } from \"react\";\n",
+      "new": "import React, { useRef, useState } from \"react\";\nimport \"./equinesync-no-such-module-for-the-kit\";\n",
+      "test": "j_where",
+      "expect": "not run"
+    },
+    {
+      "id": "C7-screen-comment",
+      "what": "control: a comment in the screen file",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "// (task.recorded.can_correct, from the rule its correction route applies); the screen never works it out from roles.\n",
+      "new": "// (task.recorded.can_correct, from the rule its correction route applies); the screen never works it out from roles (a comment only).\n",
+      "test": "j_where",
+      "expect": "passed"
+    },
+    {
+      "id": "C8-startup-syntax-break",
+      "what": "control: a syntax break at column 0 in a module the app imports at start-up (server.py:1021)",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "from __future__ import annotations\n",
+      "new": "from __future__ import annotations\ndef broken(:\n",
+      "test": "block",
+      "expect": "not run"
+    },
+    {
+      "id": "C9-screen-syntax-break",
+      "what": "control: a syntax break at column 0 in a screen file the named Jest test imports (TaskCard.jsx)",
+      "file": "frontend/src/components/today/TaskCard.jsx",
+      "old": "import OutcomeCorrection from \"./OutcomeCorrection\";\n",
+      "new": "import OutcomeCorrection from \"./OutcomeCorrection\";\nconst broken = (;\n",
+      "expect": "not run",
+      "test": "j_where"
+    }
+  ],
+  "faults": [
+    {
+      "id": "K01-anyone-corrects-on-today",
+      "what": "the shared rule lets anyone correct (Today's read)",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "    if not is_lead and completion.get(\"completed_by_user_id\") != user[\"id\"]:\n        return 403, NOT_YOURS\n",
+      "new": "",
+      "test": "groom_today"
+    },
+    {
+      "id": "K01b-anyone-corrects-on-the-route",
+      "what": "the shared rule lets anyone correct (the route)",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "    if not is_lead and completion.get(\"completed_by_user_id\") != user[\"id\"]:\n        return 403, NOT_YOURS\n",
+      "new": "",
+      "test": "groom_route"
+    },
+    {
+      "id": "K02-can-correct-ignores-the-kind",
+      "what": "can_correct ignores corrected_by",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "\"can_correct\": way == CORRECTED_BY_CORRECTION\n",
+      "new": "\"can_correct\": True\n",
+      "test": "dose"
+    },
+    {
+      "id": "K03-own-record-read-as-correction",
+      "what": "turnout, vet and farrier read as a correction",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "    if category in OWN_RECORD_CATEGORIES:\n        return CORRECTED_BY_OWN_RECORD\n",
+      "new": "",
+      "test": "turnout_out"
+    },
+    {
+      "id": "K04-no-barn-filter",
+      "what": "the read drops its barn filter",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "{\"barn_id\": barn_id, \"task_id\": {\"$in\": ids}, \"voided\": {\"$ne\": True}},",
+      "new": "{\"task_id\": {\"$in\": ids}, \"voided\": {\"$ne\": True}},",
+      "test": "barn"
+    },
+    {
+      "id": "K05-block-with-the-switch-off",
+      "what": "the block is set with the switch off",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "    blocks = user is not None and enabled()\n",
+      "new": "    blocks = user is not None\n",
+      "test": "switch_off"
+    },
+    {
+      "id": "K06-first-progress-record-speaks",
+      "what": "the first progress record speaks",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "            progress[row[\"task_id\"]] = row   # the latest one received stands for the task's progress\n",
+      "new": "            progress.setdefault(row[\"task_id\"], row)\n",
+      "test": "partial"
+    },
+    {
+      "id": "K07-history-drops-the-block",
+      "what": "the history answer drops the block",
+      "file": "backend/routes/care_task_corrections.py",
+      "old": "await outcomes.recorded_for(db, barn_id=barn_id, task_id=task_id, user=user,\n",
+      "new": "None if True else outcomes.recorded_for(db, barn_id=barn_id, task_id=task_id, user=user,\n",
+      "test": "history"
+    },
+    {
+      "id": "K08-today-reads-as-no-lead",
+      "what": "Today's read passes is_lead=False (barn manager)",
+      "file": "backend/task_engine.py",
+      "old": "                                                   is_lead=barn_scope.is_barn_lead(user))",
+      "new": "                                                   is_lead=False)",
+      "test": "manager_today"
+    },
+    {
+      "id": "K08b-today-reads-as-no-lead-trainer",
+      "what": "Today's read passes is_lead=False (trainer)",
+      "file": "backend/task_engine.py",
+      "old": "                                                   is_lead=barn_scope.is_barn_lead(user))",
+      "new": "                                                   is_lead=False)",
+      "test": "trainer_today"
+    },
+    {
+      "id": "K09-route-skips-the-rule",
+      "what": "correct() skips the shared rule",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "        refusal = correction_refusal(task, completion, user, is_lead=is_lead)\n",
+      "new": "        refusal = None\n",
+      "test": "groom_route"
+    },
+    {
+      "id": "K10-no-dose-line",
+      "what": "a dose gets no line",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "        return DOSE_NOT_HERE\n",
+      "new": "        return None\n",
+      "test": "dose"
+    },
+    {
+      "id": "K12-vet-line-ignores-the-switch",
+      "what": "the vet line ignores clinical corrections being off",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "VET_ON_HEALTH_TAB if made and clinical_corrections.enabled() else VET_NOT_HERE",
+      "new": "VET_ON_HEALTH_TAB if made else VET_NOT_HERE",
+      "test": "vet_off"
+    },
+    {
+      "id": "K14-turnout-in-gets-no-line",
+      "what": "a turnout in gets no line",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "    if category in TURNOUT_CATEGORIES:\n        return TURNOUT_NOT_HERE\n",
+      "new": "    if category == \"turnout_out\":\n        return TURNOUT_NOT_HERE\n",
+      "test": "turnout_in"
+    },
+    {
+      "id": "K15-no-farrier-line",
+      "what": "a farrier task gets no line",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "    if category == \"farrier\":\n        return FARRIER_NOT_HERE\n",
+      "new": "",
+      "test": "farrier"
+    },
+    {
+      "id": "V01-every-reader-named-the-tab",
+      "what": "the vet line ignores who is reading",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "        elif clinical_corrections.refusal(user, record, horse) is not None:\n            lines[task[\"id\"]] = None\n",
+      "new": "",
+      "test": "vet_groom_2"
+    },
+    {
+      "id": "V02-refused-reader-told-isnt-corrected",
+      "what": "a reader the clinical rule refuses is told it isn't corrected here",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "        elif clinical_corrections.refusal(user, record, horse) is not None:\n            lines[task[\"id\"]] = None\n",
+      "new": "        elif clinical_corrections.refusal(user, record, horse) is not None:\n            lines[task[\"id\"]] = VET_NOT_HERE\n",
+      "test": "vet_groom_2"
+    },
+    {
+      "id": "V03-today-gets-the-kind-line",
+      "what": "Today's block gets the kind's line, not this reader's",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "where=lines[task[\"id\"]])",
+      "new": "where=corrected_where(task, speaking))",
+      "test": "vet_groom_2"
+    },
+    {
+      "id": "V04-route-ignores-the-reader",
+      "what": "the route's line ignores who is asking",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "        line = (await reader_lines(db, barn_id, [(task, named)], user))[task[\"id\"]]\n",
+      "new": "        line = corrected_where(task, named)\n",
+      "test": "vet_groom_2"
+    },
+    {
+      "id": "V05-route-sends-a-refused-reader-to-the-tab",
+      "what": "the route sends a refused reader to the Health tab",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "            line = clinical_corrections.NOT_YOURS\n",
+      "new": "            line = VET_ON_HEALTH_TAB\n",
+      "test": "vet_groom_2"
+    },
+    {
+      "id": "V06-a-marked-record-sent-to-the-tab",
+      "what": "a marked vet record still sends readers to the Health tab",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "                or record.get(\"correction_state\") in clinical_corrections.MARKED:\n",
+      "new": "                or False:\n",
+      "test": "vet_marked"
+    },
+    {
+      "id": "V07-the-horses-barn-unchecked",
+      "what": "a record whose horse moved barns is read as correctable",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "        if not record or not horse or horse.get(\"barn_id\") != record.get(\"barn_id\") \\\n",
+      "new": "        if not record or not horse \\\n",
+      "test": "vet_moved"
+    },
+    {
+      "id": "V08-the-recorder-not-named",
+      "what": "the clinical rule forgets the recorder (in the rule itself)",
+      "file": "backend/core/clinical_corrections.py",
+      "old": "    return None if isinstance(recorder, str) and recorder and recorder == user.get(\"id\") else NOT_YOURS\n",
+      "new": "    return NOT_YOURS\n",
+      "test": "vet_recorder"
+    },
+    {
+      "id": "V09-the-horses-trainer-not-named",
+      "what": "the clinical rule forgets the horse's trainer (in the rule itself)",
+      "file": "backend/core/clinical_corrections.py",
+      "old": "    if barn_scope.is_barn_management(user) or is_assigned_trainer(user, horse):\n",
+      "new": "    if barn_scope.is_barn_management(user):\n",
+      "test": "vet_own_trainer"
+    },
+    {
+      "id": "V10-any-trainer-named",
+      "what": "the clinical rule names any trainer (in the rule itself)",
+      "file": "backend/core/clinical_corrections.py",
+      "old": "    if barn_scope.is_barn_management(user) or is_assigned_trainer(user, horse):\n",
+      "new": "    if barn_scope.is_barn_management(user) or barn_scope.is_barn_lead(user):\n",
+      "test": "vet_trainer"
+    },
+    {
+      "id": "V11-no-record-sent-to-the-tab",
+      "what": "a vet visit with no vet record (an open partial) is sent to the Health tab",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "        record = made.get(completion[\"id\"])\n",
+      "new": "        record = made.get(completion[\"id\"]) or {\"barn_id\": barn_id, \"horse_id\": task[\"linked_horse_ids\"][0]}\n",
+      "test": "vet_partial_open"
+    },
+    {
+      "id": "S01-correct-whatever-can-correct-says",
+      "what": "Correct shows whatever can_correct says",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "  if (recorded.can_correct !== true) return null;\n",
+      "new": "",
+      "test": "j_only"
+    },
+    {
+      "id": "S02-truthy-can-correct-offers",
+      "what": "a truthy can_correct offers Correct",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "  if (recorded.can_correct !== true) return null;\n",
+      "new": "  if (!recorded.can_correct) return null;\n",
+      "test": "j_unknown"
+    },
+    {
+      "id": "S03-no-line",
+      "what": "the server's line is never shown",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "  if (recorded.corrected_by !== \"correction\" && where) {",
+      "new": "  if (false) {",
+      "test": "j_where"
+    },
+    {
+      "id": "S04-dose-line-dropped",
+      "what": "only own_record shows its line, so a dose shows none",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "  if (recorded.corrected_by !== \"correction\" && where) {",
+      "new": "  if (recorded.corrected_by === \"own_record\" && where) {",
+      "test": "j_dose"
+    },
+    {
+      "id": "S05-blank-line-shown",
+      "what": "a missing line still draws an empty line",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "  if (recorded.corrected_by !== \"correction\" && where) {",
+      "new": "  if (recorded.corrected_by !== \"correction\") {",
+      "test": "j_blank"
+    },
+    {
+      "id": "S06-fixed-words",
+      "what": "the card says fixed words, not the server's",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "{where}</div>;",
+      "new": "{\"This kind of task keeps its own record.\"}</div>;",
+      "test": "j_where"
+    },
+    {
+      "id": "S07-a-reason-is-optional",
+      "what": "a correction saves without a reason",
+      "file": "frontend/src/components/today/TaskOutcomeForm.jsx",
+      "old": "  const ready = outcomeReady(task, value, observes) && (!reasonAlways || Boolean(value.reason.trim()));",
+      "new": "  const ready = outcomeReady(task, value, observes);",
+      "test": "j_body"
+    },
+    {
+      "id": "S08-current-outcome-offered",
+      "what": "the current outcome is offered too",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "choices={outcomesFor(task).filter((c) => c.outcome !== recorded.outcome)}",
+      "new": "choices={outcomesFor(task)}",
+      "test": "j_body"
+    },
+    {
+      "id": "S09-retry-gets-a-new-id",
+      "what": "a retry sends a new correction id",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "    setBusy(true);\n    setProblem(\"\");\n    try {",
+      "new": "    setBusy(true);\n    setProblem(\"\");\n    attempt.current = newCorrectionId();\n    try {",
+      "test": "j_retry"
+    },
+    {
+      "id": "S10-server-words-replaced",
+      "what": "the server's words are replaced",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "      setProblem(refusalWords(error));",
+      "new": "      setProblem(\"The correction wasn't saved.\");",
+      "test": "j_retry"
+    },
+    {
+      "id": "S11-reason-sent-untrimmed",
+      "what": "the reason is sent untrimmed",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "outcome: choice.outcome, reason: choice.reason.trim() });",
+      "new": "outcome: choice.outcome, reason: choice.reason });",
+      "test": "j_body"
+    },
+    {
+      "id": "S12-task-id-as-completion-id",
+      "what": "the task id is sent as the completion id",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "completion_id: recorded.completion_id,",
+      "new": "completion_id: task.id,",
+      "test": "j_body"
+    },
+    {
+      "id": "S13-today-passes-no-reload",
+      "what": "Today passes no onCorrected",
+      "file": "frontend/src/pages/Today.jsx",
+      "old": "              onCorrected={reload}\n",
+      "new": "",
+      "test": "j_page"
+    },
+    {
+      "id": "S14-group-passes-no-reload",
+      "what": "the group passes no onCorrected",
+      "file": "frontend/src/components/today/TodayGroup.jsx",
+      "old": "                  onCorrected={onCorrected}\n",
+      "new": "",
+      "test": "j_page"
+    },
+    {
+      "id": "S15-no-reload-after-save",
+      "what": "no reload after a save",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "      onCorrected?.();\n",
+      "new": "",
+      "test": "j_body"
+    },
+    {
+      "id": "S16-history-never-read",
+      "what": "the history is never read",
+      "file": "frontend/src/components/today/OutcomeCorrection.jsx",
+      "old": "    readCorrections(task.id).then(setHistory, () => setHistory([]));",
+      "new": "",
+      "test": "j_history"
+    },
+    {
+      "id": "S17-history-read-returns-nothing",
+      "what": "the history read returns nothing",
+      "file": "frontend/src/lib/outcomeCorrections.js",
+      "old": "  return Array.isArray(data?.items) ? data.items : [];",
+      "new": "  return [];",
+      "test": "j_history"
+    },
+    {
+      "id": "S18-detail-message-ignored",
+      "what": "detail.message is ignored",
+      "file": "frontend/src/lib/outcomeCorrections.js",
+      "old": "  if (detail && typeof detail.message === \"string\" && detail.message.trim()) return detail.message;\n",
+      "new": "",
+      "test": "j_retry"
+    },
+    {
+      "id": "R1-history-fence-removed",
+      "what": "the history route answers a removed reader as it answers everyone else",
+      "file": "backend/routes/care_task_corrections.py",
+      "old": "        if await outcomes.fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):\n            return {\"items\": [], \"recorded\": None}\n",
+      "new": "",
+      "test": "fence_history"
+    },
+    {
+      "id": "R2-fenced-history-without-recorded",
+      "what": "the fenced history answer leaves out recorded, so it differs from an unknown id's",
+      "file": "backend/routes/care_task_corrections.py",
+      "old": "        if await outcomes.fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):\n            return {\"items\": [], \"recorded\": None}\n",
+      "new": "        if await outcomes.fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):\n            return {\"items\": []}\n",
+      "test": "fence_history"
+    },
+    {
+      "id": "R3-own-record-409-before-the-fence",
+      "what": "the own-record refusal runs before the fence, so a removed reader learns the task exists",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "    if not task or await fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):\n        raise HTTPException(404, \"Task not found\")   # FD-27: a removed reader gets what an unknown id gets\n    if task.get(\"category\") in OWN_RECORD_CATEGORIES:   # a resend too: checked before the ledger is read\n        named = await db.task_completions.find_one(\n            {\"id\": body.completion_id, \"task_id\": task_id, \"barn_id\": barn_id}, {\"_id\": 0, \"id\": 1, \"outcome\": 1})\n        # The record it names, and who is asking, decide the vet line, as on Today. A reader the clinical rule refuses\n        # is told that rule's own words instead: the record can be corrected, just not by them.\n        line = (await reader_lines(db, barn_id, [(task, named)], user))[task[\"id\"]]\n        if line is None:\n            from core import clinical_corrections\n            line = clinical_corrections.NOT_YOURS\n        raise HTTPException(409, {\"code\": NOT_SUPPORTED_CODE, \"message\": line})\n",
+      "new": "    if task and task.get(\"category\") in OWN_RECORD_CATEGORIES:   # a resend too: checked before the ledger is read\n        named = await db.task_completions.find_one(\n            {\"id\": body.completion_id, \"task_id\": task_id, \"barn_id\": barn_id}, {\"_id\": 0, \"id\": 1, \"outcome\": 1})\n        # The record it names, and who is asking, decide the vet line, as on Today. A reader the clinical rule refuses\n        # is told that rule's own words instead: the record can be corrected, just not by them.\n        line = (await reader_lines(db, barn_id, [(task, named)], user))[task[\"id\"]]\n        if line is None:\n            from core import clinical_corrections\n            line = clinical_corrections.NOT_YOURS\n        raise HTTPException(409, {\"code\": NOT_SUPPORTED_CODE, \"message\": line})\n    if not task or await fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):\n        raise HTTPException(404, \"Task not found\")   # FD-27: a removed reader gets what an unknown id gets\n",
+      "test": "fence_own_record"
+    }
+  ],
+  "tests": {
+    "groom_today": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_today_offers_a_correction_by_role[another-groom]"
+    },
+    "groom_route": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_the_route_decides_the_same_by_role[another-groom]"
+    },
+    "manager_today": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_today_offers_a_correction_by_role[barn-manager]"
+    },
+    "trainer_today": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_today_offers_a_correction_by_role[trainer]"
+    },
+    "block": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_the_block_names_the_record_how_it_is_put_right_and_whether_this_reader_may"
+    },
+    "dose": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_a_dose_is_not_corrected_from_today_and_says_so"
+    },
+    "turnout_out": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_a_task_that_keeps_its_own_record_says_where_and_is_never_offered_a_correction[turnout-out]"
+    },
+    "turnout_in": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_a_task_that_keeps_its_own_record_says_where_and_is_never_offered_a_correction[turnout-in]"
+    },
+    "farrier": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_a_task_that_keeps_its_own_record_says_where_and_is_never_offered_a_correction[farrier]"
+    },
+    "vet_done": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_a_vet_visit_that_made_a_vet_record_names_the_horses_health_tab"
+    },
+    "vet_groom_2": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_today_names_the_health_tab_only_to_whom_the_clinical_rule_lets_correct_it[another-groom]"
+    },
+    "vet_trainer": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_today_names_the_health_tab_only_to_whom_the_clinical_rule_lets_correct_it[trainer]"
+    },
+    "vet_recorder": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_today_names_the_health_tab_only_to_whom_the_clinical_rule_lets_correct_it[recorder]"
+    },
+    "vet_own_trainer": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_the_horses_own_trainer_is_named_the_health_tab"
+    },
+    "vet_marked": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_a_vet_record_already_marked_is_corrected_nowhere[entered_in_error]"
+    },
+    "vet_moved": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_a_vet_record_whose_horse_moved_barns_is_corrected_nowhere"
+    },
+    "vet_partial_open": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_a_partial_vet_visit_has_no_vet_record_while_its_task_is_open_so_is_corrected_nowhere"
+    },
+    "vet_never": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_a_vet_visit_whose_vet_record_was_never_written_is_corrected_nowhere"
+    },
+    "vet_off": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_with_clinical_corrections_off_no_screen_corrects_the_vet_record"
+    },
+    "vet_not_done": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_a_vet_visit_that_made_no_vet_record_is_not_sent_to_the_health_tab[skipped]"
+    },
+    "vet_no_horse": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_a_vet_visit_with_no_horse_is_not_sent_to_the_health_tab"
+    },
+    "barn": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_the_block_is_read_for_the_readers_barn_only"
+    },
+    "switch_off": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_with_the_switch_off_there_is_no_block"
+    },
+    "partial": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_an_open_partial_names_its_progress_record_and_that_record_can_be_corrected"
+    },
+    "history": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_outcome_corrections.py",
+      "name": "test_the_history_route_keeps_items_and_adds_the_same_block"
+    },
+    "j_only": {
+      "runner": "jest",
+      "file": "src/components/today/TaskCard.corrections.test.jsx",
+      "name": "Correct shows only where the server says this person may correct the record"
+    },
+    "j_unknown": {
+      "runner": "jest",
+      "file": "src/components/today/TaskCard.corrections.test.jsx",
+      "name": "a kind of record the screen does not know shows only what can_correct says"
+    },
+    "j_where": {
+      "runner": "jest",
+      "file": "src/components/today/TaskCard.corrections.test.jsx",
+      "name": "a turnout, vet or farrier task shows where its record is corrected, in the server's words, and offers no correction"
+    },
+    "j_dose": {
+      "runner": "jest",
+      "file": "src/components/today/TaskCard.corrections.test.jsx",
+      "name": "a dose says it isn't corrected here, and offers no correction"
+    },
+    "j_blank": {
+      "runner": "jest",
+      "file": "src/components/today/TaskCard.corrections.test.jsx",
+      "name": "a record that keeps its own record, with no line from the server, shows nothing and offers no correction"
+    },
+    "j_body": {
+      "runner": "jest",
+      "file": "src/components/today/TaskCard.corrections.test.jsx",
+      "name": "a correction offers every other outcome, asks why for each, and sends the record it corrects"
+    },
+    "j_retry": {
+      "runner": "jest",
+      "file": "src/components/today/TaskCard.corrections.test.jsx",
+      "name": "a refusal shows the server's words, and trying again resends the same correction"
+    },
+    "j_history": {
+      "runner": "jest",
+      "file": "src/components/today/TaskCard.corrections.test.jsx",
+      "name": "the correction history is shown when the record has one"
+    },
+    "j_page": {
+      "runner": "jest",
+      "file": "src/pages/Today.corrections.test.jsx",
+      "name": "a recorded task offers Correct where the server says so, and a saved correction reads the day again"
+    },
+    "fence_history": {
+      "runner": "pytest",
+      "file": "backend/tests/test_care_task_corrections_fence.py",
+      "name": "test_a_removed_reader_reading_the_history_gets_the_unknown_task_answer[bella]"
+    },
+    "fence_own_record": {
+      "runner": "pytest",
+      "file": "backend/tests/test_care_task_corrections_fence.py",
+      "name": "test_a_removed_reader_correcting_a_task_that_keeps_its_own_record_gets_the_unknown_task_answer[vet]"
+    }
+  },
+  "pytest_files": [
+    "backend/tests/test_today_outcome_corrections.py",
+    "backend/tests/test_care_task_corrections.py",
+    "backend/tests/test_care_task_corrections_fence.py"
+  ],
+  "jest_files": [
+    "src/components/today/TaskCard.corrections.test.jsx",
+    "src/pages/Today.corrections.test.jsx",
+    "src/components/today/TaskCard.outcomes.test.jsx",
+    "src/components/CareTaskOutcome.truthfulness.test.jsx"
+  ]
+}
