@@ -119,7 +119,15 @@ function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, 
   );
 }
 
-function HorseResult({ visit, horseId, name, namesKnown, canRecord, showAction, busy, onOpen }) {
+// FF-10-R010 (G-064): the results answer's care_ledger, where the result was saved and its care-history entry wasn't
+// written (core/provider_service_closure.ledger_outcome). "failed": sending the same result again can write it, so the
+// row offers Try Again; "refused": it can't. Shown while the page is open only: after a reload nothing reads it again.
+const LEDGER_NOTICE = {
+  failed: "Result saved. It isn't in the horse's care history yet.",
+  refused: "Result saved. It couldn't be added to the horse's care history.",
+};
+
+function HorseResult({ visit, horseId, name, namesKnown, canRecord, showAction, busy, onOpen, ledger, onRetryLedger }) {
   const latest = (visit.results || []).find((row) => row.horse_id === horseId);
   return (
     <li className="text-sm text-equine-ink" data-testid={`visit-result-${visit.id}-${horseId}`}>
@@ -132,11 +140,19 @@ function HorseResult({ visit, horseId, name, namesKnown, canRecord, showAction, 
       {latest?.remaining_work && <div className="text-sm text-equine-inkMuted mt-0.5 break-words">Still to do: {latest.remaining_work}</div>}
       {latest?.notes && <div className="text-sm text-equine-inkMuted mt-0.5 whitespace-pre-wrap break-words">{latest.notes}</div>}
       {latest?.follow_up_due && <div className="text-sm text-equine-inkMuted mt-0.5">Follow up by {dayLabel(latest.follow_up_due)}</div>}
+      {ledger && (
+        <p className="text-sm text-equine-clay mt-1 break-words" role="status" data-testid={`visit-ledger-${visit.id}-${horseId}`}>
+          {LEDGER_NOTICE[ledger.kind]}
+          {ledger.kind === "failed" && (
+            <> <button type="button" className="underline" disabled={busy} onClick={() => onRetryLedger(visit, horseId)}>Try Again</button></>
+          )}
+        </p>
+      )}
     </li>
   );
 }
 
-function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onReschedule, onCancel, onResult }) {
+function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onReschedule, onCancel, onResult, ledger = {}, onRetryLedger }) {
   const [opened, setOpened] = useState(null);
   const [tone, label] = VISIT_STATE[visit.state] || ["neutral", visit.state];
   const earlier = (visit.timing_history || []).slice(-1)[0];
@@ -173,7 +189,7 @@ function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onR
       {visit.status !== "cancelled" && (
         <ul className="mt-3 space-y-2">
           {(visit.horse_ids || []).map((id) => (
-            <HorseResult key={id} visit={visit} horseId={id} name={names[id]} namesKnown={namesKnown} canRecord={mayRecord(id)} showAction={!changing} busy={busy} onOpen={(horse) => setOpened({ horse })} />
+            <HorseResult key={id} visit={visit} horseId={id} name={names[id]} namesKnown={namesKnown} canRecord={mayRecord(id)} showAction={!changing} busy={busy} onOpen={(horse) => setOpened({ horse })} ledger={ledger[id]} onRetryLedger={onRetryLedger} />
           ))}
         </ul>
       )}
@@ -202,6 +218,8 @@ export default function ProviderVisits() {
   const [state, setState] = useState(null);
   const [acting, setActing] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [ledger, setLedger] = useState({});   // visit id -> horse id -> { kind, body }: a result saved without its entry
+  const resending = useRef(false);            // one Try Again at a time: a double click sends once
   const [planning, setPlanning] = useState(false);
   const latest = useRef(0);   // only the newest load may land
   const { key } = useLocation();
@@ -254,7 +272,7 @@ export default function ProviderVisits() {
     try {
       await send();
       if (!current()) return false;
-      toast.success(done);
+      if (done) toast.success(done);
       await load();
       return true;
     } catch (error) {
@@ -272,7 +290,30 @@ export default function ProviderVisits() {
   const planVisit = (body) => answer({ id: "new-visit" }, () => api.post(VISITS, body, requestConfig), "Visit planned.");
   const reschedule = (visit, body) => answer(visit, () => api.post(`${VISITS}/${visit.id}/reschedule`, body, requestConfig), "New time saved.");
   const cancelVisit = (visit, body) => answer(visit, () => api.post(`${VISITS}/${visit.id}/cancel`, body, requestConfig), "Visit cancelled.");
-  const recordResult = (visit, body) => answer(visit, () => api.post(`${VISITS}/${visit.id}/results`, body, requestConfig), "Result saved.");
+  // Each answer says whether this horse's care-history entry was written; the notice follows the latest answer.
+  const sendResult = async (visit, body, done) => {
+    let answered = null;
+    const ok = await answer(visit, async () => { answered = await api.post(`${VISITS}/${visit.id}/results`, body, requestConfig); }, done);
+    if (ok) {
+      const kind = LEDGER_NOTICE[answered?.data?.care_ledger] ? answered.data.care_ledger : null;
+      setLedger((before) => {
+        const horses = { ...(before[visit.id] || {}) };
+        if (kind) horses[body.horse_id] = { kind, body }; else delete horses[body.horse_id];
+        return { ...before, [visit.id]: horses };
+      });
+      if (!kind && done === null) toast.success("Added to the horse's care history.");
+    }
+    return ok;
+  };
+  const recordResult = (visit, body) => sendResult(visit, body, "Result saved.");
+  // Try Again sends the identical request, the same operation id included: the server replays the saved result and
+  // writes the entry once.
+  const retryLedger = async (visit, horseId) => {
+    const held = ledger[visit.id]?.[horseId];
+    if (!held || held.kind !== "failed" || resending.current) return;
+    resending.current = true;
+    try { await sendResult(visit, held.body, null); } finally { resending.current = false; }
+  };
 
   // FF-07-R009: a way back, not a new visit, so Home offers no Back to this page.
   const back = (
@@ -325,7 +366,7 @@ export default function ProviderVisits() {
           {visits.length === 0 && <p className="text-sm text-equine-inkMuted">No visits yet. Plan one, or accept a request.</p>}
           <ul className="space-y-4">
             {visits.map((visit) => (
-              <VisitRow key={visit.id} visit={visit} names={names} namesKnown={namesKnown} busy={acting !== null} saving={acting === visit.id} notice={notice?.id === visit.id ? notice.text : null} onClear={clearNotice} onReschedule={reschedule} onCancel={cancelVisit} onResult={recordResult} />
+              <VisitRow key={visit.id} visit={visit} names={names} namesKnown={namesKnown} busy={acting !== null} saving={acting === visit.id} notice={notice?.id === visit.id ? notice.text : null} onClear={clearNotice} onReschedule={reschedule} onCancel={cancelVisit} onResult={recordResult} ledger={ledger[visit.id]} onRetryLedger={retryLedger} />
             ))}
           </ul>
         </Card>
