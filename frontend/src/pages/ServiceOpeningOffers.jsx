@@ -5,6 +5,7 @@ import { refusalWords } from "../lib/refusalWords";
 import { Link, useInRouterContext } from "react-router-dom";
 import { ROLE_GROUPS, canAccessRole } from "../lib/permissions";
 import { PROFILE_READERS, riderProfilePath } from "../lib/riderProfiles";
+import { StatusPill } from "../components/Primitives";
 
 function contact(row, openingId, state) {
   if (!row?.id || row.opening_id !== openingId || row.state !== state || typeof row.contact_name !== "string") {
@@ -28,6 +29,24 @@ const writeCopy = {
 // The guardian step stays until someone confirms it isn't needed, as for a rider whose adulthood isn't recorded.
 const stepLabels = new Map([["agreement", "Agreement to sign"], ["guardian", "Guardian or adult age to confirm"],
   ["payer", "Payer to set up"]]);
+// Where each step stands, read by the server from that step's own workflow each time the opening is read
+// (core/service_openings.step_states). An agreement with no type of its own (training, rehab, other) has no state:
+// "confirm" says to confirm it on Forms & Signatures. Only a list naming exactly the stored steps, in their order, with
+// states known here, is shown; anything else, as from a server without states, shows the steps without them.
+const stateWords = new Map([["done", "Done"], ["waiting", "Waiting"], ["payer_to_accept", "Waiting for the payer to accept"]]);
+function stepStatesOf(row) {
+  const states = row?.step_states;
+  const steps = row?.acceptance?.pending_steps;
+  if (!Array.isArray(states) || !Array.isArray(steps) || states.length !== steps.length) return null;
+  const out = new Map();
+  for (let i = 0; i < steps.length; i += 1) {
+    const item = states[i];
+    const known = stateWords.has(item?.state) || (item?.state === "confirm" && steps[i] === "agreement");
+    if (!item || item.step !== steps[i] || !known || out.has(item.step)) return null;
+    out.set(item.step, item.state);
+  }
+  return out;
+}
 
 // FF-46-R004: where staff do each step, as a link under it named as that page's menu entry (lib/roleNavigation.js),
 // shown only to someone that page's route admits (App.js), so a link never opens a refusal. Two of App.js's lists are written there in place, so they are repeated here:
@@ -139,6 +158,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
           .map(row => ({
             ...contact(row, id, row.state), state: row.state,
             steps: row.state === "accepted_pending_steps" ? row.acceptance?.pending_steps : null,
+            states: row.state === "accepted_pending_steps" ? stepStatesOf(row) : null,
             riderId: typeof row.rider_id === "string" && row.rider_id ? row.rider_id : null,
             exceptionReason: row.offer?.exception_reason,
             deadline: row.offer?.deadline ? new Date(row.offer.deadline).toISOString() : null,
@@ -317,11 +337,20 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
                       <ul aria-label="Pending steps" className="list-inside list-disc">
                         {row.steps.map(step => {
                           const link = stepLink(step, row);
+                          const linked = link && canAccessRole(user, link.roles);
+                          const state = row.states?.get(step);
+                          if (state === "confirm") {
+                            return <li key={step}><span>{stepLabels.get(step)}</span> · Confirm on{" "}
+                              {linked ? <StepLink to={link.to} label={link.label} /> : link.label}.</li>;
+                          }
                           return <li key={step}><span>{stepLabels.get(step) || "Another step"}</span>
-                            {link && canAccessRole(user, link.roles) && <> · <StepLink to={link.to} label={link.label} /></>}</li>;
+                            {state && <> <StatusPill tone={state === "done" ? "success" : "neutral"}>{stateWords.get(state)}</StatusPill></>}
+                            {linked && <> · <StepLink to={link.to} label={link.label} /></>}</li>;
                         })}
                       </ul>
-                      <p className="text-sm text-equine-inkMuted">Each step is done on its own page. This list doesn't change when a step is done there.</p>
+                      {!row.states && (
+                        <p className="text-sm text-equine-inkMuted">Each step is done on its own page. This list doesn't change when a step is done there.</p>
+                      )}
                     </>
                   )}
                   {canOffer && row.state === "expired" && !exception && (

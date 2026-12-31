@@ -35,6 +35,25 @@ words. Nothing here claims the horse or rider is suitable.
   a typed age). With no rider linked the guardian step stays until someone
   confirms it is not needed: it fails closed. Those steps belong to their own
   workflows; nothing here signs, charges or enrols.
+* Reading one opening also says where each step stands (``step_states``, beside
+  the stored ``pending_steps``, which never changes), read from that step's own
+  workflow each time and never stored. Each read is scoped to the opening's barn:
+
+  - **Agreement**: board needs a boarding agreement and lesson a lesson-program
+    agreement, matched as Paperwork Review matches it (core/paperwork_review.match,
+    a guardian's own copy counting only through its request) for the interest's
+    person or the rider's student profile, and not past its ``expires_at``.
+    Training, rehab and other have no client agreement type of their own, so
+    they have no state: staff confirm them on Forms & Signatures. Any other
+    agreement would fail open (a care consent is not a service agreement).
+  - **Guardian**: done once the rider and any linked person are recorded adults,
+    or the rider's student profile has a guardian whose link stands, checked as
+    bell copies check it. No rider linked stays waiting: it fails closed.
+  - **Payer**: done when the invoice this place will carry would find its payer
+    through core/billing_responsibility.resolve_assignment, the exact-subject
+    rule invoices use: the horse for board, training and rehab, the rider or
+    their student profile for lessons, and for other what the interest names. A
+    responsibility the payer has not accepted yet reads as waiting for them.
 """
 from __future__ import annotations
 
@@ -198,7 +217,14 @@ async def list_openings(db, user) -> List[Dict[str, Any]]:
 async def get_opening(db, user, opening_id: str) -> Dict[str, Any]:
     row = await _opening(db, user, opening_id)
     require_manage(user, row["service"])
-    return opening_view(row, await _interests(db, opening_id), _now())
+    now = _now()
+    interests = await _interests(db, opening_id)
+    view = opening_view(row, interests, now)
+    # Only this read carries where each accepted place's steps stand: the list of openings doesn't.
+    rows = {i["id"]: i for i in interests}
+    for item in view["others"]:
+        item["step_states"] = await step_states(db, user, row, rows[item["id"]], now)
+    return view
 
 
 async def add_interest(db, user, opening_id: str, *, contact_name: str, contact_email: Optional[str],
@@ -328,6 +354,159 @@ async def _required_steps(db, row: Dict[str, Any], *, session=None) -> List[str]
     person = await db.users.find_one({"id": row["user_id"]}, fields, session=session) if row.get("user_id") else None
     adult = _recorded_adult(rider) and (person is None or _recorded_adult(person))
     return ["agreement", "payer"] if adult else ["agreement", "guardian", "payer"]
+
+
+# Where an accepted place's steps stand (step_states). "confirm" is a step with no state of its own here.
+DONE, WAITING, PAYER_TO_ACCEPT, CONFIRM = "done", "waiting", "payer_to_accept", "confirm"
+AGREEMENT_TYPES = {"board": "boarding_facility_services_agreement", "lesson": "lesson_program_agreement"}
+HORSE_SERVICES = ("board", "training", "rehab")
+
+
+async def _place_records(db, barn_id: str, row: Dict[str, Any]):
+    """The rider (live, in this barn) and the person an accepted interest links, each None when absent."""
+    from core.rider_access import is_live_record
+    fields = {"_id": 0, "id": 1, "minor_status": 1, "age": 1, "birthdate": 1, "student_profile_id": 1,
+              "deleted_at": 1, "archived_at": 1, "status": 1}
+    rider = (await db.riders.find_one({"id": row["rider_id"], "barn_id": barn_id}, fields)
+             if row.get("rider_id") else None)
+    if rider and not is_live_record(rider):
+        rider = None
+    person = await db.users.find_one({"id": row["user_id"]}, fields) if row.get("user_id") else None
+    return rider, person
+
+
+async def _agreement_state(db, barn_id: str, service: str, row: Dict[str, Any], rider, person, now) -> str:
+    from core import boarding_agreement_terms, paperwork_review
+    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION, DOCUMENT_TEMPLATES_COLLECTION
+    from core.minor_safety import MINOR_STATUS_UNKNOWN, normalize_minor_status
+    kind = AGREEMENT_TYPES.get(service)
+    if kind is None:
+        return CONFIRM
+    person_id = row.get("user_id") or None
+    profile_id = (rider or {}).get("student_profile_id") or None
+    named = ([{"subject_user_id": person_id}] if person_id else []) + (
+        [{"subject_student_profile_id": profile_id, "subject_user_id": {"$in": [None, ""]}}] if profile_id else [])
+    if not named:
+        return WAITING
+    templates = await db[DOCUMENT_TEMPLATES_COLLECTION].find({"barn_id": barn_id, "document_type": kind},
+                                                             {"_id": 0}).to_list(500)
+    current = paperwork_review._current_versions([t for t in templates if t.get("status") == "active"]).get(kind)
+    if not current:
+        return WAITING                       # nothing this barn could send for it yet
+    # A guardian's own DocuSign copy counts only through its request, as on Paperwork Review.
+    requests = await db[DOCUMENT_REQUESTS_COLLECTION].find(
+        {"barn_id": barn_id, "document_type": kind, "$or": named, "guardian_envelope_of": {"$exists": False}},
+        {"_id": 0}).to_list(500)
+    clock = now
+    if kind == boarding_agreement_terms.DOCUMENT_TYPE:
+        from core.barn_clock import barn_zone
+        clock = now.astimezone(await barn_zone(db, barn_id))
+    versions = {t.get("id"): int(t.get("version") or 1) for t in templates}
+    found = paperwork_review.match(current, requests, versions,
+                                   normalize_minor_status((person or {}).get("minor_status") or MINOR_STATUS_UNKNOWN),
+                                   clock)
+    # Paperwork Review leaves a passed expires_at undecided; here it fails closed.
+    expired = "request_expiry_date_passed_meaning_unsettled" in (found.get("uncertain") or [])
+    return DONE if found.get("finding") == "match" and not expired else WAITING
+
+
+async def _guardian_state(db, barn_id: str, rider, person) -> str:
+    from core.account_memberships import principal_is_current
+    from core.care_item_instructions import guardian_stands_for_minor
+    from core.minor_safety import GUARDIAN_LINK_COLLECTION, STUDENT_PROFILE_COLLECTION
+    from core.rider_access import is_live_record
+    if not rider:
+        return WAITING                       # no rider linked: nothing here can say a guardian is not needed
+    if _recorded_adult(rider) and (person is None or _recorded_adult(person)):
+        return DONE
+    profile_id = rider.get("student_profile_id")
+    if not profile_id:
+        return WAITING
+    profiles = await db[STUDENT_PROFILE_COLLECTION].find({"id": profile_id}, {"_id": 0}).to_list(2)
+    if len(profiles) != 1 or profiles[0].get("barn_id") != barn_id or not is_live_record(profiles[0]):
+        return WAITING
+    links = await db[GUARDIAN_LINK_COLLECTION].find({"student_profile_id": profile_id, "status": "active"},
+                                                    {"_id": 0, "guardian_user_id": 1}).to_list(50)
+    for uid in sorted({link["guardian_user_id"] for link in links if link.get("guardian_user_id")}):
+        if (await guardian_stands_for_minor(db, uid, {"student_profile_id": profile_id})
+                and principal_is_current(await db.users.find_one({"id": uid}, {"_id": 0, "password_hash": 0}))):
+            return DONE
+    return WAITING
+
+
+def _invoice_subjects(service: str, row: Dict[str, Any], rider) -> List[Dict[str, Optional[str]]]:
+    """The subjects this place's invoices can carry, each exactly as core/billing_responsibility.SUBJECT_FIELDS, and
+    each one subject alone, as a responsibility names one (routes/billing_responsibilities.ResponsibilityIn). None
+    when nothing names one, since an invoice with no subject would match a responsibility for anyone, and none for
+    other when the interest names a horse and a rider, since then no one subject is the invoice's."""
+    horse, rider_id = row.get("horse_id") or None, row.get("rider_id") or None
+    profile = (rider or {}).get("student_profile_id") or None
+    by_horse, by_rider, by_profile = (horse, None, None), (None, rider_id, None), (None, None, profile)
+    if service in HORSE_SERVICES:
+        triples = [by_horse] if horse else []
+    elif service == "lesson":                # the rider or their student profile; never a horse
+        triples = ([by_rider] if rider_id else []) + ([by_profile] if profile else [])
+    else:
+        named = ([by_horse] if horse else []) + ([by_rider] if rider_id else [])
+        triples = named if len(named) == 1 else []
+    return [{"horse_id": h, "rider_id": r, "student_profile_id": s} for h, r, s in triples]
+
+
+async def _payer_state(db, user: Dict[str, Any], barn_id: str, service: str, row: Dict[str, Any], rider) -> str:
+    from core import billing_responsibility as br
+    subjects = _invoice_subjects(service, row, rider)
+    if not subjects:
+        return WAITING
+
+    def same(value):
+        return value if value else {"$in": [None, ""]}
+    rows = await db[br.COLLECTION].find(
+        {"barn_id": barn_id, "status": {"$in": ["active", "pending"]},
+         "$or": [{field: same(subject[field]) for field in br.SUBJECT_FIELDS} for subject in subjects]},
+        {"_id": 0}).to_list(100)
+    for found in rows:
+        if found.get("status") != "active":
+            continue
+        subject = {field: found.get(field) or None for field in br.SUBJECT_FIELDS}
+        if subject not in subjects:
+            continue
+        # The invoice this place will carry, asked of the chokepoint every invoice read and payment uses.
+        invoice = {"payer_assignment_id": found.get("id"), "payer_assignment_version": found.get("version"),
+                   "owner_id": found.get("payer_user_id"), "billing_agreement_id": found.get("source_reference"),
+                   **subject}
+        try:
+            await br.resolve_assignment(db, user, invoice)
+            return DONE
+        except HTTPException:
+            continue
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue                         # a misshapen responsibility gives no ground
+    if any(found.get("status") == "pending" and {field: found.get(field) or None for field in br.SUBJECT_FIELDS}
+           in subjects for found in rows):
+        return PAYER_TO_ACCEPT
+    return WAITING
+
+
+async def step_states(db, user: Dict[str, Any], opening: Dict[str, Any], row: Dict[str, Any],
+                      now: Optional[datetime] = None) -> Optional[List[Dict[str, str]]]:
+    """Where each of an accepted place's stored steps stands, in their order; None for any other interest."""
+    if interest_state(row, now) != "accepted_pending_steps":
+        return None
+    steps = (row.get("acceptance") or {}).get("pending_steps") or []
+    barn_id, service = opening["barn_id"], opening["service"]
+    rider, person = await _place_records(db, barn_id, row)
+    out = []
+    for step in steps:
+        if step == "agreement":
+            state = await _agreement_state(db, barn_id, service, row, rider, person, now or _now())
+        elif step == "guardian":
+            state = await _guardian_state(db, barn_id, rider, person)
+        elif step == "payer":
+            state = await _payer_state(db, user, barn_id, service, row, rider)
+        else:
+            state = WAITING
+        out.append({"step": step, "state": state})
+    return out
 
 
 async def record_answer(db, user, opening_id: str, interest_id: str, *, accepted: bool,
