@@ -223,3 +223,70 @@ test("a field stored blank isn't sent as a change when it wasn't edited", async 
   fireEvent.click(screen.getByTestId("correction-save"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/correction", expect.objectContaining({ changes: { title: "Re-check" } })));
 });
+
+// 3b (a visit for several horses): the server says how much of a row each reader may apply, judged from the horse they
+// read it under: "all", or "shared" for only what every horse's record reads alike (type, date and vet).
+const SHARED = ["date", "type", "vet_name"];
+const shownFields = () => VET_FIELDS.map(([k]) => k).filter((k) => screen.queryByTestId(`correction-field-${k}`));
+
+test("3b: with 'shared', Correct offers only the type, date and vet, and there is no Mark", async () => {
+  render(<CorrectionActions row={{ ...vet, can_apply: "shared" }} kind="vet-records" fields={VET_FIELDS} />);
+  expect(screen.queryByTestId("mark-v1")).toBeNull();
+  fireEvent.click(screen.getByTestId("correct-v1"));
+  fireEvent.click(screen.getByTestId("correction-typed-wrong"));
+  expect(shownFields().sort()).toEqual(SHARED);
+  fireEvent.change(screen.getByTestId("correction-field-vet_name"), { target: { value: "Dr Vail" } });
+  fireEvent.change(screen.getByTestId("correction-reason"), { target: { value: "Typo" } });
+  fireEvent.click(screen.getByTestId("correction-on-file"));
+  fireEvent.click(screen.getByTestId("correction-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/correction", expect.objectContaining({ changes: { vet_name: "Dr Vail" } })));
+});
+
+test("3b: with 'all', Correct offers every field and Mark is there", () => {
+  render(<CorrectionActions row={{ ...vet, can_apply: "all" }} kind="vet-records" fields={VET_FIELDS} />);
+  expect(screen.getByTestId("mark-v1")).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("correct-v1"));
+  fireEvent.click(screen.getByTestId("correction-typed-wrong"));
+  expect(shownFields()).toEqual(VET_FIELDS.map(([k]) => k));
+});
+
+test("3b: a row from an older server, with can_correct and no can_apply, offers everything as before", () => {
+  render(<CorrectionActions row={vet} kind="vet-records" fields={VET_FIELDS} />);
+  expect(screen.getByTestId("mark-v1")).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("correct-v1"));
+  fireEvent.click(screen.getByTestId("correction-typed-wrong"));
+  expect(shownFields()).toEqual(VET_FIELDS.map(([k]) => k));
+});
+
+test("3b: a row whose can_apply is null offers nothing, though can_correct is true for older copies", () => {
+  render(<CorrectionActions row={{ ...vet, can_correct: true, can_apply: null }} kind="vet-records" fields={VET_FIELDS} />);
+  expect(screen.queryByTestId("correct-v1")).toBeNull();
+  expect(screen.queryByTestId("mark-v1")).toBeNull();
+});
+
+test("3b: made from a horse's page, a correction and a marking name that horse", async () => {
+  const { unmount } = render(<CorrectionActions row={{ ...vet, can_apply: "all" }} kind="vet-records" fields={VET_FIELDS} horseId="h2" />);
+  fireEvent.click(screen.getByTestId("correct-v1"));
+  fireEvent.click(screen.getByTestId("correction-typed-wrong"));
+  fireEvent.change(screen.getByTestId("correction-field-vet_name"), { target: { value: "Dr Vail" } });
+  fireEvent.change(screen.getByTestId("correction-reason"), { target: { value: "Typo" } });
+  fireEvent.click(screen.getByTestId("correction-on-file"));
+  fireEvent.click(screen.getByTestId("correction-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/correction", expect.objectContaining({ horse_id: "h2" })));
+  unmount();
+  api.post.mockClear();
+  render(<CorrectionActions row={{ ...vet, can_apply: "all" }} kind="vet-records" fields={VET_FIELDS} horseId="h2" />);
+  fireEvent.click(screen.getByTestId("mark-v1"));
+  fireEvent.change(screen.getByTestId("marking-reason"), { target: { value: "Twice" } });
+  fireEvent.click(screen.getByTestId("marking-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/marking", expect.objectContaining({ horse_id: "h2" })));
+});
+
+test("3b: with no horse named, as on the barn's Health page, no horse is sent", async () => {
+  render(<CorrectionActions row={{ ...vet, can_apply: "all" }} kind="vet-records" fields={VET_FIELDS} />);
+  fireEvent.click(screen.getByTestId("mark-v1"));
+  fireEvent.change(screen.getByTestId("marking-reason"), { target: { value: "Twice" } });
+  fireEvent.click(screen.getByTestId("marking-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(api.post.mock.calls[0][1]).not.toHaveProperty("horse_id");
+});

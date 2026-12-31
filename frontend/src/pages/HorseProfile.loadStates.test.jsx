@@ -324,6 +324,22 @@ test("FF-10-R010: an order a save sent again returns is listed once, not twice",
   expect(screen.getAllByText("1 g · daily")).toHaveLength(1);
 });
 
+test("3b: a marking made on this horse's Health tab names this horse, whichever horse the visit is stored under", async () => {
+  api.post.mockResolvedValue({ data: {} });
+  serve({
+    "/horses/h-1": () => Promise.resolve({ data: HORSE }),
+    "/vet-records": () => Promise.resolve({ data: [{ id: "v1", horse_id: "h-2", horse_ids: ["h-2", "h-1"], title: "Floats",
+      date: "2026-11-03", vet_name: "Dr Ames", can_correct: true, can_apply: "all" }] }),
+  });
+  mount();
+  await screen.findByText("Bella");
+  fireEvent.click(screen.getByTestId("tab-health"));
+  fireEvent.click(await screen.findByTestId("mark-v1"));
+  fireEvent.change(screen.getByTestId("marking-reason"), { target: { value: "Twice" } });
+  fireEvent.click(screen.getByTestId("marking-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/marking", expect.objectContaining({ horse_id: "h-1" })));
+});
+
 test("FF-06-R008-A: the Health and Injuries tabs show each entry's label, history and Correct, and a removed one as one line", async () => {
   serve({
     "/horses/h-1": () => Promise.resolve({ data: HORSE }),

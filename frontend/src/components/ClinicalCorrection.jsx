@@ -23,6 +23,17 @@ export const INJURY_FIELDS = [
   ["title", "Title"], ["description", "Description", "textarea"], ["status", "Status"], ["severity", "Severity"],
   ["start_date", "Start date", "date"], ["rehab_plan", "Rehab plan", "textarea"],
 ];
+// 3b (core/clinical_corrections.py, can_apply): on a visit for several horses, someone who may correct it for only some
+// of them may change only what every horse's record reads alike. "all" is everything and a marking; null is nothing.
+// The server sends it on every unmarked row; can_correct is for older copies, judged on the horse the visit is stored
+// under, so it is read only from an older server, which sends no can_apply.
+export const SHARED_FACTS = ["type", "date", "vet_name"];
+export const rowLevel = (row) => {
+  if (!row) return null;
+  if (Object.prototype.hasOwnProperty.call(row, "can_apply")) return row.can_apply || null;
+  return row.can_correct ? "all" : null;
+};
+export const fieldsAt = (level, fields) => (level === "shared" ? fields.filter(([k]) => SHARED_FACTS.includes(k)) : fields);
 export const FINDING_LINE = "The vet's finding can only be changed by the vet. Ask their practice for an amended report, then record it as a new entry and mark this one.";
 export const REPLACEMENT_GONE = "The entry chosen to replace it can't be used any more. Choose again, or mark it without one.";
 
@@ -99,7 +110,7 @@ export const requestFileRoute = (request, file) =>
   `/clinical-correction-requests/${encodeURIComponent(request.id)}/evidence/${encodeURIComponent(file.id)}`;
 export const requestFilePath = (request, file) => `/api${requestFileRoute(request, file)}`;
 
-export function CorrectForm({ row: current, kind, fields, onDone, onCancel, request }) {
+export function CorrectForm({ row: current, kind, fields, onDone, onCancel, request, horseId }) {
   const [row] = useState(() => current);
   const [values, setValues] = useState(() => Object.fromEntries(fields.map(([k]) => [k, asked(request, k, row[k] ?? "")])));
   const [reason, setReason] = useState("");
@@ -123,7 +134,7 @@ export function CorrectForm({ row: current, kind, fields, onDone, onCancel, requ
       await api.post(`/${kind}/${encodeURIComponent(row.id)}/correction`, {
         version: row.correction_version || 0, changes, reason,
         ...(vet ? { evidence_on_file: onFile, evidence_url: evidence || null } : {}),
-        ...(request ? { request_id: request.id } : {}),
+        ...(request ? { request_id: request.id } : horseId ? { horse_id: horseId } : {}),
       });
       toast.success(request ? "Corrected. The owner is told, and the earlier version is kept in its history."
         : "Corrected. The earlier version is kept in its history.");
@@ -168,7 +179,7 @@ export function CorrectForm({ row: current, kind, fields, onDone, onCancel, requ
   );
 }
 
-export function MarkForm({ row: current, kind, replacements, onDone, onCancel, request }) {
+export function MarkForm({ row: current, kind, replacements, onDone, onCancel, request, horseId }) {
   const [row] = useState(() => current);
   const [state, setState] = useState(() => (MARKS.includes(request?.state) ? request.state : "entered_in_error"));
   const [reason, setReason] = useState("");
@@ -188,7 +199,7 @@ export function MarkForm({ row: current, kind, replacements, onDone, onCancel, r
     try {
       await api.post(`/${kind}/${encodeURIComponent(row.id)}/marking`, {
         version: row.correction_version || 0, state, reason, replaced_by: replacedBy || null,
-        ...(request ? { request_id: request.id } : {}),
+        ...(request ? { request_id: request.id } : horseId ? { horse_id: horseId } : {}),
       });
       toast.success(`Marked as ${CORRECTION_LABELS[state].toLowerCase()}. It stays in the record, labelled.`);
       onDone?.();
@@ -224,9 +235,11 @@ export function MarkForm({ row: current, kind, replacements, onDone, onCancel, r
   );
 }
 
-export function CorrectionActions({ row, kind, fields, replacements, onSaved }) {
+// ``horseId``: the horse whose page this is, so the server judges from it (3b); the barn-wide list names none.
+export function CorrectionActions({ row, kind, fields, replacements, onSaved, horseId }) {
   const [mode, setMode] = useState(null);   // null, "ask", "finding", "correct" or "mark"
-  if (!row?.can_correct) return null;
+  const level = rowLevel(row);
+  if (!level) return null;
   const done = () => { setMode(null); onSaved?.(); };
   const vet = kind === "vet-records";
   return (
@@ -235,8 +248,10 @@ export function CorrectionActions({ row, kind, fields, replacements, onSaved }) 
         <div className="flex gap-2">
           <button type="button" className="btn-secondary min-h-11" onClick={() => setMode(vet ? "ask" : "correct")} data-testid={`correct-${row.id}`}
             aria-label={`Correct ${row.title || "this entry"}`}>Correct</button>
-          <button type="button" className="btn-secondary min-h-11" onClick={() => setMode("mark")} data-testid={`mark-${row.id}`}
-            aria-label={`Mark ${row.title || "this entry"}`}>Mark</button>
+          {level === "all" && (
+            <button type="button" className="btn-secondary min-h-11" onClick={() => setMode("mark")} data-testid={`mark-${row.id}`}
+              aria-label={`Mark ${row.title || "this entry"}`}>Mark</button>
+          )}
         </div>
       )}
       {mode === "ask" && (
@@ -255,8 +270,10 @@ export function CorrectionActions({ row, kind, fields, replacements, onSaved }) 
           <button type="button" className="btn-secondary min-h-11" onClick={() => setMode(null)}>OK</button>
         </div>
       )}
-      {mode === "correct" && <CorrectForm row={row} kind={kind} fields={fields} onDone={done} onCancel={() => setMode(null)} />}
-      {mode === "mark" && <MarkForm row={row} kind={kind} replacements={replacements} onDone={done} onCancel={() => setMode(null)} />}
+      {mode === "correct" && <CorrectForm row={row} kind={kind} fields={fieldsAt(level, fields)} horseId={horseId} onDone={done}
+        onCancel={() => setMode(null)} />}
+      {mode === "mark" && <MarkForm row={row} kind={kind} replacements={replacements} horseId={horseId} onDone={done}
+        onCancel={() => setMode(null)} />}
     </div>
   );
 }

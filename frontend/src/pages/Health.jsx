@@ -183,7 +183,8 @@ export default function Health() {
                   </div>
                 </div>
                 <div className="text-right">
-                  <div className="text-equine-inkMuted text-sm">{money(v.cost)}</div>
+                  {/* G-071: a cost the server holds (null) is no cost line, never "$0.00". */}
+                  {v.cost != null && <div className="text-equine-inkMuted text-sm" data-testid={`vet-cost-${v.id}`}>{money(v.cost)}</div>}
                   {v.type && <StatusPill tone="neutral">{v.type}</StatusPill>}
                 </div>
               </div>
