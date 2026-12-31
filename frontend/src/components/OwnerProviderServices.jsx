@@ -9,7 +9,9 @@ import { CLIENT_STATUS, LOCATION_LABEL, WAITING, priceLabel, requestTitle, uncle
 // FF-46-R002: on the owner horse page, beside the horse's provider visits, the owner side opens a provider's service
 // menu, asks for one of its services or makes a custom request (always available), and follows its own requests for
 // this horse. The providers offered are those on the horse's visits (`providers`, from the visits read; an id is
-// never shown). A horse's adult owner or co-owner may send one, or a minor owner's verified guardian: "Request a
+// never shown) and those holding a current grant on it, with a visit or not (the eligibility read's `providers`). Where
+// that grant doesn't show them who owns the horse, or the provider is there only through a visit, the form says the
+// request won't show the owner's name: the provider is told who asked only while such a grant shows the owner. A horse's adult owner or co-owner may send one, or a minor owner's verified guardian: "Request a
 // Service" shows only where the eligibility read, which runs the request route's own checks, says so for this horse,
 // and there is a provider to ask. A lessee, staff member or minor owner sees no form. A person's own requests list,
 // with Withdraw, whether or not there is a provider to ask. A request never books or charges anything. Every route is 404 while
@@ -19,10 +21,18 @@ const ELIGIBILITY = `${MINE}/eligibility`;
 const menuRoute = (providerId) => `/provider-menus/${encodeURIComponent(providerId)}`;
 const EMPTY_FORM = { details: "", custom_title: "" };
 const CUSTOM = "custom";
+export const NAME_HIDDEN = "This provider can't see who owns this horse, so your request won't show your name.";
+// The eligibility read's providers: each with a string id, kept as the server sent them; anything else is dropped.
+const grantedFrom = (data) => (Array.isArray(data?.providers)
+  ? data.providers.filter((p) => p && typeof p === "object" && typeof p.id === "string" && p.id) : []);
 
 export default function OwnerProviderServices({ horseId, providers = [] }) {
   const [requests, setRequests] = useState(null);   // null: not shown (off, refused, or not answered yet)
   const [eligible, setEligible] = useState(false);  // the request route's checks admit this person for this horse
+  const [granted, setGranted] = useState([]);       // the providers with a current grant on it, from the same read
+  // Whether that read carried a providers list at all: an older server sends none, and names everyone who asks, so the
+  // form says nothing about names then.
+  const [told, setTold] = useState(false);
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(null);           // the provider whose menu is open
   const [menu, setMenu] = useState(null);           // the open provider's menu: { data } or { error }
@@ -88,9 +98,15 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   const loadEligibility = useCallback(async () => {
     const current = capture();
     setEligible(false);
+    setGranted([]);
+    setTold(false);
     try {
       const { data } = await api.get(ELIGIBILITY, { ...requestConfig, params: { horse_id: horseId } });
-      if (current()) setEligible(data?.may_request === true);
+      if (current()) {
+        setEligible(data?.may_request === true);
+        setGranted(grantedFrom(data));
+        setTold(Array.isArray(data?.providers));
+      }
     } catch {
       // a refusal or no answer: the form stays hidden
     }
@@ -213,7 +229,10 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
 
   if (requests === null) return null;
   const mine = requests.filter((row) => row.horse_id === horseId);
-  const asking = eligible && providers.length > 0;
+  // A provider on a visit keeps the visit's name; one with a grant only takes the eligibility read's.
+  const offered = [...providers, ...granted.filter((p) => !providers.some((v) => v.id === p.id))];
+  const nameShown = (id) => granted.some((p) => p.id === id && p.shows_name === true);
+  const asking = eligible && offered.length > 0;
   // A refused withdrawal of a request the list read after it no longer shows (a guardian's that is no longer theirs):
   // its words stay, below the list, so the request doesn't go without a word.
   const gone = rowNotice && !mine.some((row) => row.id === rowNotice.id) ? rowNotice : null;
@@ -221,7 +240,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   const busy = sending || withdrawing !== null;
   // Only while a provider is open: a refused send can read a menu after the section was hidden and listed again.
   const shown = open ? menu : null;
-  const providerName = shown?.data?.provider?.name || providers.find((p) => p.id === open)?.name || "This provider";
+  const providerName = shown?.data?.provider?.name || offered.find((p) => p.id === open)?.name || "This provider";
   const services = shown?.data?.services || [];
   const chosen = services.find((service) => service.id === choice);
   const ready = choice === CUSTOM ? form.custom_title.trim() && form.details.trim() : Boolean(chosen);
@@ -232,11 +251,11 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
         <>
         <div className="label-eyebrow mb-2" data-testid="owner-provider-services-ask">Request a Service</div>
         <p className="text-sm text-equine-inkMuted">
-          Ask a provider with a visit for this horse for a service on their menu, or describe what you need. A request doesn&apos;t book a visit or charge anything: the provider accepts or declines it, and gives a reason for a decline. The horse&apos;s adult owner or co-owner can send one, and so can a minor owner&apos;s guardian.
+          Ask a provider who has this horse shared with them, or a visit for it, for a service on their menu, or describe what you need. A request doesn&apos;t book a visit or charge anything: the provider accepts or declines it, and gives a reason for a decline. The horse&apos;s adult owner or co-owner can send one, and so can a minor owner&apos;s guardian.
         </p>
-        {providers.length > 0 && (
+        {offered.length > 0 && (
           <div className="flex gap-2 flex-wrap mt-2">
-            {providers.map((provider) => (
+            {offered.map((provider) => (
               <button key={provider.id} type="button" className="btn-secondary" disabled={sending} aria-expanded={open === provider.id}
                 onClick={() => toggle(provider.id)} data-testid={`owner-provider-services-open-${provider.id}`}>
                 {open === provider.id ? "Close services" : `Services from ${provider.name || "this provider"}`}
@@ -293,6 +312,9 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
                 <div className="text-sm text-equine-ivory break-words">
                   {choice === CUSTOM ? `A custom request to ${providerName}` : `Ask ${providerName} for ${chosen.name}`}
                 </div>
+                {told && !nameShown(open) && (
+                  <p className="text-sm text-equine-inkMuted" data-testid="owner-provider-request-name-hidden">{NAME_HIDDEN}</p>
+                )}
                 <fieldset disabled={sending} className="space-y-2">
                   {choice === CUSTOM && (
                     <label className="block text-sm text-equine-inkMuted">What you need

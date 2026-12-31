@@ -47,13 +47,17 @@ test("stays away while the switch is off or the reader is not a provider", async
 // Who can ask depends on provider_visits, another module, and its visit list read for the provider is a Premium
 // capability that writes an audit row on each refusal (ProviderVisitsPointer reads the visit requests instead, for that
 // reason). The card neither reads it nor says who can ask.
-test("never reads the provider's visit list, and makes no claim about who can ask", async () => {
+// G-068: an owner can ask a provider with a current grant on the horse, or one on a visit for it
+// (core/horse_granted_providers.py), so the card says who can see the menu, and still reads only its own route.
+test("never reads the provider's visit list, and says who can see the menu and ask", async () => {
   api.get.mockResolvedValue(menu([]));
   render(<ProviderServiceMenuCard />);
   expect(await screen.findByText("You sell and provide each service, and you review every request. A request doesn't book a visit or charge anything.")).toBeInTheDocument();
+  expect(screen.getByTestId("provider-service-menu-who")).toHaveTextContent(
+    "Owners of horses shared with you, or with a visit from you, can see this menu and send you a request.");
   await act(settle);
   expect(api.get.mock.calls.map(([url]) => url)).toEqual([ROUTE]);
-  expect(screen.getByTestId("provider-service-menu")).not.toHaveTextContent(/owner|horse's page/i);
+  expect(screen.getByTestId("provider-service-menu")).not.toHaveTextContent(/horse's page/i);
 });
 
 test("a failed first load shows nothing: it says nothing about the switch", async () => {

@@ -48,13 +48,14 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
+from core import horse_granted_providers as granted
 from core import provider_features
 from core.account_memberships import principal_is_current
 from core.barn_clock import barn_zone
 from core.barn_scope import BARN_MANAGEMENT_ROLES
 from core.leasee_grants import _known_minor, is_assigned_trainer, is_owner_of
 from core.care_item_instructions import stopped_as_a_minor
-from core.provider_access import ACTIVE_GRANT_STATUS, grant_horse_filter, is_provider_user, provider_grants
+from core.provider_access import grant_horse_filter, provider_grants
 from core.tenancy import resolve_barn_id
 
 FEATURE = "temporary_requests"
@@ -149,23 +150,10 @@ async def _documents(db, horse: Dict[str, Any], ids: List[str]) -> List[Dict[str
     return [{"id": r["id"], "title": r.get("title")} for r in rows]
 
 
-async def _granted_provider(db, horse: Dict[str, Any], provider_user_id: str) -> Optional[Dict[str, Any]]:
-    """The provider's account, while it is current and holds an active grant for this horse at its present barn, and
-    the owner hasn't removed them from the horse (FD-27)."""
-    from core import horse_ledger_grants as hlg
-    provider = await _current(db, provider_user_id)
-    full = provider and await db.users.find_one({"id": provider["id"]}, {"_id": 0})
-    if not full or not is_provider_user(full) or hlg.is_removed_custodian(full, horse):
-        return None
-    here = any(g.get("horse_id") == horse.get("id") and g.get("barn_id") in (None, "", horse.get("barn_id"))
-               for g in await provider_grants(db, full))
-    return full if here else None
-
-
 async def _provider(db, horse: Dict[str, Any], provider_user_id: Optional[str]) -> Optional[str]:
     if not provider_user_id:
         return None
-    if not await _granted_provider(db, horse, str(provider_user_id)):
+    if not await granted.granted_provider(db, horse, str(provider_user_id)):
         raise HTTPException(422, "That provider can't be named on a request for this horse now.")
     return provider_user_id
 
@@ -173,36 +161,13 @@ async def _provider(db, horse: Dict[str, Any], provider_user_id: Optional[str]) 
 def _name(account: Optional[Dict[str, Any]]) -> Optional[str]:
     if account is None:
         return None
-    return _text(account.get("full_name"), 200) or _text(account.get("business_name"), 200) or "A provider with no name"
+    return granted.provider_name(account) or "A provider with no name"
 
 
 async def _providers(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The providers this horse's owner can name: everyone an assignment or an FD-27 grant on the horse may lead to,
-    kept only where ``create`` would accept them."""
-    from core import horse_ledger_grants as hlg
-    rows = await db.horse_provider_assignments.find(
-        {"horse_id": horse["id"], "status": ACTIVE_GRANT_STATUS},
-        {"_id": 0, "provider_user_id": 1, "provider_user_ids": 1, "provider_id": 1}).to_list(500)
-    grants = await db[hlg.COLLECTION].find(
-        {"horse_id": horse["id"], "category": hlg.CATEGORY_PROVIDER, "status": hlg.STATUS_ACTIVE},
-        {"_id": 0, "grantee_user_id": 1}).to_list(500)
-    ids = {r.get("provider_user_id") for r in rows} | {g.get("grantee_user_id") for g in grants}
-    for r in rows:
-        ids.update(r.get("provider_user_ids") or [])
-    # A barn's directory entry is linked to an account by id or by its email (provider_service_provider_ids).
-    entries = await db.service_providers.find(
-        {"id": {"$in": sorted({r["provider_id"] for r in rows if isinstance(r.get("provider_id"), str)})}},
-        {"_id": 0, "provider_user_id": 1, "user_id": 1, "linked_user_id": 1, "email": 1}).to_list(500)
-    for e in entries:
-        ids.update(e.get(f) for f in ("provider_user_id", "user_id", "linked_user_id"))
-    emails = sorted({e["email"] for e in entries if isinstance(e.get("email"), str) and e["email"]})
-    if emails:
-        ids.update(u["id"] for u in await db.users.find({"email": {"$in": emails}}, {"_id": 0, "id": 1}).to_list(500))
-    out = []
-    for uid in sorted(i for i in ids if isinstance(i, str) and i):
-        account = await _granted_provider(db, horse, uid)
-        if account:
-            out.append({"id": uid, "name": _name(account)})
+    """The providers this horse's owner can name: exactly those ``create`` would accept (horse_granted_providers)."""
+    out = [{"id": account["id"], "name": _name(account)} for account, _grants in
+           await granted.granted_providers(db, horse)]
     return sorted(out, key=lambda p: (p["name"].lower(), p["id"]))
 
 

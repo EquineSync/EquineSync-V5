@@ -427,3 +427,68 @@ test("a send answered after the person changed is not applied", async () => {
   expect(toast.success).not.toHaveBeenCalled();
   expect(api.get.mock.calls.length).toBe(reads);
 });
+
+// FF-46-R002 (G-068): the owner side may also ask a provider who holds a current grant on the horse, with a visit or
+// not; the eligibility read lists them (request_eligibility's `providers`), with whether that grant shows them who
+// owns the horse (`shows_name`). Where it doesn't, or the provider is there only through a visit, the owner is told
+// the request won't show their name.
+const NAME_HIDDEN = "This provider can't see who owns this horse, so your request won't show your name.";
+const everyMenu = () => {
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url, config) => (url.startsWith("/provider-menus/")
+    ? Promise.resolve({ data: { ...publicMenu(), provider: { id: decodeURIComponent(url.split("/").pop()), name: null } } })
+    : base(url, config)));
+};
+
+test("a provider with a grant on the horse and no visit is offered, by the name the eligibility read gives", async () => {
+  eligibility[HORSE] = { horse_id: HORSE, may_request: true, providers: [{ id: "p3", name: "Casey Farrier", shows_name: true }] };
+  everyMenu();
+  render(<OwnerProviderServices horseId={HORSE} providers={[]} />);
+  const button = await screen.findByTestId("owner-provider-services-open-p3");
+  expect(button).toHaveTextContent("Services from Casey Farrier");
+  fireEvent.click(button);
+  expect(await screen.findByTestId("owner-provider-menu")).toHaveTextContent("Sold and provided by Casey Farrier");
+  expect(api.get).toHaveBeenCalledWith("/provider-menus/p3", mockConfig);
+});
+
+test("a provider on a visit and with a grant is offered once", async () => {
+  eligibility[HORSE] = { horse_id: HORSE, may_request: true, providers: [{ id: "p1", name: "Avery Vet", shows_name: true }] };
+  show();
+  await screen.findByTestId("owner-provider-services-open-p1");
+  expect(screen.getAllByTestId("owner-provider-services-open-p1")).toHaveLength(1);
+  expect(screen.getByTestId("owner-provider-services-ask").parentElement).toHaveTextContent("Services from Dr Avery");
+});
+
+test("the owner is told the request won't show their name, unless the provider's grant shows who owns the horse",
+  async () => {
+  eligibility[HORSE] = { horse_id: HORSE, may_request: true, providers: [
+    { id: "p1", name: "Dr Avery", shows_name: true }, { id: "p3", name: "Casey Farrier", shows_name: false }] };
+  everyMenu();
+  show();
+  for (const [id, hidden] of [["p1", false], ["p2", true], ["p3", true]]) {   // p2: only on a visit
+    fireEvent.click(await screen.findByTestId(`owner-provider-services-open-${id}`));
+    fireEvent.click(await screen.findByTestId("owner-provider-service-ask-psv_1"));
+    const form = await screen.findByTestId("owner-provider-request-form");
+    if (hidden) expect(within(form).getByTestId("owner-provider-request-name-hidden")).toHaveTextContent(NAME_HIDDEN);
+    else expect(within(form).queryByTestId("owner-provider-request-name-hidden")).toBeNull();
+    fireEvent.click(screen.getByTestId(`owner-provider-services-open-${id}`));   // close it
+    await waitFor(() => expect(screen.queryByTestId("owner-provider-menu")).toBeNull());
+  }
+});
+
+test("an eligibility answer with no providers list, or a malformed one, offers the visit providers only", async () => {
+  for (const providers of [undefined, null, "p3", [null, 7, { name: "No id" }]]) {
+    eligibility[HORSE] = { horse_id: HORSE, may_request: true, providers };
+    const { unmount } = show();
+    await screen.findByTestId("owner-provider-services-open-p1");
+    expect(screen.getAllByTestId(/^owner-provider-services-open-/).map((b) => b.dataset.testid))
+      .toEqual(["owner-provider-services-open-p1", "owner-provider-services-open-p2"]);
+    // Only a list says who would see the name: without one (an older server, which names everyone) nothing is promised.
+    fireEvent.click(screen.getByTestId("owner-provider-services-open-p1"));
+    fireEvent.click(await screen.findByTestId("owner-provider-service-ask-psv_1"));
+    const form = await screen.findByTestId("owner-provider-request-form");
+    if (Array.isArray(providers)) expect(within(form).getByTestId("owner-provider-request-name-hidden")).toBeInTheDocument();
+    else expect(within(form).queryByTestId("owner-provider-request-name-hidden")).toBeNull();
+    unmount();
+  }
+});
