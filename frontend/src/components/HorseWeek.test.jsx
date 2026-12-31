@@ -35,6 +35,18 @@ test("shows the notice and marks only the points drawn from a health record", as
   expect(api.post.mock.calls[0][1]).toEqual(expect.objectContaining({ subject: "h1" }));
 });
 
+test("the caption shows the horse's real name when what is sent says the horse", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/offered") ? { offered: true }
+    : { ...context, scope: { horse: "the horse", days: 7 }, shown: { horse: "Lucky Juniper Star" } } }));
+  render(<HorseWeek horseId="h1" />);
+  expect(await screen.findByText(/A private summary of Lucky Juniper Star's last 7 days/)).toBeInTheDocument();
+});
+
+test("a server that sends no separate name still gives the caption one", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/offered") ? { offered: true } : context }));
+  render(<HorseWeek horseId="h1" />);
+  expect(await screen.findByText(/A private summary of June's last 7 days/)).toBeInTheDocument();
+});
 
 test("a horse this owner cannot summarise leaves no dead-end panel", async () => {
   api.get.mockImplementation((url) => (url.endsWith("/offered") ? Promise.resolve({ data: { offered: true } })

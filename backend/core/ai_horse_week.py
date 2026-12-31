@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 from core.ai_cited_summaries import KEPT, Spec, fail
 from core.ai_features import ASSISTANT_HORSE_WEEK
-from core.ai_minor_names import barn_minor_names, day, redactor, scrub
+from core.ai_minor_names import barn_minor_names, day, horse_name_sent, redactor, scrub
 from core.barn_scope import role_of
 
 FEATURE = ASSISTANT_HORSE_WEEK
@@ -219,8 +219,9 @@ async def sources(db, reader, horse_id):
                      "values": {"title": clean(row.get("title"), 200), "kind": clean(row.get("kind"), 60),
                                 "issued_at": row.get("issued_at"), "expires_at": row.get("expires_at")}, "as_of": row.get("created_at")})
 
-    scope = {"horse_id": horse["id"], "horse": name, "from": first, "to": today.isoformat(), "days": DAYS}
-    return {"scope": scrub(scope, clean), "sources": [scrub(row, clean) for row in rows], "omitted": omitted}
+    scope = {"horse_id": horse["id"], "horse": horse_name_sent(name, clean), "from": first, "to": today.isoformat(), "days": DAYS}
+    return {"scope": scrub(scope, clean), "sources": [scrub(row, clean) for row in rows], "omitted": omitted,
+            "shown": {"horse": name}}
 
 
 SPEC = Spec(

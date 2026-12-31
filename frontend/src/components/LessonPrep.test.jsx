@@ -53,3 +53,14 @@ test("opens for one lesson, prepares with that subject and shows each point's re
   expect(url).toBe("/ai/summaries/lesson-prep/prepare");
   expect(body).toEqual({ request_id: expect.stringMatching(/^lesson-prep-/), source_version: "b".repeat(64), subject: "l1" });
 });
+
+test.each([
+  ["the horse's real name, when what is sent says the horse", { scope: { horse: "the horse" }, shown: { horse: "Lucky Juniper Star" } }, " and Lucky Juniper Star's recent work"],
+  ["the sent name, from a server that sends no separate one", { scope: { horse: "June" } }, " and June's recent work"],
+  ["no horse, when the lesson has none", { scope: { horse: null }, shown: { horse: null } }, ""],
+])("the caption shows %s", async (_, part, words) => {
+  api.get.mockResolvedValue({ data: { ...context, ...part } });
+  render(<LessonPrep lessonId="l1" />);
+  fireEvent.click(screen.getByTestId("lesson-prep-toggle-l1"));
+  expect(await screen.findByText(`Private, from this lesson's records${words}. Nothing is changed or sent.`)).toBeInTheDocument();
+});

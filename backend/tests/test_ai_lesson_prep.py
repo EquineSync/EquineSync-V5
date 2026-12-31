@@ -273,12 +273,17 @@ def test_training_follows_the_ridden_horse_and_skips_cancelled_sessions(on):
 
 
 def test_free_text_in_date_and_name_fields_is_withheld_too(on):
-    db, _, client = setup(rider_age=34)
+    db, extractor, client = setup(rider_age=34)
     db.riders.rows.append({"id": "r-mia", "barn_id": "barn", "full_name": "Mia Lowe", "age": 11})
     db.stall_rest_orders.rows[0]["review_date"] = "after Mia's lesson"
     db.horses.rows[0]["barn_name"] = "Mia's June"
-    text = json.dumps(client.get(ROOT + "/context?subject=l1").json())
-    assert "Mia" not in text
+    ctx = client.get(ROOT + "/context?subject=l1").json()
+    # The trainer's own screen names the horse as its record does; nothing else there, and nothing sent, holds the name.
+    assert ctx.pop("shown") == {"horse": "Mia's June"}
+    assert "Mia" not in json.dumps(ctx)
+    made = client.post(ROOT + "/prepare", json={"request_id": "prep-names-1", "source_version": ctx["source_version"], "subject": "l1"})
+    assert made.status_code == 201, made.text
+    assert "Mia" not in extractor.calls[0]["text"] and "the horse" in extractor.calls[0]["text"]
 
 
 def test_too_many_riders_to_check_fails_closed(on, monkeypatch):

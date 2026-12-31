@@ -66,6 +66,34 @@ def _render(value, clean, limit=500):
     return clean(json.dumps(withheld_fields(value, clean), sort_keys=True, ensure_ascii=False, default=str), limit)
 
 
+def _name_key(name):
+    return " ".join(str(name).split()).lower()
+
+
+async def _typed_horses(db, barn_id, plans, clean):
+    """The names of the barn's horses, to find in turnout lists someone typed. Read only if such a list names a young
+    rider or a horse that shares a word with one."""
+    typed = [((event.get(side) or {}).get("data") or {}).get("horse_names") for event in plans for side in ("before", "after")]
+    if not any(isinstance(text, str) and clean(text, None) != text for text in typed):
+        return frozenset()
+    rows = await db.horses.find({"barn_id": barn_id}, {"_id": 0, "name": 1, "barn_name": 1}).to_list(1000)
+    return frozenset(_name_key(n) for row in rows for n in (row.get("name"), row.get("barn_name")) if n)
+
+
+def _plan_value(key, value, clean, horses=frozenset()):
+    """One field of a turnout or stall plan, as it may be sent. The horse fields hold names: one, a list, or a list
+    someone typed, where only a part that is one of ``horses`` is a name and the rest ("not June") is typed text."""
+    from core.ai_minor_names import horse_name_sent
+    from core.turnout_plans import _names as plan_names
+    if key == "horse_name":
+        value = horse_name_sent(value, clean)
+    elif key == "horse_names" and isinstance(value, list):
+        value = [horse_name_sent(name, clean) for name in value]
+    elif key == "horse_names" and isinstance(value, str) and clean(value, None) != value:
+        value = ", ".join(horse_name_sent(name, clean) if _name_key(name) in horses else name for name in plan_names(value))
+    return _render(value, clean, 300)
+
+
 def _leaf(section, path):
     """A profile-audit field path without its section prefix ("feeding.meds_with_feed" -> "meds_with_feed")."""
     return path[len(section) + 1:] if section and path.startswith(section + ".") else path
@@ -76,11 +104,13 @@ def _kept(section, values):
     return {k: v for k, v in (values or {}).items() if k not in drop and not any(k.startswith(d + ".") for d in drop)}
 
 
-async def _names(db, barn_id, ids):
+async def _names(db, barn_id, ids, clean):
+    """{horse id: its name as it may be sent}"""
+    from core.ai_minor_names import horse_name_sent
     if not ids:
         return {}
     rows = await db.horses.find({"barn_id": barn_id, "id": {"$in": sorted(ids)}}, {"_id": 0, "id": 1, "name": 1, "barn_name": 1}).to_list(500)
-    return {r["id"]: r.get("barn_name") or r.get("name") for r in rows}
+    return {r["id"]: horse_name_sent(r.get("barn_name") or r.get("name"), clean) for r in rows}
 
 
 # Only the fields each source uses: a turnout audit event otherwise carries whole records
@@ -169,7 +199,7 @@ async def sources(db, reader):
     omitted += more
     names = await _names(db, barn_id, {c.get("horse_id") for c, _ in feed if c.get("horse_id")}
                          | {r.get("horse_id") for r, _ in edits if r.get("horse_id")}
-                         | {m.get("resource_id") for m in meals if m.get("resource_id")})
+                         | {m.get("resource_id") for m in meals if m.get("resource_id")}, clean)
 
     for change, kept in feed:
         horse = names.get(change.get("horse_id")) or "a horse"
@@ -234,6 +264,7 @@ async def sources(db, reader):
             plans.append(event)
     plans, more = _shown(plans)
     omitted += more
+    horses = await _typed_horses(db, barn_id, plans, clean)
     for event in plans:
         module = event.get("module_key")
         before = (event.get("before") or {}).get("data") or {}
@@ -241,11 +272,11 @@ async def sources(db, reader):
         keys = PLAN_KEYS[module]
         what = {"record_created": "added", "record_archived": "ended"}.get(event.get("action"), "changed")
         if what == "ended":  # an ended plan's values are what it was, never what is current
-            values = {f"{k}_before": _render(before.get(k) if before.get(k) not in (None, "") else after.get(k), clean, 300)
+            values = {f"{k}_before": _plan_value(k, before.get(k) if before.get(k) not in (None, "") else after.get(k), clean, horses)
                       for k in keys if (before.get(k) or after.get(k)) not in (None, "")}
         else:
-            values = {**{f"{k}_now": _render(after.get(k), clean, 300) for k in keys if after.get(k) not in (None, "")},
-                      **{f"{k}_before": _render(before.get(k), clean, 300) for k in keys
+            values = {**{f"{k}_now": _plan_value(k, after.get(k), clean, horses) for k in keys if after.get(k) not in (None, "")},
+                      **{f"{k}_before": _plan_value(k, before.get(k), clean, horses) for k in keys
                          if before.get(k) not in (None, "") and before.get(k) != after.get(k)}}
         place = after.get("pasture") or after.get("stall_id") or before.get("pasture") or before.get("stall_id") or ""
         rows.append({"id": "turnout_plan:" + event["id"], "kind": "turnout_plan_version",

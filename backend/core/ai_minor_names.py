@@ -21,6 +21,7 @@ from bisect import bisect_right
 from core.ai_cited_summaries import fail, text
 
 THE_RIDER = "the rider"
+THE_HORSE = "the horse"
 MAX_RIDERS = 5000
 # Draft sources whose free text is redacted at intake, before it is hashed, stored or sent: barn walk notes
 # (FF-38-R011 B2) and voice transcripts (Care's review, 31 Oct 2026). Typed or dictated text only: an uploaded
@@ -612,11 +613,36 @@ async def withheld_upload(db, reader, file_bytes):
     return words.encode("utf-8", errors="replace")
 
 
+def horse_name_sent(name, clean, limit=None):
+    """A horse's name, from the field that holds it, as it may be sent. If any word of it is withheld the whole name goes
+    as "the horse": "Lucky the rider Star" would put a person inside a horse's name, and a summary would repeat it. Typed
+    text that mentions a horse goes through ``clean``, which cannot tell the horse from a rider of the same name."""
+    if isinstance(name, str) and clean(name, None) != name:
+        return THE_HORSE
+    return clean(name, limit)
+
+
+FEED_TASK = " feed · "  # core/feed_schedule.task_template_doc titles a meal's task "<meal> feed · <the horse's name>"
+
+
+def task_title_sent(title, category, clean, limit=None):
+    """A task's title as it may be sent. The app writes a feed task's title from the horse's record, so the name in it
+    follows horse_name_sent. Any other title is typed text."""
+    if category == "feed" and isinstance(title, str) and FEED_TASK in title:
+        meal, name = title.split(FEED_TASK, 1)
+        if horse_name_sent(name, clean) == THE_HORSE:
+            title = meal + FEED_TASK + THE_HORSE
+    return clean(title, limit)
+
+
 def scrub(value, clean, key=None):
-    """Every string except record ids and kinds goes through clean. Nothing is cut here: "the rider" is longer
-    than most names, and a field's own cap has already run on its withheld text (the whole is held to MAX_TEXT)."""
+    """Every string except record ids and kinds goes through clean; a ``horse_name`` field holds a horse's name, so it
+    goes through horse_name_sent. Nothing is cut here: "the rider" is longer than most names, and a field's own cap has
+    already run on its withheld text (the whole is held to MAX_TEXT)."""
     if _is_reference(key):
         return value
+    if key == "horse_name" and isinstance(value, str):
+        return horse_name_sent(value, clean)
     if isinstance(value, dict):
         return {k: scrub(v, clean, k) for k, v in value.items()}
     if isinstance(value, list):

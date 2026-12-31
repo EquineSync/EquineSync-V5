@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 
 from core.ai_cited_summaries import Spec, fail
 from core.ai_features import ASSISTANT_DAY_PLAN
-from core.ai_minor_names import barn_minor_names, redactor, scrub
+from core.ai_minor_names import barn_minor_names, horse_name_sent, redactor, scrub, task_title_sent
 from core.barn_scope import BARN_MANAGEMENT_ROLES, role_of
 from core.tenancy import resolve_barn_id
 
@@ -42,11 +42,12 @@ async def actor(db, user):
     return reader
 
 
-async def _horse_names(db, barn_id, ids):
+async def _horse_names(db, barn_id, ids, clean):
+    """{horse id: its name as it may be sent}"""
     if not ids:
         return {}
     rows = await db.horses.find({"barn_id": barn_id, "id": {"$in": sorted(ids)}}, {"_id": 0, "id": 1, "name": 1, "barn_name": 1}).to_list(500)
-    return {row["id"]: row.get("barn_name") or row.get("name") for row in rows}
+    return {row["id"]: horse_name_sent(row.get("barn_name") or row.get("name"), clean) for row in rows}
 
 
 async def _left_out(collection, query, shown):
@@ -81,17 +82,20 @@ async def sources(db, reader):
     # The oldest open work is kept in view; anything newer past the cap is counted.
     earlier = await db.tasks.find(earlier_q, {"_id": 0}).sort(by_time).limit(EARLIER_TASKS).to_list(EARLIER_TASKS)
     omitted = await _left_out(db.tasks, today_q, today) + await _left_out(db.tasks, earlier_q, earlier)
-    names = await _horse_names(db, barn_id, {h for t in today + earlier for h in (t.get("linked_horse_ids") or [])})
     clean = redactor(await barn_minor_names(db, reader))
+    names = await _horse_names(db, barn_id, {h for t in today + earlier for h in (t.get("linked_horse_ids") or [])}, clean)
     rows = []
     # Earlier days' open work first (oldest first), then today's in time order.
     for task, earlier_day in [(t, True) for t in earlier] + [(t, False) for t in today]:
         # The Today page's own status, derived from the task's window.
         status = TaskEngine._derive_status(task, now)
         values = {key: clean(task.get(key), 300) for key in TASK_FIELDS if task.get(key) not in (None, "")}
+        title = task_title_sent(task.get("title"), task.get("category"), clean)
+        if "title" in values:
+            values["title"] = clean(title, 300)
         values.update(status=status, overdue=status == "overdue", earlier_day=earlier_day,
                       horses=[names[h] for h in (task.get("linked_horse_ids") or []) if h in names])
-        rows.append({"id": "task:" + task["id"], "kind": "open_task", "label": clean(task.get("title"), 120) or "Open task",
+        rows.append({"id": "task:" + task["id"], "kind": "open_task", "label": clean(title, 120) or "Open task",
                      "values": values, "as_of": task.get("updated_at")})
     scope = {"barn_day": start.astimezone(zone).date().isoformat(), "timezone": str(zone.key),
              "view": "assigned_tasks" if own_only else "whole_barn"}
@@ -105,15 +109,16 @@ async def sources(db, reader):
         misses = await db.care_misses.find(miss_q, {"_id": 0}).sort([("missed_at", -1), ("id", 1)]).limit(MAX_CARE).to_list(MAX_CARE)
         orders = await db.stall_rest_orders.find(order_q, {"_id": 0}).sort([("started_at", -1), ("id", 1)]).limit(MAX_CARE).to_list(MAX_CARE)
         omitted += await _left_out(db.care_misses, miss_q, misses) + await _left_out(db.stall_rest_orders, order_q, orders)
-        names = await _horse_names(db, barn_id, {h for m in misses for h in (m.get("horse_ids") or [])} | {o.get("horse_id") for o in orders if o.get("horse_id")})
+        names = await _horse_names(db, barn_id, {h for m in misses for h in (m.get("horse_ids") or [])} | {o.get("horse_id") for o in orders if o.get("horse_id")}, clean)
         for miss in misses:
-            rows.append({"id": "miss:" + miss["id"], "kind": "missed_care", "label": clean(f"Missed: {miss.get('task_title') or miss.get('category') or 'care'}", 120),
+            missed = task_title_sent(miss.get("task_title"), miss.get("category"), clean) or miss.get("category") or "care"
+            rows.append({"id": "miss:" + miss["id"], "kind": "missed_care", "label": clean(f"Missed: {missed}", 120),
                          "values": {"category": clean(miss.get("category"), 100), "scheduled_at": miss.get("scheduled_at"),
                                     "missed_at": miss.get("missed_at"),
                                     "horses": [names[h] for h in (miss.get("horse_ids") or []) if h in names]},
                          "as_of": miss.get("missed_at")})
         for order in orders:
-            horse = names.get(order.get("horse_id")) or order.get("horse_name")
+            horse = names.get(order.get("horse_id")) or horse_name_sent(order.get("horse_name"), clean)
             rows.append({"id": "stall_rest:" + order["id"], "kind": "stall_rest", "label": clean(f"Stall rest: {horse or 'a horse'}", 120),
                          "values": {"horse": horse, "reason": clean(order.get("reason"), 300), "review_date": order.get("review_date"),
                                     "turnout": clean((order.get("restrictions") or {}).get("turnout"), 100),

@@ -32,7 +32,7 @@ from typing import Any, Dict, List, Optional
 
 from core.ai_cited_summaries import CONTEXT_KEY, SOURCE_TYPE, Spec, Summaries, current_summary_actor, fail
 from core.ai_features import ASSISTANT_PRACTICE_CHECKLIST
-from core.ai_minor_names import THE_RIDER, barn_minor_names, day, redactor, scrub
+from core.ai_minor_names import THE_RIDER, barn_minor_names, day, horse_name_sent, redactor, scrub
 from core.barn_scope import role_of
 from core.tenancy import resolve_barn_id
 
@@ -115,7 +115,8 @@ async def sources(db, reader, lesson_id):
 
     rows = [{"id": "lesson:" + lesson["id"], "kind": "lesson", "label": "This lesson",
              "values": {"start_time": lesson.get("start_time"), "duration_min": lesson.get("duration_min"),
-                        "focus": clean(lesson.get("focus"), 300) if booked else None, "rider": rider_label, "horse": horse_name},
+                        "focus": clean(lesson.get("focus"), 300) if booked else None, "rider": rider_label,
+                        "horse": horse_name_sent(horse_name, clean)},
              "as_of": lesson.get("updated_at") or lesson.get("created_at")}]
     if not minor and isinstance(rider.get("goals"), str) and rider["goals"].strip():
         rows.append({"id": "rider_goals:" + rider["id"], "kind": "rider_goals", "label": "Rider's goals",
