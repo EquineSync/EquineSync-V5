@@ -5,7 +5,7 @@ import json
 from uuid import uuid4
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
-from core import billing_responsibility as br, billing_access
+from core import billing_responsibility as br, billing_access, training_features
 from core.tenancy import barn_filter, resolve_barn_id
 from core.minor_safety import WORKFLOW_PAYMENT, load_verified_guardian_linked_students, minor_status_for_student
 from core.rider_access import adult_on_every_record, is_live_record
@@ -264,6 +264,22 @@ def _terms_hash(terms):
     return hashlib.sha256(json.dumps(terms, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def _latest_accepted(agreement):
+    return max((v for v in agreement['versions'] if v['status'] == 'accepted'),
+               key=lambda v: (v['effective_from'], v['version']), default=None)
+
+
+def _require_same_parties(agreement, terms):
+    # A first proposal can be declined before the agreement has an accepted version.
+    versions = agreement['versions']
+    prior = _latest_accepted(agreement) or (versions[0] if versions else {})
+    beneficiary = prior.get('beneficiary') or {}
+    if (prior.get('payer_user_id') != terms['payer_user_id']
+            or any(beneficiary.get(key) != terms['beneficiary'][key] for key in ('kind', 'id'))):
+        # A 409 puts the form into receipt recovery. This validation precedes any claim.
+        raise HTTPException(422, 'Start a new agreement to change the payer or beneficiary.')
+
+
 def _resolve_amended_group_rate(terms, agreement):
     if 'group_lesson_quarters' in terms:
         if terms['group_lesson_quarters'] is None:
@@ -271,8 +287,7 @@ def _resolve_amended_group_rate(terms, agreement):
         return
     if not terms['allowance_count'] or terms['beneficiary']['kind'] not in ('rider', 'student'):
         return
-    prior = max((v for v in agreement['versions'] if v['status'] == 'accepted'),
-                key=lambda v: (v['effective_from'], v['version']), default=None)
+    prior = _latest_accepted(agreement)
     if (not prior or 'group_lesson_quarters' not in prior or prior['beneficiary'] != terms['beneficiary']
             or prior['payer_user_id'] != terms['payer_user_id']):
         return
@@ -311,6 +326,8 @@ async def _create_binding(db, user, payload):
             raise HTTPException(409, 'Resolve the pending version before proposing another')
         if any(v['status'] == 'accepted' and v['effective_from'] >= raw['effective_from'] for v in agreement['versions']):
             raise HTTPException(409, 'An amendment must begin after the previously accepted version')
+        if training_features.enabled(training_features.AGREEMENT_CHANGES):
+            _require_same_parties(agreement, raw)
         _resolve_amended_group_rate(raw, agreement)
     program_id = prog['id'] if prog else f'tbp_{key}'
     agreement_id = agreement['id'] if agreement else f'tba_{key}'
@@ -445,6 +462,16 @@ async def workspace(db, user):
             if (trainer_agreement_changes.available() and user.get('role') == 'trainer'
                     and row.get('trainer_user_id') == prog['trainer_user_id'] == user['id']):
                 item.update(await trainer_agreement_changes.offer(db, user, row, versions, date.today().isoformat()))
+            if versions and trainer_agreement_changes.available():
+                comparison = await trainer_agreement_changes.payer_comparison(
+                    db, user, row, versions, date.today().isoformat())
+                if comparison is not None:
+                    item["amendment_comparison"] = comparison
+                if row.get('trainer_user_id') == prog['trainer_user_id']:
+                    from core.trainer_ending_review import payer_review
+                    ending = await payer_review(db, user, row, versions)
+                    if ending is not None:
+                        item["ending_review"] = ending
             visible.append(item)
     rows = visible
     from core import lesson_allowance, training_features as tf

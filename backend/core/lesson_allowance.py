@@ -31,7 +31,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from core.tenancy import barn_filter, resolve_barn_id
 
@@ -215,6 +215,7 @@ class Decision:
     zone: Optional[str] = None
     count: int = 0
     unit_quarters: int = 4
+    used_quarters: int = 0
 
 
 NONE = Decision("none")
@@ -399,7 +400,15 @@ async def attach_trainer_uses(db, user, lessons):
                 lesson["allowance_uses"] = histories[current["id"]]
 
 
-async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
+async def _read(cache, key, load):
+    if cache is None:
+        return await load()
+    if key not in cache:
+        cache[key] = await load()
+    return cache[key]
+
+
+async def decide(db, user, lesson: Dict[str, Any], session=None, *, booking_reads=None) -> Decision:
     """What this lesson's rider and student agreements say, read in the caller's transaction when it passes one.
     Checks the agreement rows as needs_review does, so whatever it would refuse is a review here too."""
     if not on():
@@ -409,26 +418,31 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
     trainer = lesson.get("trainer_id") or lesson.get("trainer_user_id")
     if not trainer:
         return NONE
-    programs = await db.trainer_billing_programs.find(barn_filter(user, {"trainer_user_id": trainer}), {"_id": 0},
-                                                      **opts).to_list(MAX_ROWS + 1)
+    programs = await _read(booking_reads, ("programs", trainer), lambda:
+        db.trainer_billing_programs.find(barn_filter(user, {"trainer_user_id": trainer}), {"_id": 0},
+                                         **opts).to_list(MAX_ROWS + 1))
     if len(programs) > MAX_ROWS or any(not p.get("id") for p in programs):
         return REVIEW
     query = {"$or": [{"trainer_user_id": trainer}, {"program_id": {"$in": [p["id"] for p in programs]}}]}
     group = is_group(lesson)
     if group:
         query["versions"] = {"$elemMatch": {"status": "accepted", "group_lesson_quarters": {"$exists": True}}}
-    rows = await db.trainer_billing_agreements.find(barn_filter(user, query), {"_id": 0},
-        **opts).to_list(MAX_ROWS + 1)
+    rows = await _read(booking_reads, ("agreements", trainer, group), lambda:
+        db.trainer_billing_agreements.find(barn_filter(user, query), {"_id": 0}, **opts).to_list(MAX_ROWS + 1))
     if len(rows) > MAX_ROWS:
         return REVIEW
     if group and not rows:
         return NONE
-    rider = await db.riders.find_one(barn_filter(user, {"id": lesson.get("rider_id")}), {"_id": 0}, **opts)
+    rider_id = lesson.get("rider_id")
+    if booking_reads is not None and not isinstance(rider_id, str):
+        return REVIEW
+    rider = await _read(booking_reads, ("rider", rider_id), lambda:
+        db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0}, **opts))
     if not rider or not isinstance(rider.get("id"), str) or not rider["id"] or rider["id"] != lesson.get("rider_id"):
         return REVIEW  # a list or empty id still matches the lookup; a legacy row is a review, never an error
     if lesson.get("student_profile_id") and lesson["student_profile_id"] != rider.get("student_profile_id"):
         return REVIEW
-    zone = await allowance_zone(db, user, session)
+    zone = await _read(booking_reads, ("zone",), lambda: allowance_zone(db, user, session))
     day = lesson_day(lesson.get("start_time"), zone)
     if day is None:
         return REVIEW
@@ -485,13 +499,92 @@ async def decide(db, user, lesson: Dict[str, Any], session=None) -> Decision:
     rate = version["group_lesson_quarters"] if group else 4
     if group and (type(rate) is not int or rate not in (1, 2)):
         return REVIEW
-    used = await open_uses(db, user, row["id"], segment_start, segment_end, session)
+    used = await _read(booking_reads, ("used", row["id"], segment_start, segment_end), lambda:
+        open_uses(db, user, row["id"], segment_start, segment_end, session))
     if used is None:
         return REVIEW
     return Decision("use" if used + rate <= 4 * count else "none_left", agreement=row, version=version, count_version=counted,
                     start=start, end=end, day=day, segment_start=segment_start, segment_end=segment_end,
                     zone=getattr(zone, "key", str(zone)),
-                    count=count, unit_quarters=rate)
+                    count=count, unit_quarters=rate, used_quarters=used)
+
+
+async def _booked_quarters(db, user, request, decision, reads):
+    from core import barn_clock, lesson_coverage_safety
+
+    first, last = decision.segment_start, decision.segment_end
+    agreement_id = decision.agreement["id"]
+    trainer_id, rider_id = request["trainer_user_id"], request["rider_id"]
+    zone = barn_clock.zone_for(decision.zone)
+    bookings = await _read(reads, ("bookings", trainer_id, rider_id), lambda: db.lessons.find(barn_filter(user, {
+        "rider_id": rider_id,
+        "$or": [{"trainer_id": trainer_id}, {"trainer_user_id": trainer_id}],
+        "status": {"$nin": ["cancelled", "completed"]},
+        "deleted_at": None,
+        "cancelled": {"$ne": True},
+        "completed": {"$ne": True},
+    }), {"_id": 0}).limit(501).to_list(501))
+    if len(bookings) > 500:
+        return None
+    uses = await _read(reads, ("period_uses", agreement_id, first, last), lambda:
+        period_uses(db, user, agreement_id, first, last))
+    if uses is None:
+        return None
+    open_records = [use for use in uses if not use["returned"]]
+    if sum(use["quarters"] for use in open_records) != decision.used_quarters:
+        return None
+    recorded = {use["lesson_id"] for use in open_records}
+
+    booked = 0
+    for lesson in bookings:
+        if lesson.get("id") in recorded:
+            continue
+        day = lesson_day(lesson.get("start_time"), zone)
+        if day is None:
+            return None
+        if day < first or (last is not None and day > last):
+            continue
+        if lesson_coverage_safety.parties_review(lesson):
+            return None
+        candidate = await decide(db, user, lesson, booking_reads=reads)
+        if candidate.state == "review":
+            return None
+        if (candidate.agreement and candidate.agreement["id"] == agreement_id
+                and candidate.segment_start == first and candidate.segment_end == last):
+            booked += candidate.unit_quarters
+    return booked
+
+
+async def booking_preview(db, user, request: Dict[str, Any], *, reads) -> Optional[Dict[str, Any]]:
+    """Estimate a new booking with reads shared only within the current staff list."""
+    unavailable = {"status": "unavailable"}
+    try:
+        decision = await decide(db, user, request, booking_reads=reads)
+        if decision.state == "none":
+            return None
+        if decision.state == "review":
+            return unavailable
+        first, last = decision.segment_start, decision.segment_end
+        key = ("booked", request["trainer_user_id"], request["rider_id"], decision.agreement["id"], first, last)
+        booked = await _read(reads, key, lambda: _booked_quarters(db, user, request, decision, reads))
+        if booked is None:
+            return unavailable
+    except PyMongoError:
+        return unavailable
+
+    total = decision.count * 4
+    remaining = max(0, total - decision.used_quarters - booked)
+    return {
+        "status": "available" if remaining >= decision.unit_quarters else "exhausted",
+        "period_start": first.isoformat(),
+        "period_end": last.isoformat() if last is not None else None,
+        "timezone": decision.zone,
+        "total_quarters": total,
+        "used_quarters": decision.used_quarters,
+        "booked_quarters": booked,
+        "remaining_quarters": remaining,
+        "required_quarters": decision.unit_quarters,
+    }
 
 
 async def prepare_collection(db) -> None:

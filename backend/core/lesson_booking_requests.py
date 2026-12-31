@@ -374,6 +374,7 @@ def _require_trainer_or_management(user, row=None) -> None:
 
 
 async def staff_list(db, user, status: str = PENDING) -> Dict[str, Any]:
+    from core import lesson_allowance
     from core.lesson_openings import MANAGEMENT_ROLES
     _require_trainer_or_management(user)
     if status not in (PENDING, APPROVED, DECLINED, WITHDRAWN):
@@ -382,7 +383,15 @@ async def staff_list(db, user, status: str = PENDING) -> Dict[str, Any]:
     if _role(user) not in MANAGEMENT_ROLES:
         query["trainer_user_id"] = user.get("id")
     rows = await db[REQUESTS].find(query, {"_id": 0}).sort([("start_time", 1), ("id", 1)]).to_list(500)
-    return {"requests": await _with_lesson_states(db, rows, staff=True)}
+    views = await _with_lesson_states(db, rows, staff=True)
+    if status == PENDING and _role(user) == "trainer" and lesson_allowance.on():
+        reads = {}
+        for row, view in zip(rows, views):
+            if row.get("kind") in {"opening", "extra"}:
+                preview = await lesson_allowance.booking_preview(db, user, row, reads=reads)
+                if preview is not None:
+                    view["allowance_preview"] = preview
+    return {"requests": views}
 
 
 async def _with_lesson_states(db, rows: List[Dict[str, Any]], *, staff: bool) -> List[Dict[str, Any]]:

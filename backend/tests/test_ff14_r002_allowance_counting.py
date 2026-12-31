@@ -2052,3 +2052,177 @@ def test_part_period_proposal_receipt_binds_the_terms(ctx):
     pending, = next(row for row in visible if row["id"] == result["agreement_id"])["versions"]
     assert (pending["status"], pending["proration_method"], pending["custom_count"]) == ("pending", "custom", 3)
     assert ctx.call("POST", "/billing/trainer-bindings", {**custom, "custom_count": 4}).status_code == 409
+
+
+def test_trainer_booking_review_changes_for_both_requests_when_allowance_runs_out(ctx, monkeypatch):
+    """Necessary API distinction before a trainer can mark one lesson as a priced extra."""
+    from core import lesson_allowance, lesson_booking_requests, own_lessons
+
+    now = datetime(2026, 3, 4, 18, tzinfo=timezone.utc)
+
+    class FamilyClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(own_lessons, "datetime", FamilyClock)
+    monkeypatch.setattr(lesson_booking_requests, "_now", lambda: now)
+    agreement = ctx.agreement(count=2, period="weekly")
+
+    def remaining():
+        family = ok(ctx.call("GET", "/my-lessons", role="rider"))
+        row, = [row for row in family["allowances"] if row["id"] == "contract:" + agreement]
+        return row["current_period"]["remaining_quarters"]
+
+    def request(start):
+        result = ok(ctx.call("POST", "/my-lessons/booking-requests", {
+            "kind": "extra", "request_id": uuid4().hex, "rider_id": ctx.rider,
+            "trainer_user_id": ctx.trainer, "start_time": start, "duration_min": 45,
+        }, role="rider"))
+        assert result["status"] == "pending"
+        return result["id"]
+
+    requests = [request("2026-03-05T10:00:00-06:00"), request("2026-03-06T10:00:00-06:00")]
+    assert requests[0] != requests[1]
+
+    def review():
+        rows = ok(ctx.call("GET", "/lesson-booking-requests"))["requests"]
+        found = {row["id"]: row for row in rows if row["id"] in requests}
+        assert set(found) == set(requests)
+        assert all(row["status"] == "pending" and row["lesson_id"] is None for row in found.values())
+        return found
+
+    def assert_preview(*, status, used, booked, remaining_quarters):
+        expected = {
+            "status": status, "period_start": "2026-03-02", "period_end": "2026-03-08",
+            "timezone": ZONE, "total_quarters": 8, "used_quarters": used,
+            "booked_quarters": booked, "remaining_quarters": remaining_quarters, "required_quarters": 4,
+        }
+        assert {rid: row.get("allowance_preview") for rid, row in review().items()} == {
+            rid: expected for rid in requests
+        }
+
+    assert remaining() == 8
+    assert_preview(status="available", used=0, booked=0, remaining_quarters=8)
+    lessons = [ctx.lesson(start) for start in ("2026-03-02T10:00:00-06:00", "2026-03-03T10:00:00-06:00")]
+    reads = []
+    original_open_uses = lesson_allowance.open_uses
+    original_period_uses = lesson_allowance.period_uses
+
+    async def open_uses(db, user, agreement_id, first, last, session=None):
+        reads.append(("count", agreement_id, first, last))
+        return await original_open_uses(db, user, agreement_id, first, last, session)
+
+    async def period_uses(db, user, agreement_id, first, last):
+        reads.append(("history", agreement_id, first, last))
+        return await original_period_uses(db, user, agreement_id, first, last)
+
+    with monkeypatch.context() as scope:
+        scope.setattr(lesson_allowance, "open_uses", open_uses)
+        scope.setattr(lesson_allowance, "period_uses", period_uses)
+        assert_preview(status="exhausted", used=0, booked=8, remaining_quarters=0)
+        assert reads == [(kind, agreement, date(2026, 3, 2), date(2026, 3, 8))
+                         for kind in ("count", "history")]
+    assert ctx.uses(agreement_id=agreement) == []
+    assert remaining() == 8
+
+    ok(ctx.complete(lessons[0]))
+    assert_preview(status="exhausted", used=4, booked=4, remaining_quarters=0)
+    ok(ctx.complete(lessons[1]))
+    uses = ctx.uses(agreement_id=agreement)
+    assert len(uses) == 2
+    assert remaining() == 0
+    assert_preview(status="exhausted", used=8, booked=0, remaining_quarters=0)
+    assert {u["id"]: u for u in ctx.uses(agreement_id=agreement)} == {u["id"]: u for u in uses}
+    assert remaining() == 0
+
+    next_week = request("2026-03-09T10:00:00-05:00")
+    rows = ok(ctx.call("GET", "/lesson-booking-requests"))["requests"]
+    following, = [row["allowance_preview"] for row in rows if row["id"] == next_week]
+    assert following == {
+        "status": "available", "period_start": "2026-03-09", "period_end": "2026-03-15",
+        "timezone": ZONE, "total_quarters": 8, "used_quarters": 0,
+        "booked_quarters": 0, "remaining_quarters": 8, "required_quarters": 4,
+    }
+
+    family = ok(ctx.call("GET", "/my-lessons/booking-requests", role="rider"))
+    assert set(requests).issubset({row["id"] for row in family["requests"]})
+    assert all("allowance_preview" not in row for row in family["requests"])
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons")
+    assert all("allowance_preview" not in row for row in review().values())
+
+
+def test_trainer_booking_preview_keeps_two_riders_allowances_separate(ctx, monkeypatch):
+    from core import lesson_booking_requests
+
+    now = datetime(2026, 3, 4, 18, tzinfo=timezone.utc)
+    monkeypatch.setattr(lesson_booking_requests, "_now", lambda: now)
+    first_agreement = ctx.agreement(count=2, period="weekly")
+
+    second_rider, second_payer = ctx.key + "-rider-b", ctx.key + "-payer-b"
+    email, password = second_payer + "@example.invalid", secrets.token_urlsafe(24)
+    ctx.db.users.insert_one({
+        "id": second_payer, "email": email, "full_name": "Synthetic second payer",
+        "role": "rider", "barn_id": ctx.barn, "minor_status": "adult",
+        "email_verified": True, "account_status": "active", "role_status": "active", "status": "active",
+        "password_hash": bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode(),
+    })
+    ctx.db.account_memberships.insert_one({
+        "id": second_payer + "-membership", "user_id": second_payer, "account_type": "facility",
+        "account_id": ctx.barn, "barn_id": ctx.barn, "role": "rider",
+        "membership_status": "active", "role_status": "active",
+    })
+    ctx.db.riders.insert_one({
+        "id": second_rider, "barn_id": ctx.barn, "full_name": "Synthetic second rider",
+        "minor_status": "adult", "age": 30, "account_user_id": second_payer,
+        "trainer_id": ctx.trainer, "status": "active",
+    })
+    login = ok(ctx.client.post("/api/auth/login", json={"email": email, "password": password}))
+    ctx.headers["second_payer"] = {"Authorization": "Bearer " + login["token"], "X-Active-Barn": ctx.barn}
+    proposal = ctx.proposal(count=3, period="weekly", beneficiary={"kind": "rider", "id": second_rider})
+    proposal["payer_user_id"] = second_payer
+    offer = ok(ctx.call("POST", "/billing/trainer-bindings", proposal))
+    second_agreement = offer["agreement_id"]
+    assert second_agreement != first_agreement
+    ok(ctx.call("POST", f"/billing/trainer-bindings/agreements/{second_agreement}/respond",
+                {"version": offer["version"], "accept": True, "confirmed": True}, role="second_payer"))
+
+    completed = ctx.lesson("2026-03-02T10:00:00-06:00")
+    ok(ctx.complete(completed))
+    booked_first = ctx.lesson("2026-03-03T10:00:00-06:00")
+    booked_second = ctx.lesson("2026-03-03T11:00:00-06:00", rider_id=second_rider)
+    ledger = {use["id"]: use for use in ctx.uses()}
+    assert [(use["agreement_id"], use["rider_id"], use["lesson_id"]) for use in ledger.values()] == [
+        (first_agreement, ctx.rider, completed)
+    ]
+
+    def request(rider_id, role, start):
+        row = ok(ctx.call("POST", "/my-lessons/booking-requests", {
+            "kind": "extra", "request_id": uuid4().hex, "rider_id": rider_id,
+            "trainer_user_id": ctx.trainer, "start_time": start, "duration_min": 45,
+        }, role=role))
+        assert row["status"] == "pending" and row["lesson_id"] is None
+        return row["id"]
+
+    # Put a row for the second rider between two rows for the first in the same list.
+    first = request(ctx.rider, "rider", "2026-03-05T10:00:00-06:00")
+    second = request(second_rider, "second_payer", "2026-03-05T11:00:00-06:00")
+    first_again = request(ctx.rider, "rider", "2026-03-05T12:00:00-06:00")
+    rows = ok(ctx.call("GET", "/lesson-booking-requests"))["requests"]
+    assert [row["id"] for row in rows] == [first, second, first_again]
+    common = {
+        "period_start": "2026-03-02", "period_end": "2026-03-08",
+        "timezone": ZONE, "required_quarters": 4,
+    }
+    exhausted = {**common, "status": "exhausted", "total_quarters": 8,
+                 "used_quarters": 4, "booked_quarters": 4, "remaining_quarters": 0}
+    available = {**common, "status": "available", "total_quarters": 12,
+                 "used_quarters": 0, "booked_quarters": 4, "remaining_quarters": 8}
+    assert {row["id"]: (row["rider_id"], row["allowance_preview"]) for row in rows} == {
+        first: (ctx.rider, exhausted),
+        second: (second_rider, available),
+        first_again: (ctx.rider, exhausted),
+    }
+    assert {use["id"]: use for use in ctx.uses()} == ledger
+    assert not ctx.stored(booked_first).get("completed")
+    assert not ctx.stored(booked_second).get("completed")

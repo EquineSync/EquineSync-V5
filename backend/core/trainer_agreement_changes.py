@@ -3,7 +3,7 @@ from datetime import datetime
 import re
 
 from fastapi import HTTPException
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from core import agreement_lifecycle, training_features
 from core.tenancy import barn_filter, resolve_barn_id
@@ -64,6 +64,107 @@ async def check_comparison_subject(db, user, target, comparison, *, fence_author
     if comparison and (comparison["payer_user_id"] != target["payer_user_id"]
                        or comparison["beneficiary"] != target["beneficiary"]):
         await check_subject(db, user, comparison, fence_authority=fence_authority)
+
+
+async def _booked_lesson_count(db, user, agreement, target):
+    from core import lesson_allowance, lesson_coverage_safety, lesson_outcome, own_lessons
+
+    beneficiary = target["beneficiary"]
+    if not lesson_allowance.on() or beneficiary["kind"] not in lesson_allowance.COUNTED_KINDS:
+        return None
+    rider_key = "id" if beneficiary["kind"] == "rider" else "student_profile_id"
+
+    async def authorized_riders():
+        return {r["id"]: r.get("student_profile_id") for r in await own_lessons.visible_riders(db, user)
+                if r.get(rider_key) == beneficiary["id"]}
+
+    riders = await authorized_riders()
+    if not riders:
+        return None
+    if target["allowance_period"] == "not_included" or target["allowance_count"] == 0:
+        return 0
+
+    trainer = agreement["trainer_user_id"]
+    query = barn_filter(user, {
+        "rider_id": {"$in": list(riders)}, "deleted_at": None,
+        "$or": [{"trainer_id": trainer},
+                {"trainer_id": {"$in": [None, ""]}, "trainer_user_id": trainer}],
+    })
+    fields = ("id", "rider_id", "student_profile_id", "start_time", "status", "cancelled", "completed",
+              "group_opening_id", "group_date", "substitution_state", "substitute_rider_id",
+              "substitute_trainer_id", "substitute_horse_id")
+    zone = await lesson_allowance.allowance_zone(db, user)
+    counted = set()
+    async for lesson in db.lessons.find(query, {key: 1 for key in fields}):
+        if lesson_outcome.booking(lesson) != "scheduled" or lesson.get("status") == "completed":
+            continue
+        day = lesson_allowance.lesson_day(lesson.get("start_time"), zone)
+        if day is None:
+            return None
+        local_date = day.isoformat()
+        end = target.get("effective_through")
+        if local_date < target["effective_from"] or (end and local_date > end):
+            continue
+        if lesson_allowance.is_group(lesson):
+            rate = target.get("group_lesson_quarters")
+            if rate is None:
+                continue
+            if type(rate) is not int or rate not in (1, 2):
+                return None
+        rider_id = lesson.get("rider_id")
+        if (not isinstance(rider_id, str) or rider_id not in riders or lesson_coverage_safety.parties_review(lesson)
+                or not isinstance(lesson.get("id"), str) or not lesson["id"]
+                or lesson.get("student_profile_id") not in (None, "", riders[rider_id])):
+            return None
+        counted.add(lesson["id"])
+
+    # Use the same post-read visibility fence as the ordinary family schedule.
+    return len(counted) if await authorized_riders() == riders else None
+
+
+async def payer_comparison(db, user, agreement, visible, today):
+    """Only join terms that the pending version's payer can currently read on both sides."""
+    pending = [v for v in visible if v["payer_user_id"] == user["id"] and unanswered(v)]
+    if len(pending) != 1:
+        return None
+    target = pending[0]
+    if not is_amendment(visible, target["version"]):
+        return None
+    try:
+        current = comparison_terms(agreement, target["version"], today)
+        if not current or current["payer_user_id"] != user["id"] or current not in visible:
+            return None
+        await check_subject(db, user, target)
+        await check_comparison_subject(db, user, target, current)
+    except HTTPException as error:
+        if error.status_code not in (403, 404, 409):
+            raise
+        return None
+
+    from core import trainer_agreement_lifecycle
+    pair = trainer_agreement_lifecycle.view({**agreement, "versions": [current, target]}, target["version"])
+    compared = agreement_lifecycle.compare(pair, target["version"], today=today)
+
+    def side(stored, projected):
+        return {"version": projected["number"], "effective_from": projected["effective_from"],
+                "effective_through": projected["ends_on"], "terms": projected["terms"],
+                "pricing_disclosure": stored.get("pricing_disclosure")}
+
+    old, new = pair["versions"]
+    result = {"current": side(current, old), "proposed": side(target, new),
+              "changed_terms": {k: v for k, v in compared["changed"].items() if k in old["terms"] or k in new["terms"]}}
+    try:
+        count = await _booked_lesson_count(db, user, agreement, target)
+    except HTTPException as error:
+        if error.status_code not in (403, 404, 409):
+            raise
+        count = None
+    except PyMongoError:
+        # A failed optional schedule read cannot establish a zero count.
+        count = None
+    if count is not None:
+        result["booked_lesson_count"] = count
+    return result
 
 
 async def offer(db, user, agreement, visible, today):
