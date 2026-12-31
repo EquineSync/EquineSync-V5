@@ -191,7 +191,7 @@ const noVisitFor = (row, remedy, visits) => visits.ready && !sharedNow(row, visi
 // Whether none of a case's accepted reworks can be.
 export const reworkStuck = (row, visits) => visits.status === "refused"
   || remediesOf(row).filter((remedy) => remedy.kind === "rework" && remedy.state === "accepted").every((remedy) => noVisitFor(row, remedy, visits));
-const visitLabel = (visit) => `${visit.service || CATEGORY_LABEL[visit.category] || "Visit"}, ${timingLabel(visit.timing)}`;
+export const visitLabel = (visit) => `${visit.service || CATEGORY_LABEL[visit.category] || "Visit"}, ${timingLabel(visit.timing)}`;
 
 const OFFER = {
   apology: { label: "Apology", detail: "Your apology, as they will read it", next: "Accepting it settles it." },

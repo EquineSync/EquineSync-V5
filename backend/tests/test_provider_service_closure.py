@@ -190,6 +190,18 @@ def test_an_invoice_cannot_name_a_visit_while_the_switch_is_off(client, isolated
     assert out.status_code == 422, out.text
 
 
+@pytest.mark.parametrize("features,says", [("service_closure,provider_visits,disputes", True),
+                                           ("provider_visits", False)], ids=["on", "off"])
+def test_the_center_says_whether_an_invoice_can_name_a_visit(client, isolated_app_database, monkeypatch,
+                                                             features, says):
+    # The invoice form offers its visit choice only when this is true, which is when the invoice route takes a visit_id.
+    monkeypatch.setenv("PROVIDER_FEATURES", features)
+    seed(isolated_app_database)
+    center = client.get("/api/service-provider/operating-center", headers=h(VET))
+    assert center.status_code == 200, center.text
+    assert center.json()["invoice_visits"] is says
+
+
 def test_a_guardian_without_communication_authority_is_held_by_the_send_path(client, isolated_app_database, on):
     db = seed(isolated_app_database)
     db.guardian_links.update_one({"id": "gl_sc"}, {"$set": {"authority_scopes": []}})
