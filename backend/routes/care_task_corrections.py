@@ -51,10 +51,10 @@ def build_router(*, db, get_current_user, engine=None) -> APIRouter:
         barn_scope.require_barn_staff(user, "Barn staff read care outcome corrections")
         barn_id = resolve_barn_id(user)
         if await outcomes.fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):
-            return {"items": []}
+            return {"items": [], "recorded": None}
         task = await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0, "id": 1})
         if not task:
-            return {"items": []}
+            return {"items": [], "recorded": None}
         # FF-21-R005 PR 2: ``recorded`` is additive; ``items`` keeps its shape for copies of the app that read only it.
         return {"items": await outcomes.history(db, barn_id=barn_id, task_id=task_id),
                 "recorded": await outcomes.recorded_for(db, barn_id=barn_id, task_id=task_id, user=user,
