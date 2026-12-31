@@ -15,11 +15,13 @@ A tool declares:
   person in them is known to be an adult.
 - ``stored``: the collection the rows are records of, and the field holding their id. Every tool with person fields
   declares it, so a row is also judged by the same fields of its stored record, which the answer may leave out.
+- ``linked_names``: a name in ``other_names`` the model is given only when the row's stored record holds an id in the
+  field named beside it.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Mapping, Optional
+from typing import Iterable, Mapping, Optional
 
 # ASCII only: Python's \d and \w also match other scripts' digits and letters.
 ID = r"[A-Za-z0-9_-]{1,64}"
@@ -39,7 +41,21 @@ class Tool:
     person_names: Mapping[str, str] = field(default_factory=dict)   # a name field -> the id field naming that person
     other_names: Mapping[str, str] = field(default_factory=dict)    # a name field that names no rider -> what it names
     stored: Optional[tuple[str, str]] = None                        # (collection, the rows' id field)
+    linked_names: Mapping[str, str] = field(default_factory=dict)   # a name field -> the stored id field it needs
     method: str = "GET"
+
+
+async def stored_records(db, reader, rows, stored: tuple[str, str], fields: Iterable[str]) -> dict[str, list]:
+    """The answer's rows as they are stored in the reader's barn, by id: only the fields asked for."""
+    from core.tenancy import barn_filter
+    collection, id_field = stored
+    ids = sorted({row[id_field] for row in rows if isinstance(row.get(id_field), str)})
+    found: dict[str, list] = {}
+    if ids:
+        shown = {"_id": 0, id_field: 1, **{name: 1 for name in fields}}
+        async for record in db[collection].find(barn_filter(reader, {id_field: {"$in": ids}}), shown):
+            found.setdefault(record[id_field], []).append(record)
+    return found
 
 
 HORSE_FEED = Tool(
@@ -54,7 +70,8 @@ HORSE_FEED = Tool(
 LESSONS_ON_DAY = Tool(
     name="lessons_on_day",
     description=("Lessons as the lessons screen lists them for the person: barn staff get the barn's lessons on the "
-                 "barn-local day given (YYYY-MM-DD); a family gets that day's lessons of the riders it may act for."),
+                 "barn-local day given (YYYY-MM-DD); a family gets that day's lessons of the riders it may act for. "
+                 "If asked who teaches a lesson that has no trainer_name, say you don't know, and never suggest a name."),
     template="/api/lessons",
     query_params={"day": DATE},
     rows="",
@@ -68,6 +85,7 @@ LESSONS_ON_DAY = Tool(
     # A family's rows are core.own_lessons.FAMILY_LESSON_FIELDS: its own riders' ids, no rider's name, no substitute
     # and no profile tie. The filter reads those from the stored lesson.
     stored=("lessons", "id"),
+    linked_names={"trainer_name": "trainer_id"},
 )
 
 TOOLS: tuple[Tool, ...] = (HORSE_FEED, LESSONS_ON_DAY)

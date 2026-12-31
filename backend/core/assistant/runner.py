@@ -47,7 +47,7 @@ from fastapi.routing import APIRoute
 from starlette.routing import Match
 
 from core.assistant import minors
-from core.assistant.tools import TOOLS, Tool
+from core.assistant.tools import TOOLS, Tool, stored_records
 
 logger = logging.getLogger(__name__)
 
@@ -273,6 +273,26 @@ async def call_tool(app, db, reader: Mapping[str, Any], outer: Mapping[str, Any]
         return ToolResult(ok=False, status=500, message=COULD_NOT_READ)
 
 
+async def _with_linked_names(db, reader, tool: Tool, rows: list) -> list:
+    """The rows, each less any name in ``linked_names`` whose id its stored record does not hold. Every record stored
+    under the row's id in the reader's barn must hold one."""
+    if not (tool.linked_names and rows):
+        return rows
+    records = await stored_records(db, reader, rows, tool.stored, tool.linked_names.values())
+    given = []
+    for row in rows:
+        row_id = row.get(tool.stored[1])
+        kept_as = records.get(row_id) if isinstance(row_id, str) else None
+        unlinked = {name for name, id_field in tool.linked_names.items()
+                    if not kept_as or not all(_is_id(record.get(id_field)) for record in kept_as)}
+        given.append({k: v for k, v in row.items() if k not in unlinked})
+    return given
+
+
+def _is_id(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 async def shape(db, reader, tool: Tool, status: int, data: Any) -> ToolResult:
     """Withhold young riders' rows, then keep the declared fields and at most ``MAX_ROWS`` rows."""
     if tool.rows is None:
@@ -284,10 +304,11 @@ async def shape(db, reader, tool: Tool, status: int, data: Any) -> ToolResult:
         if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
             return ToolResult(ok=False, status=status, message=COULD_NOT_READ)
     kept, withheld = await minors.withhold(db, reader, rows, tool.person_fields, tool.person_names, tool.stored)
+    given = await _with_linked_names(db, reader, tool, kept[:MAX_ROWS])   # a name only when its id is stored
     if tool.rows is None:
-        record = {k: kept[0][k] for k in tool.fields if k in kept[0]} if kept else None
+        record = {k: given[0][k] for k in tool.fields if k in given[0]} if given else None
         return ToolResult(ok=True, status=status, data=record, withheld=withheld)
-    trimmed = [{k: r[k] for k in tool.fields if k in r} for r in kept[:MAX_ROWS]]
+    trimmed = [{k: r[k] for k in tool.fields if k in r} for r in given]
     return ToolResult(ok=True, status=status, data=trimmed, withheld=withheld, truncated=len(kept) > MAX_ROWS)
 
 
@@ -402,6 +423,10 @@ def check_tool(tool: Tool) -> None:
     if tool.person_fields and tool.stored is None:
         raise RuntimeError(f"Assistant tool {tool.name}: declare where its rows are stored; an answer may leave out a "
                            f"person its record names.")
+    for name_field in tool.linked_names:
+        if name_field not in tool.other_names or tool.stored is None:
+            raise RuntimeError(f"Assistant tool {tool.name}: linked name {name_field} must be in other_names, and the "
+                               f"tool must declare where its rows are stored.")
     if not tool.fields:
         raise RuntimeError(f"Assistant tool {tool.name}: no fields declared.")
 

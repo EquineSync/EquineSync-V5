@@ -97,7 +97,7 @@ def _rider(rid, name, barn=BARN, **over):
 
 def _lesson(lid, rider_id, rider_name, start=f"{DAY}T10:00:00", **over):
     return {"id": lid, "barn_id": BARN, "rider_id": rider_id, "rider_name": rider_name, "start_time": start,
-            "duration_min": 60, "trainer_name": "Tess Trainer", "horse_name": "Hay", "location_name": "Arena",
+            "duration_min": 60, "trainer_id": "t_tess", "trainer_name": "Tess Trainer", "horse_name": "Hay", "location_name": "Arena",
             "status": "scheduled", "completed": False, "notes": "a trainer's private note",
             "created_at": "2026-12-01T00:00:00+00:00", **over}
 
@@ -733,14 +733,17 @@ def test_a_route_the_rules_do_not_allow_fails_start_up(mini, match):
     ({"fields": ("item_id", "horse_name"), "person_fields": {"rider_id": "rider"}, "other_names": {"horse_name": "a horse"},
       "person_names": {"horse_name": "rider_id"}}, "names someone or something"),
     ({"person_fields": {"rider_id": "rider"}}, "declare where its rows are stored"),
+    ({"stored": ("items", "item_id"), "linked_names": {"trainer_name": "trainer_id"}}, "linked name trainer_name"),
+    ({"fields": ("item_id", "trainer_name"), "other_names": {"trainer_name": "a trainer"},
+      "linked_names": {"trainer_name": "trainer_id"}}, "linked name trainer_name"),
     ({"path_params": {"item_id": r"[^?#]+"}}, "admits"),
     ({"path_params": {"item_id": r".{1,64}"}}, "admits"),
     ({"path_params": {}}, "do not match"),
     ({"fields": ()}, "no fields"),
 ], ids=["not_get", "no_person_fields", "unknown_person_kind", "account_kind_not_in_step_1", "name_without_its_id",
         "undeclared_name", "name_with_no_person_field", "rider_name_called_no_person", "name_declared_twice",
-        "people_with_no_stored_record", "pattern_admits_slash", "pattern_admits_anything",
-        "patterns_not_the_templates", "no_fields"])
+        "people_with_no_stored_record", "linked_name_not_declared", "linked_name_with_no_stored_record",
+        "pattern_admits_slash", "pattern_admits_anything", "patterns_not_the_templates", "no_fields"])
 def test_a_tool_declaration_the_rules_do_not_allow_fails_start_up(change, match):
     """Conditions 1 and 6: GET only, a pattern for every path value that admits no hostile value, declared fields."""
     with pytest.raises(RuntimeError, match=match):
@@ -918,6 +921,58 @@ def test_the_filter_fails_closed(client, barn, kind, rows, kept):
         return await minors.withhold(app_db, _reader(barn, "manager"), rows, {"who": kind}, {"who_name": "who"})
     got, withheld = client.portal.call(go)
     assert [r["id"] for r in got] == kept and withheld == len(rows) - len(kept)
+
+
+# --- linked names: a name only with its id ------------------------------------------------------------------------
+
+def _without_trainer_id(lesson):
+    return {k: v for k, v in lesson.items() if k != "trainer_id"}
+
+
+def test_a_trainers_name_is_given_only_with_the_lessons_trainer_id(client, app, barn):
+    """``linked_names``: staff and a family get a lesson's trainer_name through the tool only when every record stored
+    under the lesson's id holds a trainer_id. The lesson itself is given either way."""
+    barn.riders.update_one({"id": "r_adult"}, {"$set": {"account_user_id": "owner"}})
+    barn.lessons.insert_many([
+        _lesson("l_linked", "r_adult", "Ada Adult"),
+        _without_trainer_id(_lesson("l_no_id", "r_adult", "Ada Adult", start=f"{DAY}T11:00:00")),
+        _lesson("l_null", "r_adult", "Ada Adult", start=f"{DAY}T12:00:00", trainer_id=None),
+        _lesson("l_blank", "r_adult", "Ada Adult", start=f"{DAY}T13:00:00", trainer_id=" "),
+        _lesson("l_other_shape", "r_adult", "Ada Adult", start=f"{DAY}T14:00:00", trainer_id=["t_tess"]),
+        _lesson("l_twice", "r_adult", "Ada Adult", start=f"{DAY}T15:00:00"),
+        _without_trainer_id(_lesson("l_twice", "r_adult", "Ada Adult", start=f"{DAY}T15:00:00")),
+    ])
+    screen, family = _as_owner(client, app, barn)
+    staff = _run(client, app, _reader(barn, "manager"), _outer("manager", "barn_manager"), tools.LESSONS_ON_DAY, {"day": DAY})
+    assert [r["trainer_name"] for r in screen] == ["Tess Trainer"] * 7
+    for result in (family, staff):
+        assert result.ok and result.withheld == 0 and len(result.data) == 7
+        assert {r["id"]: r["trainer_name"] for r in result.data if "trainer_name" in r} == {"l_linked": "Tess Trainer"}
+        assert all(r["horse_name"] == "Hay" for r in result.data)
+
+
+def test_a_linked_name_needs_a_stored_record_in_the_readers_barn(client, barn):
+    """``linked_names``: no name for a row whose record is gone, is only another barn's, or cannot be looked up."""
+    from core.db import db as app_db
+    barn.lessons.insert_many([_lesson("l_here", "r_adult", "Ada Adult"),
+                              {**_lesson("l_elsewhere", "r_adult", "Ada Adult"), "barn_id": OTHER_BARN}])
+    rows = [{"id": i, "trainer_name": "Tess Trainer"} for i in ("l_here", "l_gone", "l_elsewhere", None, ["l_here"])]
+
+    async def go():
+        return await runner._with_linked_names(app_db, _reader(barn, "manager"), tools.LESSONS_ON_DAY, rows)
+    assert client.portal.call(go) == [rows[0]] + [{"id": r["id"]} for r in rows[1:]]
+
+
+def test_a_single_record_has_its_linked_name_only_with_the_id(client, barn):
+    from core.db import db as app_db
+    lessons = [_lesson("l_linked", "r_adult", "Ada Adult"), _without_trainer_id(_lesson("l_no_id", "r_adult", "Ada Adult"))]
+    barn.lessons.insert_many([dict(lesson) for lesson in lessons])
+    tool = dataclasses.replace(tools.LESSONS_ON_DAY, rows=None)
+
+    async def go(lesson):
+        return (await runner.shape(app_db, _reader(barn, "manager"), tool, 200, lesson)).data
+    linked, no_id = [client.portal.call(go, lesson) for lesson in lessons]
+    assert linked["trainer_name"] == "Tess Trainer" and no_id["id"] == "l_no_id" and "trainer_name" not in no_id
 
 
 # --- parity: through a tool and over HTTP, as the same person ----------------------------------------------------

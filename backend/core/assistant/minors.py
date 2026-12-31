@@ -28,6 +28,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Mapping, Optional
 
+from core.assistant.tools import stored_records
+
 PERSON_KINDS = frozenset({"rider", "student"})
 
 
@@ -86,25 +88,12 @@ def _people(row: Mapping[str, Any], person_fields: Mapping[str, str], person_nam
     return people
 
 
-async def _stored_records(db, reader, rows, stored: tuple[str, str], fields: Iterable[str]) -> dict[str, list]:
-    """The answer's rows as they are stored in the reader's barn, by id: their person and name fields only."""
-    from core.tenancy import barn_filter
-    collection, id_field = stored
-    ids = sorted({row[id_field] for row in rows if isinstance(row.get(id_field), str)})
-    found: dict[str, list] = {}
-    if ids:
-        shown = {"_id": 0, id_field: 1, **{name: 1 for name in fields}}
-        async for record in db[collection].find(barn_filter(reader, {id_field: {"$in": ids}}), shown):
-            found.setdefault(record[id_field], []).append(record)
-    return found
-
-
 async def withhold(db, reader, rows: Iterable[Mapping[str, Any]], person_fields: Mapping[str, str],
                    person_names: Optional[Mapping[str, str]] = None, stored: Optional[tuple[str, str]] = None):
     """The rows naming only known adults, in order, and how many were withheld. ``stored`` is the collection the rows
     are records of and the field holding their id: with it, each row is judged by its stored record too."""
     rows, names = list(rows), person_names or {}
-    records = await _stored_records(db, reader, rows, stored, [*person_fields, *names]) if stored else {}
+    records = await stored_records(db, reader, rows, stored, [*person_fields, *names]) if stored else {}
     wanted = {kind: set() for kind in PERSON_KINDS}
     named = []
     for row in rows:
