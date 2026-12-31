@@ -4,7 +4,7 @@ import { useArrivalsAvailable } from "../lib/arrivalsCapability";
 import { GROUP_VISIT_MANAGEMENT_ROLES, GROUP_VISIT_OWNER_SIDE_ROLES, useGroupVisitsAvailable } from "../lib/groupVisitsCapability";
 import { INSTRUCTION_REVIEW_STAFF_ROLES, useInstructionReviewsAvailable } from "../lib/instructionReviews";
 import { HELP_HOME, STAFF_ROLES as CARE_HELP_STAFF_ROLES, useCareHelpAvailable } from "../lib/careHelp";
-import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
+import { opensTrainingEvents, useTrainingEventCapabilities } from "../lib/trainingEventsCapability";
 import { useRiderOwnsHorse, withRiderHorses } from "../lib/riderHorsesCapability";
 import { useRiderAssessmentsAvailable } from "../lib/riderAssessmentsCapability";
 import { canBrowseRiderDirectory } from "../lib/riderProfiles";
@@ -53,8 +53,8 @@ export function withInstructionReviews(sections, available, role) {
   return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, INSTRUCTION_REVIEWS_ITEM] } : section));
 }
 
-// FF-17: training events, shown only where the server says they are switched on.
-const TRAINING_EVENT_ROLES = ["admin", "barn_manager", "trainer", "horse_owner", "parent", "rider"];
+// FF-17: training events, shown only where the server says they are switched on, to the logins they are for and to a
+// rider's guardian whatever their login (lib/trainingEventsCapability).
 export const TRAINING_EVENTS_ITEM = { to: "/training-events", label: "Training Events", icon: "training" };
 const TRAINING_EVENT_SECTIONS = ["Trainer", "Program", "Operations", "My Horse", "Guardian", "Rider"];
 
@@ -168,7 +168,7 @@ export function useSidebarNavigation(user, pathname) {
   const groupVisits = useGroupVisitsAvailable(
     [...GROUP_VISIT_MANAGEMENT_ROLES, ...GROUP_VISIT_OWNER_SIDE_ROLES].includes(user?.role));
   const navSections = user ? getRoleNavigation(user) : [];
-  const trainingEvents = useTrainingEventsAvailable(TRAINING_EVENT_ROLES.includes(user?.role));
+  const trainingEvents = opensTrainingEvents(user, useTrainingEventCapabilities(Boolean(user)));
   const maintenance = useMaintenanceCapabilities(MAINTENANCE_ROLES.includes(user?.role));
   const riderAssessments = useRiderAssessmentsAvailable(navSections.some(hasTrainingLog));
   const directoryAllowed = Boolean(user && canBrowseRiderDirectory(user));

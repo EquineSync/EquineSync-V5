@@ -34,7 +34,9 @@ Who sees what: staff with ``training:write`` see names and every entry, except
 the name of a horse whose owner removed them (FD-27).
 Everyone else with ``training:read`` sees non-draft events, the entered and
 waitlist counts, their own riders' entries (``rider_access.riders_visible_to``)
-and other names only when staff release the roster.
+and other names only when staff release the roster. So does any other login
+that is a rider's guardian with event-signup authority now, for those riders
+only (``require_family_read``).
 
 AI-guided itinerary creation is not built: it needs the existing AI
 proposal owner's adapter. Capabilities say so.
@@ -155,6 +157,30 @@ def _require_participant_read(user: Dict[str, Any]) -> None:
     if (user or {}).get("role") == "rider":
         return
     require_permission(user, "training:read")
+
+
+def _reads_by_role(user: Dict[str, Any]) -> bool:
+    return (user or {}).get("role") == "rider" or can(user, "training:read")
+
+
+async def require_family_read(db, user: Dict[str, Any]) -> None:
+    """Who may open an event's family pages: ``_require_participant_read``, and any other login that is now the
+    guardian of a rider at this barn with event-signup authority (``riders_acted_for``). Those see that rider as a
+    parent login does."""
+    if not _reads_by_role(user) and await riders_acted_for(db, user):
+        return
+    _require_participant_read(user)
+
+
+async def riders_acted_for(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The riders whose event pages the signed-in person opens as their guardian (``event_signup_riders``).
+
+    A guardian's link never opens the staff view, so a login that manages training by delegation and has no right to
+    read these pages has none: it keeps the answer ``_require_participant_read`` gives it."""
+    from core import training_event_guardians as guardians
+    if is_staff(user) and not _reads_by_role(user):
+        return []
+    return await guardians.event_signup_riders(db, user)
 
 
 def is_staff(user: Dict[str, Any]) -> bool:
@@ -603,6 +629,10 @@ async def _adult_rider_ids(db, user, rider_ids: Set[str]) -> Set[str]:
 
 
 async def _own_rider_ids(db, user) -> Set[str]:
+    """The riders this login sees as family. One admitted only by a guardian link sees the riders whose events it may
+    decide, and no other rider it is linked to or billed for."""
+    if not _reads_by_role(user):
+        return {rider["id"] for rider in await riders_acted_for(db, user)}
     from core.rider_access import riders_visible_to
     return {r["id"] for r in await riders_visible_to(db, user) if r.get("id")}
 
@@ -662,7 +692,7 @@ async def event_view(db, user, event: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def list_events(db, user) -> List[Dict[str, Any]]:
-    _require_participant_read(user)
+    await require_family_read(db, user)
     query = {"archived_at": None}
     if not is_staff(user):
         query["status"] = {"$in": [OPEN, CLOSED, CANCELLED]}
@@ -671,7 +701,7 @@ async def list_events(db, user) -> List[Dict[str, Any]]:
 
 
 async def get_event(db, user, event_id: str) -> Dict[str, Any]:
-    _require_participant_read(user)
+    await require_family_read(db, user)
     event = await _event(db, user, event_id)
     if event["status"] == DRAFT and not is_staff(user):
         raise HTTPException(404, "Event not found")
@@ -1003,7 +1033,7 @@ async def request_entry(db, user, event_id: str, body: Dict[str, Any]) -> Dict[s
     band and how the person relates to the rider (core/training_event_guardians).
     """
     from core import training_event_guardians as guardians
-    _require_participant_read(user)
+    await require_family_read(db, user)
     request_id = request_id_of(body.get("request_id"))
     event_id = _id(event_id, "event_id")
     rider_id, horse_id, division_id = body.get("rider_id"), body.get("horse_id"), body.get("division_id")
@@ -1061,7 +1091,7 @@ async def request_entry(db, user, event_id: str, body: Dict[str, Any]) -> Dict[s
 async def guardian_review(db, user, event_id: str, entry_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     """The rider's guardian approves (optionally moving division) or declines a request."""
     from core import training_event_guardians as guardians
-    _require_participant_read(user)
+    await require_family_read(db, user)
     decision = _choice(body.get("decision"), "decision", ("approve", "decline"))
 
     async def authorize(entry):
@@ -1186,7 +1216,7 @@ async def documents_view(db, user, event_id: str) -> Dict[str, Any]:
     with document details, except for a horse whose owner removed them;
     everyone else sees their own riders' states only."""
     from core import training_event_documents as tdocs
-    _require_participant_read(user)
+    await require_family_read(db, user)
     event = await _event(db, user, _id(event_id, "event_id"))
     if event["status"] == DRAFT and not is_staff(user):
         raise HTTPException(404, "Event not found")
@@ -1215,8 +1245,11 @@ async def accept_document(db, user, event_id: str, entry_id: str, requirement_ke
     return await documents_view(db, user, event_id)
 
 
-def capabilities(on: bool, results: bool = False) -> Dict[str, Any]:
+def capabilities(on: bool, results: bool = False, acts_for: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     return {"available": on,
+            # The riders this login decides events for as their guardian (riders_acted_for). The app shows it these pages
+            # for them, whatever its role, and offers them where it asks to enter.
+            "acts_for": [{"id": rider["id"], "full_name": rider.get("full_name")} for rider in acts_for or []],
             "results": on and results,
             "held": dict(HELD_LANES),
             "reason": None if on else "Training events are not switched on in this environment.",

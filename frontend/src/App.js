@@ -194,6 +194,7 @@ import TrainingEventDutiesResults from "./pages/TrainingEventDutiesResults";
 import EventEstimateReviews from "./components/EventEstimateReview";
 import TrainingEventTravel from "./pages/TrainingEventTravel";
 import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents";
+import { TRAINING_EVENT_ROLES, opensTrainingEvents, useTrainingEventCapabilities } from "./lib/trainingEventsCapability";
 import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pages/Maintenance";
 import AddPeople from "./pages/AddPeople";
 import PurchaseOrders from "./pages/PurchaseOrders";
@@ -288,8 +289,19 @@ const permit = (element, roles) => <RoleProtected roles={roles}>{element}</RoleP
 const HORSE_STAY_ROLES = ["admin", "barn_owner", "barn_manager", "groom", "working_student", "trainer", "horse_owner", "parent"];
 // FF-10 group provider visits: management organises; the owner side signs its own horses up. The server decides.
 const GROUP_VISIT_OWNER_ROLES = [...GROUP_VISIT_OWNER_SIDE_ROLES, ...GROUP_VISIT_MANAGEMENT_ROLES];
-// FF-17 training events: staff manage; owners and guardians see their own riders' entries.
-const TRAINING_EVENT_ROLES = ["admin", "barn_manager", "trainer", "horse_owner", "parent", "rider"];
+// FF-17 training events: staff manage; owners and guardians see their own riders' entries. A login whose role opens none
+// of these pages has them while it is a rider's guardian for events, as the server says.
+const TrainingEventPage = ({ children }) => {
+  const { user } = useAuth();
+  const [attempt, setAttempt] = useState(0);
+  const byRole = canAccessRole(user, TRAINING_EVENT_ROLES);
+  const answer = useTrainingEventCapabilities(!byRole, attempt);
+  if (byRole || opensTrainingEvents(user, answer)) return children;
+  if (answer === null) return <p role="status">Loading…</p>;
+  if (!answer.failed) return <Forbidden />;
+  return <div role="alert">Events could not be loaded.{" "}
+    <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)}>Try Again</button></div>;
+};
 
 const ROLE_DASHBOARD_ROLES = {
   facility: ["admin", "barn_owner"],
@@ -630,13 +642,13 @@ function App() {
               <Route path="/care/instruction-reviews" element={permit(<InstructionReviewsPage />, INSTRUCTION_REVIEW_STAFF_ROLES)} />
               <Route path="/care/help" element={permit(<CareNeedHelp />, CARE_HELP_STAFF_ROLES)} />
               <Route path="/care/instruction-reviews/horses/:horseId" element={permit(<InstructionReviewStatus />, INSTRUCTION_REVIEW_LEAD_ROLES)} />
-              <Route path="/training-events/:eventId/duties" element={permit(<TrainingEventDutiesResults section="duties" />, TRAINING_EVENT_ROLES)} />
-              <Route path="/training-events/:eventId/results" element={permit(<TrainingEventDutiesResults section="results" />, TRAINING_EVENT_ROLES)} />
-              <Route path="/training-events" element={permit(<TrainingEventsList />, TRAINING_EVENT_ROLES)} />
-              <Route path="/training-events/:eventId" element={permit(<TrainingEventDetail />, TRAINING_EVENT_ROLES)} />
-              <Route path="/training-events/:eventId/transport" element={permit(<TrainingEventTravel section="transport" />, TRAINING_EVENT_ROLES)} />
-              <Route path="/training-events/:eventId/costs" element={permit(<TrainingEventTravel section="costs" />, TRAINING_EVENT_ROLES)} />
-              <Route path="/training-events/:eventId/itinerary" element={permit(<TrainingEventTravel section="itinerary" />, TRAINING_EVENT_ROLES)} />
+              <Route path="/training-events/:eventId/duties" element={<TrainingEventPage><TrainingEventDutiesResults section="duties" /></TrainingEventPage>} />
+              <Route path="/training-events/:eventId/results" element={<TrainingEventPage><TrainingEventDutiesResults section="results" /></TrainingEventPage>} />
+              <Route path="/training-events" element={<TrainingEventPage><TrainingEventsList /></TrainingEventPage>} />
+              <Route path="/training-events/:eventId" element={<TrainingEventPage><TrainingEventDetail /></TrainingEventPage>} />
+              <Route path="/training-events/:eventId/transport" element={<TrainingEventPage><TrainingEventTravel section="transport" /></TrainingEventPage>} />
+              <Route path="/training-events/:eventId/costs" element={<TrainingEventPage><TrainingEventTravel section="costs" /></TrainingEventPage>} />
+              <Route path="/training-events/:eventId/itinerary" element={<TrainingEventPage><TrainingEventTravel section="itinerary" /></TrainingEventPage>} />
               <Route path="/add-people" element={permit(<AddPeople />, ["admin", "barn_owner", "barn_manager", "trainer"])} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />

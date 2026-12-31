@@ -209,7 +209,7 @@ def _view_trip(trip: Dict[str, Any], *, staff: bool, horses: Optional[Set[str]] 
 
 async def logistics_view(db, user, event_id: str) -> Dict[str, Any]:
     te = _te()
-    te._require_participant_read(user)
+    await te.require_family_read(db, user)
     event = await te._event(db, user, te._id(event_id, "event_id"))
     staff = te.is_staff(user)
     if event["status"] == te.DRAFT and not staff:

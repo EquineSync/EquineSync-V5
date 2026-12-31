@@ -200,7 +200,7 @@ def _staff_view(record) -> Dict[str, Any]:
 
 async def duties_view(db, user, event_id: str) -> Dict[str, Any]:
     te = _te()
-    te._require_participant_read(user)
+    await te.require_family_read(db, user)
     event, record = await _load(db, user, event_id)
     if te.is_staff(user):
         return _staff_view(record)
@@ -251,7 +251,7 @@ async def _duty_step(db, user, event_id: str, body: Dict[str, Any], op: str, dec
     if staff_only:
         require_permission(user, "training:write")
     else:
-        te._require_participant_read(user)
+        await te.require_family_read(db, user)
     request_id = te.request_id_of(body.get("request_id"))
     version = te._version(body)
     event, record = await _load(db, user, event_id)
