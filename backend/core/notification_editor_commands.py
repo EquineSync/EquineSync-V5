@@ -50,6 +50,11 @@ def register(router,db,get_current_user,prefs_model,sms_callback,sms_model,get_p
                 await preflight(body,user,context,base)
                 collection,key,current=await source(db,user,adapter)
                 fields={k:v for k,v in body.model_dump().items() if k in recovery.FORM_FIELDS[adapter]}
+                if adapter=='notification_preferences' and 'inbox_rules' in fields:
+                    # #1700 8033271430: rules sent without the incident switch keep it as stored. The write below is
+                    # made only while the row is still the one read here, so this never undoes another save.
+                    from core.incident_owner_notices import keeps_switch
+                    fields['inbox_rules']=keeps_switch(fields['inbox_rules'],(current or {}).get('inbox_rules'))
                 identity_field='id' if adapter=='notification_barn_clock' else 'user_id'
                 # Existing rows can contain subscription/SMS data. Only this
                 # editor's fields participate in CAS and are written.
@@ -61,7 +66,9 @@ def register(router,db,get_current_user,prefs_model,sms_callback,sms_model,get_p
                     try:await db[collection].insert_one({**key,**fields,marker_name:marker})
                     except DuplicateKeyError:raise HTTPException(409,'The settings changed while saving.')
                 else:
-                    expected={**key,**current,**{field:{'$exists':False} for field in fields if field not in current}}
+                    # #2302 8128561285: each stored value is matched as a value ($eq), never read as a query.
+                    same={field:{'$eq':value} for field,value in current.items() if field not in key}
+                    expected={**key,**same,**{field:{'$exists':False} for field in fields if field not in current}}
                     changed=await db[collection].update_one(expected,{'$set':{**fields,marker_name:marker}})
                     if not changed.matched_count:raise HTTPException(409,'The settings changed while saving.')
                 await db.notification_editor_effects.update_one({'_id':version([user['id'],resolve_barn_id(user),adapter,request_id])},{'$setOnInsert':{'actor_id':user['id'],'adapter':adapter,'request_id':request_id,'source_version':version(fields),'status':'saved'}},upsert=True)

@@ -93,12 +93,14 @@ def test_urgent_and_emergency_reports_say_their_level(client, world, severity, s
 
 
 @pytest.mark.parametrize("severity", ["moderate", "mild", "", None])
-def test_a_report_below_urgent_tells_nobody(client, world, severity):
+def test_a_report_below_urgent_names_no_level(client, world, severity):
+    # CE-5's second half (test_incident_notice_settings): these follow each person's settings, on by default.
     made = _report(client, severity=severity) if severity is not None else client.post(
         "/api/incidents", headers=h("groom_c"), json={"horse_id": "h_comet", "type": "injury", "title": "Scrape",
                                                       "description": "Scrape", "occurred_at": "2026-12-24T06:00:00Z"})
     assert made.status_code == 200, made.text
-    assert _incident_notices(world) == []
+    titles = {n.get("title") for n in _incident_notices(world)}
+    assert titles == {"Comet: an incident was reported."}
 
 
 def test_the_reporter_is_not_told(client, world):
@@ -198,7 +200,7 @@ def test_a_notice_store_failure_for_one_person_still_tells_the_rest(client, worl
 
 def test_escalating_to_owner_tells_the_owner_side_as_well_as_the_managers(client, world):
     iid = _report(client, severity="moderate").json().get("id")
-    assert _incident_notices(world) == []
+    assert _told(world, iid, "incident.escalated_to_owner") == []
     escalated = client.post(f"/api/incidents/{iid}/escalate", headers=h("groom_c"),
                             json={"level": "owner", "note": "Swelling is worse"})
     assert escalated.status_code == 200, escalated.text

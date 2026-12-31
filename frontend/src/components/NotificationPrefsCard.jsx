@@ -3,7 +3,7 @@ import { activeBarn } from "../lib/api";
 import useNotificationSettings from "../hooks/useNotificationSettings";
 import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
 import { Card } from "./Primitives";
-import { Bell, Mail, Inbox, Sunrise } from "lucide-react";
+import { AlertTriangle, Bell, Mail, Inbox, Sunrise } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
 import { isMinorAccount } from "../lib/billingAccess";
@@ -14,13 +14,32 @@ const EVENT_TYPES = [
   { key: "task.voided",    label: "Reverted" },
 ];
 
+// #1700 8033271430: incidents below Urgent follow this switch, stored as inbox_rules["incident.reported"]. Read as the
+// server reads it (notifications._rule_matches with "incident" as the category; #2302 8128561285): no rule saved is
+// on; a saved rule is on for a string holding "*" or "incident", a list holding either, or an object with either as a
+// key; anything else, an empty list included, is off. This card itself saves only ["*"] or [].
+const INCIDENTS = "incident.reported";
+const INCIDENTS_LABEL = "Other Incidents on My Horses";
+const incidentsOn = (rules) => {
+  if (!rules || !Object.prototype.hasOwnProperty.call(rules, INCIDENTS)) return true;
+  const rule = rules[INCIDENTS];
+  if (typeof rule === "string" || Array.isArray(rule)) return rule.includes("*") || rule.includes("incident");
+  const has = (c) => Object.prototype.hasOwnProperty.call(rule, c);
+  if (rule && typeof rule === "object") return has("*") || has("incident");
+  return false;
+};
+
+const SWITCH_ROW = ["bg-equine-soft/70 border border-equine-hairline rounded-xl px-4 py-3.5 mb-6",
+  "flex items-start justify-between gap-3 flex-wrap"].join(" ");
+
 const CATEGORIES = [
   "medication", "farrier", "vet", "rehab", "feed", "turnout_out", "turnout_in", "stall_clean", "custom",
 ];
 
-const Toggle = ({ checked, onChange, testid }) => (
+const Toggle = ({ checked, onChange, testid, label }) => (
   <button
     data-testid={testid}
+    aria-label={label}
     onClick={() => onChange(!checked)}
     type="button"
     aria-pressed={checked}
@@ -69,6 +88,9 @@ function NotificationPrefsWorkspace() {
     return { get, set };
   };
 
+  const setIncidents = (on) => setPrefs((p) => ({
+    ...p, inbox_rules: { ...(p.inbox_rules || {}), [INCIDENTS]: on ? ["*"] : [] },
+  }));
   const save=async()=>{if(await editor.execute("save",prefs))toast.success("Preferences saved");};
 
   const inboxT = togglesFor("inbox");
@@ -107,6 +129,24 @@ function NotificationPrefsWorkspace() {
             onChange={(v) => setPrefs((p) => ({ ...p, email_enabled: v }))}
           />
         </div>
+      </div>
+
+      <div className={SWITCH_ROW}>
+        <div className="flex items-start gap-2 min-w-[220px] flex-1">
+          <AlertTriangle className="w-3.5 h-3.5 text-equine-navy mt-0.5" />
+          <div>
+            <div className="text-sm text-equine-ink">{INCIDENTS_LABEL}</div>
+            <div className="text-sm text-equine-inkMuted max-w-md">
+              Urgent and emergency incidents are sent whatever this setting says.
+            </div>
+          </div>
+        </div>
+        <Toggle
+          testid="toggle-incident-reported"
+          label={INCIDENTS_LABEL}
+          checked={incidentsOn(prefs.inbox_rules)}
+          onChange={setIncidents}
+        />
       </div>
 
       {showsDigest && (
