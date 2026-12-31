@@ -641,6 +641,15 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
         # FF-24-R003: a restock notice carries a reason someone typed; in the email it reads as text.
         shown = html.escape(summary, quote=False) if restock else summary
         body_text = f"Hi {user.get('full_name','there')},\n\n{summary}\n\n— EquineSync"
+        body_html = email_look.message(
+            f"<p>Hi {user.get('full_name','there')},</p>"
+            f"<p>{shown}</p>"
+            f"<p>— {email_look.WORDMARK}</p>"
+        )
+        from core import document_handoff_notices as handoff_notices
+        if handoff_notices.is_handoff_event(event.get("event_type")):
+            # FF-26-R006: the handoff's own words, as its bell says them, the provider's escaped in the HTML.
+            subject, body_text, body_html = handoff_notices.email_words(event.get("payload_snapshot") or {})
         # Use the existing render+send pipeline; fall back to plain text body.
         # mailer.send is a coroutine function; until 20 Sep 2026 this call was
         # never awaited, so no dispatcher email had ever left (Directive 19
@@ -648,11 +657,7 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
         result = mailer["send"](
             to=to_email or user["email"],
             subject=subject,
-            html=email_look.message(
-                f"<p>Hi {user.get('full_name','there')},</p>"
-                f"<p>{shown}</p>"
-                f"<p>— {email_look.WORDMARK}</p>"
-            ),
+            html=body_html,
             text=body_text,
             # With the ledger on, a possibly-accepted failure is kept apart from a refusal (_email_outcome); with it
             # off the outcome is not kept, so the mailer is called exactly as it was before (no new argument).
@@ -809,6 +814,11 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
         # FF-24-R003: the person the event names, while still the request's requester or someone whose request is
         # combined into it, and a member of that barn who may raise requests; never the person who made the decision.
         return sorted(set(await restock_notices.current_recipients(db, event)) - {actor})
+    from core import document_handoff_notices as handoff_notices
+    if handoff_notices.is_handoff_event(event.get("event_type")):
+        # FF-26-R006: the people the handoff names whom its read path still admits (asked again when an email that
+        # waited for quiet hours is sent), never the provider who sent it.
+        return sorted(set(await handoff_notices.current_readers(db, event)) - {actor})
     if not barn_id:
         # No barn, no audience: without one the queries below would reach admins and owners of every barn.
         # The count shows whether any writer sends such events (3 Nov 2026).
@@ -908,6 +918,15 @@ async def _dispatch_event(db, event: dict, mailer):
             inbox_rules, email_rules = prefs.get("inbox_rules") or {}, prefs.get("email_rules") or {}
             inbox_ok = bool(prefs.get("inbox_enabled")) and (et not in inbox_rules or _rule_matches(inbox_rules, et, cat))
             email_ok = bool(prefs.get("email_enabled")) and (et not in email_rules or _rule_matches(email_rules, et, cat))
+        from core import document_handoff_notices as handoff_notices
+        if handoff_notices.is_handoff_event(et):
+            # FF-26-R006: core/document_handoff_notices writes the bell itself, at once, so none here. The email is on
+            # by default (stored settings predate this event type); a person's own rule for it, if they have one, still
+            # decides, and email_enabled off means no email.
+            email_rules = prefs.get("email_rules") or {}
+            inbox_ok = False
+            email_ok = bool(prefs.get("email_enabled")) and (
+                et not in email_rules or _rule_matches(email_rules, et, cat))
         if et == "owner_update.published":
             # FF-29-R009: the owner's cadence decides, not the category rules.
             from core import owner_update_email as oue
@@ -978,7 +997,7 @@ async def _dispatch_event(db, event: dict, mailer):
         if event.get("actor_user_id"):
             actor = await db.users.find_one({"id": event["actor_user_id"]}, {"_id": 0, "id": 1, "barn_id": 1,
                                                                              "role": 1, "minor_status": 1})
-        from core import restock_notices
+        from core import document_handoff_notices as handoff_notices, restock_notices
         if restock_notices.is_restock_event(event.get("event_type")):
             # FF-24-R003: words a manager wrote to the requester, not a schedule or system notice on the
             # allowlist, so the minor rules apply in full (a 13 to 17 requester's guardians are copied).
@@ -987,6 +1006,14 @@ async def _dispatch_event(db, event: dict, mailer):
                 source={"kind": "task_event", "id": event.get("id")},
                 template=restock_notices.EMAIL_TEMPLATE, actor_user=restock_notices.at_request_barn(actor, event),
                 already_told=restock_notices.decider(event),   # the decider is no one's guardian copy
+            )
+        elif handoff_notices.is_handoff_event(event.get("event_type")):
+            # FF-26-R006: asked as the handoff asked it, the provider as the sender in the barn the handoff was made
+            # in (the email switch was read above, as for every event).
+            resolution = await resolve_delivery_recipients(
+                db, channel="email", recipient_user_ids=email_wanted,
+                source={"kind": "document_handoff", "id": (event.get("payload_snapshot") or {}).get("handoff_id")},
+                actor_user=handoff_notices.actor_at_barn(actor, event),
             )
         elif event.get("event_type") == "owner_update.published":
             # FF-29-R009: an owner update is not a schedule or system notice,

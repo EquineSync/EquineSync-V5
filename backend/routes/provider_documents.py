@@ -61,6 +61,9 @@ class HandoffIn(BaseModel):
     recipient_user_ids: list[str] = Field(..., min_length=1, max_length=10)
     purpose: str = Field(..., min_length=1, max_length=40)
     purpose_note: Optional[str] = Field(None, max_length=500)
+    # FF-26-R006: the same create sent again with this id is answered from the stored handoff and tells nobody again
+    # (core/provider_document_handoffs.create). An older app sends none.
+    request_id: Optional[str] = Field(None, min_length=6, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -227,7 +230,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _gate(user, request, resource_id=body.horse_id)
         row = await handoffs.create(db, user, horse_id=body.horse_id, document_ids=body.document_ids,
                                     recipient_user_ids=body.recipient_user_ids, purpose=body.purpose,
-                                    purpose_note=body.purpose_note)
+                                    purpose_note=body.purpose_note, request_id=body.request_id)
+        if handoffs.REPLAYED in row:   # a replay: the first send recorded it, and its readers were told then
+            return handoffs.provider_view(row, row[handoffs.REPLAYED])
         await audit.record(
             action="provider.document.handoff_created", user=user, request=request,
             resource_type="provider_document_handoff", resource_id=row["id"], barn_id=row.get("barn_id"),

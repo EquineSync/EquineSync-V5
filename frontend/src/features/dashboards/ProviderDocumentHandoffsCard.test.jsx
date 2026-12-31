@@ -126,7 +126,7 @@ test("choosing a horse offers only its uploaded documents and the people messagi
   expect(submit).toBeEnabled();
   fireEvent.click(submit);
   await waitFor(() => expect(api.post).toHaveBeenCalledWith(HANDOFFS, { horse_id: "h1", document_ids: ["d1", "d4"],
-    recipient_user_ids: ["t1"], purpose: "other", purpose_note: "Shoeing notes" }, {}));
+    recipient_user_ids: ["t1"], purpose: "other", purpose_note: "Shoeing notes", request_id: expect.any(String) }, {}));
   expect(await screen.findByTestId("provider-document-handoff-pdh9")).toHaveTextContent("Comet · Other: Shoeing notes");
   expect(toast.success).toHaveBeenCalledWith("Documents handed off for Comet.");
   expect(within(form).getByLabelText("Horse")).toHaveValue("");
