@@ -188,9 +188,13 @@ async def list_for_guardian(db, guardian_user: Dict[str, Any]) -> List[Dict[str,
 
 
 async def list_for_admin(db, admin_user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Existence only, for the barn the admin runs; never the reason."""
+    """Existence only, for the barn the admin runs; never the reason. A person withheld from a student doesn't see the
+    rows naming that student (core/student_reach.py)."""
+    from core import student_reach
     barn_id = admin_user.get("barn_id") or "primary"
-    rows = await _rows(db[COLLECTION], {"barn_id": barn_id})
+    withheld = await student_reach.withheld_from(db, user_id=admin_user.get("id"), unread=student_reach.RIDER_UNREAD)
+    rows = await _rows(db[COLLECTION], student_reach.fenced(
+        {"barn_id": barn_id}, student_reach.subject_clause(withheld, rider_field=None)))
     return [public_view(r, include_reason=False) for r in sorted(rows, key=lambda r: r.get("created_at") or "", reverse=True)]
 
 

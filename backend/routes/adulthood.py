@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from core import adulthood
 from core import audit
 from core import barn_scope
+from core import student_reach
 from core.minor_safety import (GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION, MINOR_STATUS_ADULT, MINOR_STATUS_UNKNOWN,
                                STUDENT_PROFILE_COLLECTION, minor_status_from_birthdate)
 from core.tenancy import resolve_barn_id
@@ -86,7 +87,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _require_enabled()
         profile = await _profile(profile_id)
         case = await adulthood.case_for(db, profile_id)
-        if _is_management_of(profile, user):
+        # Management's view only (core/student_reach.py).
+        if _is_management_of(profile, user) and not (await student_reach.withheld_from(
+                db, user_id=user.get("id"), unread=student_reach.RIDER_UNREAD)).names(profile_id=profile_id):
             return {"case": adulthood.view_for(case, audience="management")}
         link = await _guardian_link(profile, user)
         if link:

@@ -15,6 +15,7 @@ out). The note judges no horse fit or unfit; see core/ai_cited_summaries.py.
 """
 from __future__ import annotations
 
+from core import student_reach
 from core.ai_cited_summaries import Spec, fail, text
 from core.ai_features import ASSISTANT_LESSON_PREP
 from core.ai_minor_names import THE_RIDER, barn_minor_names, day, redactor, scrub
@@ -57,6 +58,10 @@ async def sources(db, reader, lesson_id):
 
     rider_id = lesson.get("substitute_rider_id") or lesson.get("rider_id")
     rider = await db.riders.find_one(barn_filter(reader, {"id": rider_id}), {"_id": 0}) if rider_id else None
+    if rider_id:   # a lesson of a rider whose student is withheld from this reader reads as missing
+        withheld = await student_reach.withheld_from(db, user_id=reader.get("id"), unread=student_reach.RIDER_UNREAD)
+        if withheld.names(rider_id=rider_id) or withheld.holds_rider(rider):
+            fail("Lesson not found.", 404)
     minor = bool(rider_id) and rider_id not in await adult_rider_ids(db, reader, [rider_id])
     # Every free-text value and label below goes through this.
     clean = redactor(await barn_minor_names(db, reader, MAX_RIDERS))

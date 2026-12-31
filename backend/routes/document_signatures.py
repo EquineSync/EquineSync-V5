@@ -259,11 +259,13 @@ async def _load_template_or_404(database, user: Dict[str, Any], template_id: str
 
 
 async def _load_request_or_404(database, user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
+    """A manager's document request. One whose student is withheld from this person reads as missing."""
+    from core import student_reach  # call time: harnesses stub core modules
     doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
         barn_filter(user, {"id": request_id}),
         {"_id": 0},
     )
-    if not doc:
+    if not doc or await student_reach.request_withheld(database, user, doc):
         raise HTTPException(status_code=404, detail="Document request not found")
     return doc
 
@@ -323,6 +325,11 @@ def _student_account_ids(student: Dict[str, Any]) -> set:
 
 
 async def _document_subject_age(database, user, subject_id, profile_id):
+    from core import student_reach  # call time: harnesses stub core modules
+    # A request naming a student withheld from this person is refused as for a profile that isn't there.
+    if await student_reach.request_withheld(database, user, {"subject_student_profile_id": profile_id,
+                                                               "subject_user_id": subject_id}):
+        raise HTTPException(status_code=404, detail="Student profile not found")
     student = None
     if profile_id:
         student = await _load_student_profile(database, user, profile_id)
@@ -753,10 +760,12 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         can open this child's signed agreement now, and for each ground who made it and who made the tie to the
         child (core/signed_copy_footing, built from the records core/child_rider_trainers rests on). Everyone else
         gets the 404 that names nothing."""
-        from core import signed_copy_footing, signed_copy_readers
+        from core import signed_copy_footing, signed_copy_readers, student_reach
         doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
             barn_filter(user, {"id": request_id, "guardian_envelope_of": {"$exists": False}}), {"_id": 0},
         ) if docusign_signed_copies.enabled() else None
+        if doc and signed_copy_readers.manages(user or {}, doc) and await student_reach.request_withheld(database, user, doc):
+            doc = None   # for the management, a withheld student's agreement gets the same 404
         try:
             return await signed_copy_footing.panel(database, request=doc, user=user or {})
         except signed_copy_readers.NotFound:
@@ -817,8 +826,14 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
     @router.get("/document-signatures/requests")
     async def list_document_requests(user=Depends(get_current_user)):
         _require_document_manager(user)
+        from core import student_reach  # call time: harnesses stub core modules
+        # The requests of a student withheld from this person are left out before the cap, as if they weren't there.
+        withheld = await student_reach.withheld_from(database, user_id=user.get("id"), unread=student_reach.UNREAD)
         rows = await database[DOCUMENT_REQUESTS_COLLECTION].find(
-            barn_filter(user, {"guardian_envelope_of": {"$exists": False}}),
+            student_reach.fenced(barn_filter(user, {"guardian_envelope_of": {"$exists": False}}),
+                                 student_reach.subject_clause(withheld, rider_field=None,
+                                                              profile_field="subject_student_profile_id",
+                                                              account_fields=("subject_user_id",))),
             {"_id": 0},
         ).sort("created_at", -1).to_list(500)
         from core import owner_document_contexts  # call time: harnesses stub core modules

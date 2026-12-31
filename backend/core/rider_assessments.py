@@ -56,6 +56,7 @@ from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
 from core import rider_rubric as rr
+from core import student_reach
 
 logger = logging.getLogger("equinesync.rider_assessments")
 ASSESSMENTS = "rider_assessments"
@@ -400,7 +401,8 @@ async def _correction_source(db, user, assessment_id):
     riders = await db.riders.find(barn_filter(user, {"id": earlier["rider_id"]})).to_list(2)
     if len(riders) != 1:
         raise HTTPException(404, "Rider not found")
-    rider = riders[0]
+    # An assessment of a rider whose student is withheld from this person reads as missing.
+    rider = await student_reach.refuse_rider(db, user, riders[0], missing="Assessment not found", unread=student_reach.RIDER_UNREAD)
     basis = await require_assessor(db, user, rider, correcting=True)
     if basis != MANAGEMENT and earlier.get("assessor_user_id") != user.get("id"):
         raise HTTPException(403, "An assessment is corrected by its assessor or by barn management.")

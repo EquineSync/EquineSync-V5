@@ -186,6 +186,10 @@ async def ages_to_record(db, barn_id: Optional[str], user: Dict[str, Any]) -> Di
         return manages[home]                     # a profile kept by another barn is that barn's to complete
 
     if barn_id and await _manages_riders(db, barn_id, user):
+        from core import student_reach
+        # A person withheld from a student isn't listed that student here (core/student_reach.py); the guardian list
+        # below is unchanged.
+        withheld = await student_reach.withheld_from(db, user_id=user.get("id"), unread=student_reach.RIDER_UNREAD)
         rider_ids = await _barn_rider_ids(db, barn_id)
         for start in range(0, len(rider_ids), 100):
             for item in await resolve_minor_recipients(db, barn_id=barn_id, user_ids=rider_ids[start:start + 100]):
@@ -195,6 +199,9 @@ async def ages_to_record(db, barn_id: Optional[str], user: Dict[str, Any]) -> Di
                 if not row:
                     continue
                 kind, target_id = await _target(db, row)
+                if withheld.names(account_ids=[row["id"]], profile_id=target_id if kind == KIND_STUDENT_PROFILE else None,
+                                  rider_id=target_id if kind == KIND_RIDER else None):
+                    continue
                 if (kind, target_id) in seen or not await can_save(kind, target_id):
                     continue
                 seen.add((kind, target_id))
@@ -208,7 +215,8 @@ async def ages_to_record(db, barn_id: Optional[str], user: Dict[str, Any]) -> Di
                     {"barn_id": barn_id, "birthdate": {"$in": [None, ""]}, "status": {"$ne": "archived"}},
                     {"_id": 0}).to_list(500):
                 profile_id = str(profile.get("id") or "")
-                if (not profile_id or (KIND_STUDENT_PROFILE, profile_id) in seen or not _missing(profile)
+                if (not profile_id or withheld.names(profile_id=profile_id) or (KIND_STUDENT_PROFILE, profile_id) in seen
+                        or not _missing(profile)
                         or minor_status_for_student(profile) != MINOR_STATUS_UNKNOWN or await profile_logins(db, profile)):
                     continue
                 seen.add((KIND_STUDENT_PROFILE, profile_id))
@@ -250,6 +258,7 @@ async def record_age(db, barn_id: Optional[str], user: Dict[str, Any], *, kind: 
 
     ``band`` is ``"under_13"`` with no date (IDENTITY_FEATURES=under_13_guardian_profiles; founder, 9 Nov 2026: a
     trainer may record a client as under 13): a student profile only, by the same people as a date."""
+    from core.student_reach import RIDER_UNREAD, withheld_from   # the staff path's fence
     accounts_filled = 0
     if band is not None:
         if not under_13_guardian_profiles_enabled():
@@ -266,8 +275,9 @@ async def record_age(db, barn_id: Optional[str], user: Dict[str, Any], *, kind: 
         if not profile:
             raise HTTPException(404, "Rider not found")
         guardian = target_id in await _guardian_profile_ids(db, str(user.get("id") or ""))
-        if not guardian and not await _manages_riders(db, profile.get("barn_id"), user):
-            raise HTTPException(404, "Rider not found")
+        if not guardian and (not await _manages_riders(db, profile.get("barn_id"), user) or (await withheld_from(
+                db, user_id=user.get("id"), unread=RIDER_UNREAD)).names(profile_id=target_id)):
+            raise HTTPException(404, "Rider not found")   # a withheld student's, for staff, as one that isn't there
         band_only = _band_only(profile)
         if not (_missing(profile) or (band_only and birthdate)):
             raise HTTPException(409, ALREADY_RECORDED)  # a band may be made exact by a date, never replaced by a band
@@ -303,7 +313,8 @@ async def record_age(db, barn_id: Optional[str], user: Dict[str, Any], *, kind: 
             accounts_filled = await _also_fill_unknown_accounts(db, profile, birthdate, status, replacing_band=replacing)
         source = "guardian_entry" if guardian else "barn_staff_entry"
     elif kind == KIND_ACCOUNT:
-        if not barn_id or not await _manages_riders(db, barn_id, user) or not await _is_barn_rider(db, barn_id, target_id):
+        if (not barn_id or not await _manages_riders(db, barn_id, user) or not await _is_barn_rider(db, barn_id, target_id)
+                or (await withheld_from(db, user_id=user.get("id"), unread=RIDER_UNREAD)).names(account_ids=[target_id])):
             raise HTTPException(404, "Rider not found")
         row = await db.users.find_one({"id": target_id}, {"_id": 0})
         if not row or await _target(db, row) != (KIND_ACCOUNT, target_id):

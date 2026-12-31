@@ -42,11 +42,12 @@ def _trainer(user: Dict[str, Any]) -> str:
     return user["id"]
 
 
-async def _rider(db, barn_id: str, rider_id: Any) -> Dict[str, Any]:
+async def _rider(db, user: Dict[str, Any], barn_id: str, rider_id: Any) -> Dict[str, Any]:
+    """The trainer's rider row; a rider whose student is withheld from this trainer reads as missing."""
+    from core import student_reach
     rider = await db.riders.find_one({"id": rider_id, "barn_id": barn_id}, {"_id": 0}) if isinstance(rider_id, str) else None
-    if not _current(rider):
-        raise HTTPException(404, "Rider not found")
-    return rider
+    return await student_reach.refuse_rider(db, user, rider if _current(rider) else None, missing="Rider not found",
+                                            unread=student_reach.RIDER_UNREAD)
 
 
 async def _current_horses(db, barn_id: str, trainer_user_id: str, horse_ids: List[str]) -> List[Dict[str, Any]]:
@@ -71,7 +72,7 @@ def _trainer_view(rider_id: str, row: Optional[Dict[str, Any]], horses: List[Dic
 
 async def trainer_read(db, user, rider_id: str) -> Dict[str, Any]:
     trainer_user_id, barn_id = _trainer(user), resolve_barn_id(user)
-    rider = await _rider(db, barn_id, rider_id)
+    rider = await _rider(db, user, barn_id, rider_id)
     row = await _row(db, barn_id, trainer_user_id, rider["id"])
     return _trainer_view(rider["id"], row, await _current_horses(db, barn_id, trainer_user_id,
                                                                 list((row or {}).get("horse_ids") or [])))
@@ -80,7 +81,7 @@ async def trainer_read(db, user, rider_id: str) -> Dict[str, Any]:
 async def trainer_set(db, user, rider_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     """Enable or disable the option for this rider and set their approved horses; ``version`` is the one read."""
     trainer_user_id, barn_id = _trainer(user), resolve_barn_id(user)
-    rider = await _rider(db, barn_id, rider_id)
+    rider = await _rider(db, user, barn_id, rider_id)
     enabled, horse_ids, version = body.get("enabled"), body.get("horse_ids"), body.get("version")
     if type(enabled) is not bool:
         raise HTTPException(422, "enabled must be true or false.")

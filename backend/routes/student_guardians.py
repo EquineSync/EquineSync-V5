@@ -20,6 +20,7 @@ from pydantic import BaseModel, EmailStr, Field
 
 from core import audit
 from core import invite_holds
+from core import student_reach
 from core.auth import hash_pwd
 from core.auth_tokens import PURPOSE_EMAIL_VERIFY, issue_token
 from core.communication_commands import require_active
@@ -191,8 +192,9 @@ async def _load_student_or_404(db, user: Dict[str, Any], student_id: str) -> Dic
         barn_filter(user, {"id": student_id}),
         {"_id": 0},
     )
-    if not student:
-        raise HTTPException(status_code=404, detail="Student profile not found")
+    # A person withheld from the student gets the same 404 as for a profile that isn't there (core/student_reach.py).
+    await student_reach.refuse_profile(db, user, student, missing="Student profile not found",
+                                       unread=student_reach.RIDER_UNREAD)
     # 21 Dec 2026 (#1672): turning 18 ends no guardian link, so this release revokes nothing now
     # (core/minor_safety.py). Best-effort: never blocks the read.
     try:
@@ -404,8 +406,9 @@ def build_router(
     @router.get("")
     async def list_student_profiles(user=Depends(get_current_user)):
         _require_student_manager(user)
+        query = await student_reach.profiles_read(db, user, barn_filter(user), unread=student_reach.RIDER_UNREAD)
         rows = await db[STUDENT_PROFILE_COLLECTION].find(
-            barn_filter(user),
+            query,
             {"_id": 0},
         ).sort("created_at", -1).to_list(500)
         return [_project_student(row) for row in rows]

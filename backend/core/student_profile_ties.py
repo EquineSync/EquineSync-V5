@@ -21,7 +21,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
 
-from core import barn_scope, rider_access
+from core import barn_scope, rider_access, student_reach
 from core.tenancy import barn_filter
 
 NO_SUCH_PROFILE = "No current student profile in this barn has that id."
@@ -43,5 +43,9 @@ async def check(db, user: Dict[str, Any], student_profile_id: Optional[str], *, 
         raise HTTPException(403, f"Only barn management ties a {record} to a student profile.")
     profile = await db.student_profiles.find_one(barn_filter(user, {"id": tie}), {"_id": 0})
     if not profile or not rider_access.is_live_record(profile):
+        raise HTTPException(422, NO_SUCH_PROFILE)
+    # A person withheld from the student gets the same answer as for a profile that isn't there (core/student_reach.py).
+    if (await student_reach.withheld_from(db, user_id=user.get("id"), unread=student_reach.RIDER_UNREAD)).names(
+            profile_id=tie):
         raise HTTPException(422, NO_SUCH_PROFILE)
     return tie

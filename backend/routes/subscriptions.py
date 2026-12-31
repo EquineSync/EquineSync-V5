@@ -1165,7 +1165,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             ],
         })
         users_used = staff_used + owner_manager_used
-        lesson_participants_used = await db.riders.count_documents({"barn_id": barn["id"]})
+        from core import student_reach
+        # The count follows GET /riders: a person withheld from a student counts without that student's rows.
+        lesson_participants_used = await db.riders.count_documents(await student_reach.riders_read(
+            db, user, {"barn_id": barn["id"]}, unread=student_reach.RIDER_UNREAD))
         usage = {
             "horses": build_usage_entry(
                 key="horses",

@@ -118,6 +118,9 @@ async def source_records(db, user, context):
             query['id' if collection == 'trainer_billing_programs' else 'program_id'] = context['subject_id']
         if context.get('record_id'): query['invoice_id' if collection == 'financial_disclosure_grants' else 'id'] = context['record_id']
         scope = query if context['adapter'] in {'provider_finance', 'trainer_package', 'trainer_package_refund'} else barn_filter(user, query)
+        if collection == 'riders':   # a person withheld from a student doesn't see that student's row (core/student_reach.py)
+            from core import student_reach
+            scope = await student_reach.riders_read(db, user, scope, unread=student_reach.RIDER_UNREAD)
         rows[collection] = await db[collection].find(scope, {'_id': 0}).sort('id', 1).to_list(length=10001)
         if len(rows[collection])>10000: raise HTTPException(409, 'The source inventory requires a bounded review before editing.')
     return rows

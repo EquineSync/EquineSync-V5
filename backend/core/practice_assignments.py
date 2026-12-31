@@ -48,12 +48,13 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-async def _rider(db, user, rider_id: Any) -> Dict[str, Any]:
+async def _rider(db, user, rider_id: Any, *, missing: str = "Rider not found") -> Dict[str, Any]:
+    """A staff path's rider row. A rider whose student is withheld from this person reads as missing, with the words of
+    the record the path was asked for (an item or report keeps its own not-found answer)."""
+    from core import student_reach
     from core.tenancy import barn_filter
     rider = await db.riders.find_one(barn_filter(user, {"id": _te()._id(rider_id, "rider_id")}), {"_id": 0})
-    if not rider:
-        raise HTTPException(404, "Rider not found")
-    return rider
+    return await student_reach.refuse_rider(db, user, rider, missing=missing, unread=student_reach.RIDER_UNREAD)
 
 
 async def _require_author(db, user, rider: Dict[str, Any]) -> None:
@@ -293,7 +294,7 @@ async def change_item(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str,
     """Edit the text (a new version), move it, or archive or restore it."""
     te = _te()
     row = await _item(db, user, item_id)
-    rider = await _rider(db, user, row["rider_id"])
+    rider = await _rider(db, user, row["rider_id"], missing="Item not found")
     await _require_author(db, user, rider)
     request_id = te.request_id_of(body.get("request_id"))
     version = te._version(body)
@@ -451,12 +452,12 @@ async def respond(db, user, report_id: str, body: Dict[str, Any]) -> Dict[str, A
     row = await db[REPORTS].find_one(barn_filter(user, {"id": te._id(report_id, "report_id")}), {"_id": 0})
     if not row:
         raise HTTPException(404, "Report not found")
-    await _require_author(db, user, await _rider(db, user, row["rider_id"]))
+    await _require_author(db, user, await _rider(db, user, row["rider_id"], missing="Report not found"))
     text = te._text(body.get("text"), "text", TEXT_LIMIT, required=True)
     shared = body.get("shared")
     if type(shared) is not bool:
         raise HTTPException(422, "shared must be true or false: say whether the family sees this response.")
-    rider = await _rider(db, user, row["rider_id"])
+    rider = await _rider(db, user, row["rider_id"], missing="Report not found")
     if shared:
         await _guard_minor_contact(db, user, rider)
     response = {"text": text, "shared": shared, "by_user_id": user.get("id"), "responded_at": _now()}
