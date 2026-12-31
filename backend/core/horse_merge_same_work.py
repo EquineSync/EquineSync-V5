@@ -341,10 +341,17 @@ async def care_bound_meals(db, rows: List[Dict[str, Any]], barn_id: str) -> List
     return out
 
 
-async def _still_feeds(db, template: Dict[str, Any], now: datetime, session=None) -> bool:
+async def _still_feeds(db, barn_id: str, template: Dict[str, Any], now: datetime, session=None) -> bool:
     """Whether feedings are still to come from this feed template: an ordinary one goes on making them while it is on,
-    and any one's planned feedings count until their window opens, which is what ending an instruction can cancel."""
-    if CARE_MARKER not in template and template.get("active") is not False:
+    a hay instruction's while it is in force, whatever became of the one planned there (G-138: one stood down comes back
+    when a record is withdrawn), and any one's planned feedings count until their window opens. Ending an instruction
+    leaves none of these."""
+    from core import care_hay_fed
+    if CARE_MARKER in template:
+        if await care_hay_fed.still_planned(db, barn_id=barn_id, binding_id=template[CARE_MARKER], now=now,
+                                            session=session):
+            return True
+    elif template.get("active") is not False:
         return True
     rows = await db.tasks.find({"template_id": template.get("id"), "status": "scheduled"},
                                {"_id": 0, "window_start": 1, "scheduled_at": 1}, session=session).to_list(None)
@@ -366,10 +373,10 @@ async def care_bound_refusals(db, *, barn_id: str, source: str, target: str,
         kept = await db.task_templates.find({"barn_id": barn_id, "feed_horse_id": target,
                                              "feed_template_id": row.get("feed_template_id")}, fields,
                                             session=session).to_list(5)
-        feeds = [await _still_feeds(db, own, now, session) for own in kept]
+        feeds = [await _still_feeds(db, barn_id, own, now, session) for own in kept]
         other_way = other_way and not any(feeds)   # of every such meal: that merge would be asked about each of them
         left = await db.task_templates.find_one({"_id": row["_id"]}, fields, session=session) or {}
-        if not left or not await _still_feeds(db, left, now, session):
+        if not left or not await _still_feeds(db, barn_id, left, now, session):
             continue
         meal = await db.feed_templates.find_one({"id": row.get("feed_template_id"), "barn_id": barn_id},
                                                 {"_id": 0, "meal": 1}, session=session) or {}

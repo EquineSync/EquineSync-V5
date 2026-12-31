@@ -1283,10 +1283,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             if moving:
                 still = await horse_merge_preview.hold_now(db, "clinical_correction_requests", target=target,
                                                            source=source, session=session)
-                # FF-08-R003: a hay instruction saved since that read too. Its save writes the horse's row, as this does.
+                # FF-08-R003: a hay instruction saved since that read too, and the notice it owes its owners. Its save
+                # writes the horse's row, as this does.
                 from core import horse_merge_same_work as same_work
-                held_now = [still] if still else await same_work.care_bound_refusals(
-                    db, barn_id=source.get("barn_id"), source=source["id"], target=target["id"], session=session)
+                held_now = [still] if still else [
+                    *await same_work.care_bound_refusals(db, barn_id=source.get("barn_id"), source=source["id"],
+                                                         target=target["id"], session=session),
+                    *await horse_merge_preview.hay_notice_owed_now(db, source.get("barn_id"), source["id"], session)]
                 if held_now:
                     raise HTTPException(409, {"code": "horse_merge_refused", "message": held_now[0]["message"],
                                               "refused": held_now})

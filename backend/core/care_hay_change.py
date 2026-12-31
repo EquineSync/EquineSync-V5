@@ -51,6 +51,7 @@ CANCEL_REASON = "replaced by a changed hay instruction"
 END_REASON = "the hay instruction ended"
 FED_REASON = "that day's hay was already given"   # core/care_hay_fed.py
 OURS = frozenset({CANCEL_REASON, END_REASON, FED_REASON})
+RECORDED = frozenset({"completed", "skipped", "in_progress"})   # the statuses only a record gives a feeding
 
 
 def off_the_plan(task: Mapping[str, Any]) -> bool:
@@ -159,7 +160,9 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
     """{"keep", "update", "cancel", "reopen"}: the existing feedings, each in one; {"create", "hold", "skip"}: the new
     version's times that need a new feeding, whose own feeding can be neither updated nor reopened, or whose day
     already has a feeding that stays or came from another day; {"bare"}: feedings among the cancelled whose first day
-    would be left with none.
+    would be left with none; {"counted"}: (feeding, where it stands) for each kept that stands for one of the new
+    version's times; {"held"}: (feeding, whether a record of it stands, whether staff had written or once recorded
+    anything on it) for each a record keeps as it is, its own or that of another given that day, from the first day on.
 
     ``wanted``: each of the new version's times, with the id a feeding planned there gets; ``passed``: the same for the
     first day's time when it has gone by, whose feeding a person may have moved to later that day. ``versions``: every
@@ -182,9 +185,13 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
 
     rows = sorted(((w1.utc(row["scheduled_at"]), row) for row in tasks), key=lambda pair: pair[0])
     at_their_time = {when for when, _ in rows}
-    out: Dict[str, List[Any]] = {k: [] for k in ("keep", "update", "cancel", "reopen", "create", "hold", "skip", "bare")}
+    out: Dict[str, List[Any]] = {k: [] for k in ("keep", "update", "cancel", "reopen", "create", "hold", "skip", "bare",
+                                                 "counted", "held")}
     cancelled, taken, fed = [], set(), set()
     for when, row in rows:
+        by_its_own = row["_id"] in live or row.get("status") in RECORDED
+        if day(when) >= day(start) and (row.get("cancel_reason") == FED_REASON or by_its_own and not unfed(row)):
+            out["held"].append((row, by_its_own, touched(row, recorded - live)))
         # The new version's time this feeding stands for: its own, or the one it was planned at before a person moved
         # it, whose id it still has, unless another feeding is at that time.
         moved_from = own.get(row["_id"])
@@ -193,13 +200,14 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
             cancelled.append((when, slot, row))
             continue
         opened = w1.utc(row["window_start"]) <= moment if row.get("window_start") else True
-        moved = own.get(row["_id"]) != when
+        moved, stays = own.get(row["_id"]) != when, slot is not None and within(when)
         if (when < start or opened or row.get("status") != "scheduled" or row["_id"] in live
-                or row.get("instruction_version_id") not in versions
-                or moved and slot is not None and within(when) and touched(row, recorded)):
+                or row.get("instruction_version_id") not in versions or moved and stays and touched(row, recorded)):
             out["keep"].append(row)
             fed.add(day(when))
-        elif slot is not None and within(when):
+            if stays:
+                out["counted"].append((row, w1.stamp(when)))
+        elif stays:
             out["update"].append(row)
             if day(when) != day(slot):   # moved here from another day: this one is not given a second
                 fed.add(day(when))
@@ -308,11 +316,17 @@ def intervals_digest(selection: Optional[Mapping[str, Any]]) -> str:
                        for i in (selection or {}).get("intervals") or []])
 
 
-def feedings_digest(plan: Mapping[str, Any]) -> str:
-    """What a plan does to each feeding: the part of it the person reads in the preview. A note added to a feeding
-    that is still changed the same way is not a difference."""
-    return w1._digest([sorted([u["how"], u["id"]] for u in plan["updates"] if u["collection"] == "tasks"),
-                       plan["occurrences"], plan["skipped"]])
+def feedings_digest(plan: Mapping[str, Any], state: Mapping[str, Any]) -> str:
+    """What a plan does to each feeding it changes, and when that feeding is: the part of it the person reads in the
+    preview. One moved since is a difference, though it is still changed the same way. A note is one only when it
+    makes the change leave a feeding a person had moved as it is.
+    ``state``: the rows the plan was built from."""
+    tasks = {t["_id"]: t for t in state["tasks"]}
+
+    def when(task):
+        return [task.get(k) and w1.stamp(w1.utc(task[k])) for k in ("scheduled_at", "window_start", "window_end")]
+    return w1._digest([sorted([u["how"], u["id"], *when(tasks[u["id"]])] for u in plan["updates"]
+                              if u["collection"] == "tasks"), plan["occurrences"], plan["skipped"]])
 
 
 def in_force(state: Mapping[str, Any], now) -> Dict[str, Any]:
@@ -472,7 +486,10 @@ def build_change_plan(*, operation: Dict[str, Any], data: HayChangeIn, state: Ma
         "unassigned": [row["_id"] for row in out["reopen"]
                        if row.get("assignee_user_id") and row["assignee_user_id"] not in state["can_act"]],
         "intervals": left + ([] if data.ends else [{"from": since, "until": until, "version_id": version_id}]),
-        "updates": [{"collection": c, "id": row["_id"], "was": digest_of(row), "how": how} for c, row, how in rows]}
+        "updates": [{"collection": c, "id": row["_id"], "was": digest_of(row), "how": how} for c, row, how in rows],
+        "counted": [{"task_id": row["id"], "scheduled_at": when} for row, when in out["counted"]],
+        "held": [{"task_id": row["id"], "recorded": recorded, "noted": noted, "scheduled_at": row["scheduled_at"],
+                  "window_start": row.get("window_start")} for row, recorded, noted in out["held"]]}
 
 
 # ---------------------------------------------------------------- the records
@@ -547,7 +564,9 @@ def change_records(plan: Dict[str, Any], digest: str, operation: Dict[str, Any],
                 "event_type": EVENT_TYPE, "task_id": row["id"], "category": EVENT_CATEGORY,
                 "subject_horse_ids": [plan["horse_id"]], "location_id": None, "actor_user_id": actor_id,
                 "occurred_at": staged_at, "payload_snapshot": {
-                    "before_version_id": row.get("instruction_version_id"), "version_id": plan["version_id"]}}))
+                    "before_version_id": row.get("instruction_version_id"), "version_id": plan["version_id"],
+                    # When it stood: nothing else says a change took one a person had moved here (care_hay_fed).
+                    "scheduled_at": w1.stamp(w1.utc(row["scheduled_at"]))}}))
     tasks, created = TaskEngine.build_w1_hay_occurrences(plan, digest, staged_at=staged_at)
     records += [("insert", "tasks", t) for t in tasks]
     records += events + [("insert", "task_events", e) for e in created]
@@ -555,7 +574,10 @@ def change_records(plan: Dict[str, Any], digest: str, operation: Dict[str, Any],
         **common, "_id": plan["proof_id"], "id": plan["proof_id"], "operation": deepcopy(operation),
         "result": w1.proof_projection(plan, digest), "task_ids": [t["id"] for t in tasks],
         "event_ids": [r[-1]["id"] for r in events] + [e["id"] for e in created], "audit_id": plan["audit_id"],
-        "updated": deepcopy(plan["updates"]), "authorization": None}))
+        # The feedings that stand for its times and that it left as they are, and those a record kept from it: nothing
+        # else says so (care_hay_fed).
+        "updated": deepcopy(plan["updates"]), "counted": deepcopy(plan["counted"]), "held": deepcopy(plan["held"]),
+        "authorization": None}))
     records.append(w1.owed_notice(plan, actor_id=actor_id, actor_name=actor_name, staged_at=staged_at))
     counts = {how: sum(u["how"] == how for u in plan["updates"]) for how in ("update", "cancel", "reopen")}
     entry = build_entry(action="care.hay_assignment.ended" if plan["ends"] else "care.hay_assignment.changed",
@@ -590,7 +612,7 @@ async def plan_for(db, *, operation: Dict[str, Any], data: HayChangeIn, session=
     state = await read_state(db, barn_id=key["barn_id"], horse_id=data.horse_id, meal_id=data.meal_id,
                              since=data.effective_from, wanted=wanted.values(), session=session)
     plan = build_change_plan(operation=operation, data=data, state=state)
-    if not previewing and feedings_digest(plan) != data.feedings_digest:
+    if not previewing and feedings_digest(plan, state) != data.feedings_digest:
         raise HayChanged("feedings_changed")
     return plan, state
 

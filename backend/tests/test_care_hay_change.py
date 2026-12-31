@@ -396,6 +396,23 @@ def test_a_moved_feeding_is_written_only_in_what_a_change_may_write():
     assert done == {seven(day): "scheduled" for day in (26, 28, 29, 30)}
 
 
+@pytest.mark.parametrize("ends", [False, True])
+def test_the_proof_says_what_a_record_kept_from_it_and_where_that_stood(ends):
+    """The 26th's has a note and was recorded ahead, where a person had moved it to; the 27th's was stood down."""
+    state = saved()
+    recorded, down = [next(t for t in state["tasks"] if t["scheduled_at"] == seven(day)) for day in (26, 27)]
+    recorded.update(scheduled_at="2026-12-26T15:00:00+00:00", window_start="2026-12-26T14:30:00+00:00", notes="Soak it")
+    down.update(status="cancelled", cancel_reason=change.FED_REASON)
+    state["live"] = state["recorded"] = {recorded["id"]}
+    _, _, records = made(state, asked(state, ends=ends))
+    [proof] = rows_of(records, policies.PROOFS)
+    assert proof["held"] == [
+        {"task_id": recorded["id"], "recorded": True, "noted": True, "scheduled_at": "2026-12-26T15:00:00+00:00",
+         "window_start": "2026-12-26T14:30:00+00:00"},
+        {"task_id": down["id"], "recorded": False, "noted": False, "scheduled_at": seven(27),
+         "window_start": down["window_start"]}]
+
+
 def test_a_change_never_cancels_todays_feeding_with_none_in_its_place():
     """Fed at 7:00 PM; at noon it is changed to 6:00 AM from today."""
     now = datetime(2026, 12, 26, 18, 0, tzinfo=timezone.utc)
@@ -602,14 +619,35 @@ def test_a_feeding_touched_after_the_plan_makes_another_plan(meanwhile):
 def test_what_is_shown_is_what_happens_to_each_feeding_and_nothing_else():
     state = saved()
     data = asked(state)
-    shown = change.feedings_digest(planned(state, data)[0])
+    shown = change.feedings_digest(planned(state, data)[0], state)
     noted = copy.deepcopy(state)
     noted["tasks"][3]["notes"] = "Soak it"   # still changed the same way, and keeps its note
-    assert change.feedings_digest(planned(noted, data)[0]) == shown
+    assert change.feedings_digest(planned(noted, data)[0], noted) == shown
     given = copy.deepcopy(state)
     given["live"].add(given["tasks"][3]["_id"])   # stays as it is now, which is not what was shown
-    assert change.feedings_digest(planned(given, data)[0]) != shown
-    assert change.feedings_digest(planned(state, asked(state, ends=True))[0]) != shown
+    assert change.feedings_digest(planned(given, data)[0], given) != shown
+    assert change.feedings_digest(planned(state, asked(state, ends=True))[0], state) != shown
+
+
+@pytest.mark.parametrize("asks", [{}, {"local_time": "08:00"}, {"ends": True}], ids=["new_hay", "new_time", "an_end"])
+def test_a_feeding_moved_within_its_day_since_it_was_shown_is_not_what_was_shown(asks):
+    """G-139. It is still changed, cancelled or ended as before, but at a time the person did not see."""
+    state = saved()
+    data = asked(state, **asks)
+
+    def shown(state):
+        return change.feedings_digest(planned(state, data)[0], state)
+    before, moved = shown(state), copy.deepcopy(state)
+    row = moved["tasks"][3]
+    row.update(scheduled_at="2026-12-28T13:00:00+00:00", window_start="2026-12-28T12:30:00+00:00")
+    assert shown(moved) == before   # the same instants, written the way a move writes them
+    row["window_start"] = "2026-12-28T12:00:00+00:00"
+    assert shown(moved) != before
+    row.update(scheduled_at="2026-12-28T23:00:00+00:00", window_start="2026-12-28T22:30:00+00:00",
+               window_end="2026-12-29T01:00:00+00:00")
+    how = {u["id"]: u["how"] for u in planned(moved, data)[0]["updates"]}
+    assert how == {u["id"]: u["how"] for u in planned(state, data)[0]["updates"]}
+    assert shown(moved) != before
 
 
 # ---------------------------------------------------------------- what a request may say
@@ -626,14 +664,16 @@ def test_a_request_that_is_not_whole_is_not_a_change(changes):
 
 # ---------------------------------------------------------------- what the owner side and a worker's record show
 
-def test_the_event_on_a_changed_feeding_carries_ids_only_and_never_reaches_the_owner_timeline():
+def test_the_event_on_a_changed_feeding_carries_ids_and_its_time_only_and_never_reaches_the_owner_timeline():
     state = saved()
     plan, _, records = made(state, asked(state))
     events = [e for e in rows_of(records, "task_events") if e["event_type"] == change.EVENT_TYPE]
     assert len(events) == 5
     for event in events:
+        [task] = [t for t in state["tasks"] if t["id"] == event["task_id"]]
         assert event["payload_snapshot"] == {"before_version_id": plan["before_version_id"],
-                                             "version_id": plan["version_id"]}
+                                             "version_id": plan["version_id"],
+                                             "scheduled_at": w1.stamp(w1.utc(task["scheduled_at"]))}
         assert event["category"] == change.EVENT_CATEGORY and event["actor_user_id"] == "lead"
     assert change.EVENT_TYPE not in task_engine.OWNER_TIMELINE_EVENT_TYPES
 
