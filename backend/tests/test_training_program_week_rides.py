@@ -121,6 +121,18 @@ def test_a_program_trainer_who_is_not_the_horses_own_trainer_gets_no_rides(clien
     assert week(client, user="manager_wk").status_code == 404
 
 
+def test_barn_management_sees_a_ride_on_a_day_it_reads_only_as_a_ride(client, two_rides):
+    """FF-13-R002 C3 (ruled 24 Dec 2026): management reads, in an app that shows days off, every day only as present."""
+    response = client.get(f"/api/horses/h1/training-week?week_of={MON}&rides=shown&days_off=shown", headers=h("manager_wk"))
+    view = ok(response)
+    found = rides_by_day(view)
+    masked = [{"kind": "ride_entry", "duration_min": None, "counts_toward_review": True}]
+    assert found["2026-11-03"] == masked and found["2026-11-05"] == masked
+    for ride_id in two_rides:
+        assert ride_id not in response.text
+    assert view["limits"][1] == program_week.RIDES_SHOWN
+
+
 def test_a_ride_on_a_day_no_program_runs_is_left_out(client, two_rides, rides_db):
     rides_db.training_enrollments.update_many({"horse_id": "h1"}, {"$set": {"effective_from": "2026-11-04"}})
     found = rides_by_day(ok(week(client)))
@@ -151,4 +163,7 @@ def test_an_older_app_gets_the_week_as_before_and_the_switch_hides_rides(client,
     monkeypatch.setenv("AI_FEATURES", "")
     off = ok(week(client))
     assert all(not found for found in rides_by_day(off).values())
-    assert off["limits"] == program_week.LIMITS and "Owner rides are not recorded" in off["limits"][1]
+    assert off["limits"][1] == program_week.LIMITS[1] and "Owner rides are not recorded" in off["limits"][1]
+    # FF-13-R002 C3: this read asks for no days off, so it is told they are not shown here (not that none are recorded).
+    assert off["limits"][2] == program_week.DAYS_OFF_NOT_IN_THIS_APP
+    assert [off["limits"][0], off["limits"][3]] == [program_week.LIMITS[0], program_week.LIMITS[3]]

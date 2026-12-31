@@ -82,6 +82,11 @@ async def _acting_owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], ba
     return not await stopped_as_a_minor(db, user, barn_id)
 
 
+async def acting_owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
+    """The same owner side, for another module that counts it as turnout does (FF-13-R002 C3: who plans a day off)."""
+    return await _acting_owner_side(db, user, horse, barn_id)
+
+
 async def owner_side_recipients(db, barn_id: str, horse: Dict[str, Any]) -> List[str]:
     """Who hears about the horse: the people named on it or on its owner records; a minor's verified guardians
     instead of the minor."""

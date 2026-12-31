@@ -282,7 +282,7 @@ test("a failed background week refresh hides stale review and preserves the othe
   const slotOne = button(`View work record for ${monday}, slot 1`).closest("li");
   expect(within(slotOne).queryByText("exception")).toBeVisible();
   expect(screen.queryByLabelText("Exception reason")).toHaveValue(draftB);
-  expect(api.get.mock.calls.slice(priorReads)).toContainEqual([weekPath, { ...scope.requestConfig, params: { week_of: monday, rides: "shown" } }]);
+  expect(api.get.mock.calls.slice(priorReads)).toContainEqual([weekPath, { ...scope.requestConfig, params: { week_of: monday, rides: "shown", days_off: "shown" } }]);
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
