@@ -1,0 +1,136 @@
+{
+  "head": "6ae4023ecf521dfc4604ec61b38e7c156fa4bc78",
+  "controls": [
+    {
+      "id": "C1-a-real-fault",
+      "what": "control: a real fault (15's)",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "{\"barn_id\": barn_id, \"task_id\": {\"$in\": ids}, \"voided\": {\"$ne\": True}},",
+      "new": "{\"barn_id\": barn_id, \"task_id\": {\"$in\": ids}},",
+      "test": "voided",
+      "expect": "caught"
+    },
+    {
+      "id": "C2-comment-only",
+      "what": "control: a comment",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "# Corrections are refused where another writer owns the record or a side\n",
+      "new": "# Corrections are refused where another writer owns the record, or a side\n",
+      "test": "issue",
+      "expect": "passed"
+    },
+    {
+      "id": "C3-an-import-that-exists",
+      "what": "control: an import that exists",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "import logging\n",
+      "new": "import logging\nimport json as _kit_unused  # noqa: F401\n",
+      "test": "issue",
+      "expect": "passed"
+    },
+    {
+      "id": "C4-a-broken-import",
+      "what": "control: an import that does not exist",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "import logging\n",
+      "new": "import logging\nimport equinesync_no_such_module_for_the_kit  # noqa: F401\n",
+      "test": "issue",
+      "expect": "not run"
+    },
+    {
+      "id": "C5-a-syntax-break",
+      "what": "control: a syntax break",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "import logging\n",
+      "new": "import logging\ndef broken(:\n",
+      "test": "issue",
+      "expect": "not run"
+    }
+  ],
+  "faults": [
+    {
+      "id": "F15-voided-rows-read",
+      "what": "the read takes voided rows too",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "{\"barn_id\": barn_id, \"task_id\": {\"$in\": ids}, \"voided\": {\"$ne\": True}},",
+      "new": "{\"barn_id\": barn_id, \"task_id\": {\"$in\": ids}},",
+      "test": "voided"
+    },
+    {
+      "id": "F16-every-barns-rows",
+      "what": "the read takes every barn's rows",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "{\"barn_id\": barn_id, \"task_id\": {\"$in\": ids}, \"voided\": {\"$ne\": True}},",
+      "new": "{\"task_id\": {\"$in\": ids}, \"voided\": {\"$ne\": True}},",
+      "test": "barn"
+    },
+    {
+      "id": "F17-last-closing-wins",
+      "what": "the last live closing row wins",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "closing.setdefault(row[\"task_id\"], row)",
+      "new": "closing[row[\"task_id\"]] = row",
+      "test": "first"
+    },
+    {
+      "id": "F18-progress-also-closes",
+      "what": "a progress row also counts as closing",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "        else:\n            closing.setdefault(row[\"task_id\"], row)",
+      "new": "        if True:\n            closing.setdefault(row[\"task_id\"], row)",
+      "test": "partial"
+    },
+    {
+      "id": "F19-any-outcome-passed-on",
+      "what": "any stored outcome is passed on",
+      "file": "backend/core/care_task_outcomes.py",
+      "old": "        if row.get(\"outcome\") not in OUTCOMES:\n            continue\n",
+      "new": "",
+      "test": "unknown"
+    },
+    {
+      "id": "F20-today-never-decorates",
+      "what": "Today's read never decorates",
+      "file": "backend/task_engine.py",
+      "old": "await care_task_outcomes.decorate_recorded(db, barn_id, items + overdue_prior, user,\n                                                   is_lead=barn_scope.is_barn_lead(user))",
+      "new": "pass",
+      "test": "issue"
+    }
+  ],
+  "tests": {
+    "voided": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_recorded_outcomes.py",
+      "name": "test_a_voided_record_never_speaks_for_the_one_recorded_after_it"
+    },
+    "barn": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_recorded_outcomes.py",
+      "name": "test_another_barns_record_is_never_read"
+    },
+    "first": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_recorded_outcomes.py",
+      "name": "test_two_live_closing_records_read_as_the_first_received"
+    },
+    "partial": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_recorded_outcomes.py",
+      "name": "test_a_later_partial_never_hides_the_outcome_that_closed_the_task"
+    },
+    "unknown": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_recorded_outcomes.py",
+      "name": "test_an_unknown_stored_outcome_is_never_passed_on"
+    },
+    "issue": {
+      "runner": "pytest",
+      "file": "backend/tests/test_today_recorded_outcomes.py",
+      "name": "test_an_issue_reads_as_an_issue_never_as_complete"
+    }
+  },
+  "pytest_files": [
+    "backend/tests/test_today_recorded_outcomes.py"
+  ],
+  "jest_files": []
+}
