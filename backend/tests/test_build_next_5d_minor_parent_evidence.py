@@ -69,6 +69,12 @@ def test_bn5d_student_safety_launch_decision_matrix():
     assert under_13_login["reason_code"] == "student_login_not_allowed"
 
 
+# A link that stands: this barn's, active, granting COMMUNICATION and restricting nothing (G-153: the gate counts
+# only a guardian whose own link stands).
+_STANDING_LINK = {"barn_id": "barn_a", "student_profile_id": "student_minor", "guardian_user_id": "guardian_1",
+                  "status": GUARDIAN_LINK_ACTIVE, "authority_scopes": ["COMMUNICATION"]}
+
+
 def test_bn5d_communication_guard_launch_decision_matrix():
     legacy = minor_communication_gate(
         actor_user=_actor(),
@@ -80,7 +86,7 @@ def test_bn5d_communication_guard_launch_decision_matrix():
         actor_user=_actor(),
         message={"student_profile_id": "student_minor", "to_user_id": "student_user"},
         students=[{"id": "student_minor", "barn_id": "barn_a", "minor_status": MINOR_STATUS_MINOR_13_TO_17}],
-        guardian_links=[{"student_profile_id": "student_minor", "guardian_user_id": "guardian_1", "status": GUARDIAN_LINK_ACTIVE}],
+        guardian_links=[dict(_STANDING_LINK)],
     )
     allowed = minor_communication_gate(
         actor_user=_actor(),
@@ -90,19 +96,19 @@ def test_bn5d_communication_guard_launch_decision_matrix():
             "guardian_user_ids": ["guardian_1"],
         },
         students=[{"id": "student_minor", "barn_id": "barn_a", "minor_status": MINOR_STATUS_MINOR_13_TO_17}],
-        guardian_links=[{"student_profile_id": "student_minor", "guardian_user_id": "guardian_1", "status": GUARDIAN_LINK_ACTIVE}],
+        guardian_links=[dict(_STANDING_LINK)],
     )
     staff_only = minor_communication_gate(
         actor_user=_actor(),
         message={"student_profile_id": "student_minor", "participant_user_ids": ["staff_2"]},
         students=[{"id": "student_minor", "barn_id": "barn_a", "minor_status": MINOR_STATUS_MINOR_13_TO_17}],
-        guardian_links=[{"student_profile_id": "student_minor", "guardian_user_id": "guardian_1", "status": GUARDIAN_LINK_ACTIVE}],
+        guardian_links=[dict(_STANDING_LINK)],
     )
     removal = minor_communication_gate(
         actor_user=_actor(),
         message={"guardian_user_ids": ["guardian_1"], "remove_user_id": "guardian_1"},
         students=[{"id": "student_minor", "barn_id": "barn_a", "minor_status": MINOR_STATUS_MINOR_13_TO_17}],
-        guardian_links=[{"student_profile_id": "student_minor", "guardian_user_id": "guardian_1", "status": GUARDIAN_LINK_ACTIVE}],
+        guardian_links=[dict(_STANDING_LINK)],
         participants=["student_user", "guardian_1"],
         action=ACTION_REMOVE_PARTICIPANT,
     )

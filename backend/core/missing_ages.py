@@ -171,7 +171,7 @@ async def _guardian_profile_ids(db, user_id: str) -> List[str]:
 async def ages_to_record(db, barn_id: Optional[str], user: Dict[str, Any]) -> Dict[str, Any]:
     """What this viewer is asked to record: the barn's rider accounts with no age (management and trainers),
     and the students they are guardian of with no age. Names only, no dates."""
-    from core.minor_communication import resolve_minor_recipients
+    from core.minor_communication import guardians_as_recorded, resolve_minor_recipients
     items: List[Dict[str, Any]] = []
     seen = set()
     manages: Dict[str, bool] = {}
@@ -188,7 +188,9 @@ async def ages_to_record(db, barn_id: Optional[str], user: Dict[str, Any]) -> Di
     if barn_id and await _manages_riders(db, barn_id, user):
         rider_ids = await _barn_rider_ids(db, barn_id)
         for start in range(0, len(rider_ids), 100):
-            for item in await resolve_minor_recipients(db, barn_id=barn_id, user_ids=rider_ids[start:start + 100]):
+            with guardians_as_recorded():   # "no guardian linked" states a fact about the record, as recorded
+                found = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=rider_ids[start:start + 100])
+            for item in found:
                 if str(item.get("minor_status") or "") != MINOR_STATUS_UNKNOWN:
                     continue
                 row = await db.users.find_one({"id": item["user_id"]}, {"_id": 0})

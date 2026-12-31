@@ -106,7 +106,7 @@ async def owner_side_basis(db, user: Dict[str, Any], horse: Dict[str, Any], barn
 
     "owner": named on the horse as its owner. "guardian": a verified guardian of a minor who owns it, or of an adult
     owner whose link was kept past 18 (_minor_owners), through a guardian link that still stands
-    (core.minor_safety.guardian_link_stands: active, not expired, suspended, disputed or restricted, carrying authority,
+    (core.minor_safety.guardian_rows_stand: active, not expired, suspended, disputed or restricted, carrying authority,
     barn-proven). A guardian named on the horse record alone is not
     enough (founder B7-5), and any link that is not fully valid fails closed, for reads and acts alike (lead, 1 Nov
     2026). With ``guardian_scope`` (an acting caller's minor_safety authority scope) the link must grant it.
@@ -133,9 +133,9 @@ async def owner_side_basis(db, user: Dict[str, Any], horse: Dict[str, Any], barn
     allowed = {n for n in named if n and (n not in minor_records or uid in person_of.get(n, set()))}
     if linked & allowed:
         return OWNER_SIDE_RECORD
-    # A minor owner's guardians are those the message path resolves (an active guardian link, a current account,
+    # A minor owner's guardians are those the guardian list resolves with no scope (a standing link, a current account,
     # not withheld); never an account or paying link (founder B7-5, as core/provider_dormancy.py). Each must also
-    # hold a link that still stands.
+    # hold a link that stands for the scope this check asks.
     if await _guardian_among(db, uid, await _wards_who_count(db, guarded, barn_id), guardian_scope):
         return OWNER_SIDE_GUARDIAN
     return None
@@ -305,42 +305,16 @@ async def guardian_stands_for_minor(db, uid: str, minor: Dict[str, Any], scope: 
     student = await db[minor_safety.STUDENT_PROFILE_COLLECTION].find_one({"id": student_id}, {"_id": 0})
     if not student:
         return False
-    links = await db[minor_safety.GUARDIAN_LINK_COLLECTION].find(
-        {"student_profile_id": student_id, "guardian_user_id": uid}, {"_id": 0}).to_list(_LINK_ROWS_CAP + 1)
-    # Fail closed per guardian and student (lead, 1 Nov 2026, from HLC's review): a live row that is suspended,
-    # disputed, restricted or in a status not known here outweighs any clean duplicate, so a clean row cannot carry a
-    # guardian past it. More rows than can be read is refused rather than judged on some of them. A row that has
-    # lapsed (revoked, expired) or is still pending does not block a later valid link, whatever markers it kept.
-    if len(links) > _LINK_ROWS_CAP or any(_link_blocks(link) for link in links):
-        return False
-    return any(minor_safety.guardian_link_stands(link, student=student, required_scope=scope) for link in links)
-
-
-_LINK_ROWS_CAP = 50
-
-
-_LAPSED_OR_PENDING = {"revoked", "expired", "pending"}
-_KNOWN_LINK_STATUSES = _LAPSED_OR_PENDING | {"active"}
+    # Fail closed per guardian and student: minor_safety.guardian_rows_stand, the rule the message resolver uses.
+    rows = await minor_safety.load_guardian_rows_for_student(db, student_profile_id=student_id, guardian_user_ids=[uid])
+    return minor_safety.guardian_rows_stand(rows, student=student, required_scope=scope)
 
 
 def _link_blocks(link: Dict[str, Any]) -> bool:
-    """A guardian link row that refuses the pair: suspended, disputed or restricted (by status or marker), or in a
-    status not known here. Only a row whose status is revoked, expired or pending has lapsed and never blocks: staff
-    may revoke a disputed link and link the guardian again, and the old row keeps its markers. A suspension or
-    dispute is a safety signal about the guardian, so it blocks even once the row's expiry date has passed (lead,
-    2 Nov 2026); a clean row past its date blocks nothing (guardian_link_stands refuses that row itself)."""
+    """A guardian link row that refuses the pair (minor_safety.guardian_link_row_blocks; read by
+    core/service_request_deletion.py)."""
     from core import minor_safety
-    status = str(link.get("status") or "").strip().lower()
-    if status in _LAPSED_OR_PENDING:
-        return False
-    if status not in _KNOWN_LINK_STATUSES:
-        return True
-    try:
-        restricted = bool(minor_safety._clean_scope_set(link.get("restricted_scopes"))
-                          or minor_safety._clean_id_list(link.get("restricted_workflows")))
-    except (TypeError, ValueError, AttributeError):
-        restricted = True
-    return bool(link.get("suspended_at")) or bool(link.get("suspended")) or bool(link.get("disputed")) or restricted
+    return minor_safety.guardian_link_row_blocks(link)
 
 
 async def _minor_owners(db, horse: Dict[str, Any], barn_id: str, *, adults: bool = True
@@ -374,7 +348,9 @@ async def _minor_owners(db, horse: Dict[str, Any], barn_id: str, *, adults: bool
                            *(rec.get("user_ids") or [])) if isinstance(v, str) and v}
         person_of[rec.get("id")] = own
         people.update(own)
-    minors = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=sorted(people))
+    from core.minor_communication import guardians_judged_by_the_caller
+    with guardians_judged_by_the_caller():   # each caller judges every guardian with its own scope
+        minors = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=sorted(people))
     minor_ids = {m.get("user_id") for m in minors}
     minor_records = {rid for rid, own in person_of.items() if own & minor_ids}
     wards = list(minors)
