@@ -162,6 +162,11 @@ def test_preview_refused_before_financial_records(monkeypatch, enabled, age, sta
     switch(monkeypatch, enabled)
     response, db = call(PATH + "/preview", age=age, forbid_finance=True)
     assert response.status_code == status
+    if not enabled:
+        assert response.json()["detail"] == {
+            "code": "accounting_mapping_unavailable",
+            "message": "Accounting mappings are unavailable. Refresh before exporting.",
+        }
     assert db.writes == []
 
 

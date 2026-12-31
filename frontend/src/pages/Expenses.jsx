@@ -164,7 +164,8 @@ function ScopedExpenses() {
     } catch (error) {
       if (!current() || sequence !== request.current) return;
       const detail = error.response?.data?.detail;
-      if (error.response?.status === 409 && detail?.code === "accounting_mapping_unavailable") {
+      const unavailableStatus = needsPreview ? 404 : 409;
+      if (error.response?.status === unavailableStatus && detail?.code === "accounting_mapping_unavailable") {
         setMappingPreview(null);
         setMappingRefreshRequired(true);
         return;

@@ -293,6 +293,12 @@ class CalendarExportIn(BaseModel):
     sources: List[str] = Field(default_factory=list)
 
 
+QUICKBOOKS_MAPPING_UNAVAILABLE = {
+    "code": "accounting_mapping_unavailable",
+    "message": "Accounting mappings are unavailable. Refresh before exporting.",
+}
+
+
 class QuickBooksMappingPreview(BaseModel):
     mapping_version: str
     mapping_preview: List[Dict[str, str]]
@@ -3241,7 +3247,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         from core.financial_report_projection import require_financial_read
         require_financial_read(user)
         if not _export_provenance_on():
-            raise HTTPException(404, "Accounting mapping preview is unavailable.")
+            raise HTTPException(404, detail=QUICKBOOKS_MAPPING_UNAVAILABLE)
         manifest = await quickbooks_manifest(QuickBooksExportIn(), user, provenance_on=True)
         return QuickBooksMappingPreview.from_manifest(manifest)
 
@@ -3254,10 +3260,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         require_financial_read(user)
         provenance_on = _export_provenance_on()
         if body.reviewed_mapping is not None and not provenance_on:
-            raise HTTPException(409, detail={
-                "code": "accounting_mapping_unavailable",
-                "message": "Accounting mappings are unavailable. Refresh before exporting.",
-            })
+            raise HTTPException(409, detail=QUICKBOOKS_MAPPING_UNAVAILABLE)
         manifest = await quickbooks_manifest(body, user, provenance_on=provenance_on)
         # Omission is the existing API contract. Explicit null comes from an
         # Expenses page that has no preview to confirm yet.

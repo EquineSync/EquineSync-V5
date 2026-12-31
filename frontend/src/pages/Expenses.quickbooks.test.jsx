@@ -350,3 +350,39 @@ test("CSV keeps the exact legacy numeric expense ID through the browser response
   const blob = URL.createObjectURL.mock.calls[0][0];
   expect(await readCsvBlob(blob)).toBe('source,transaction_id\n"expense","9007199254740993"\n"expense","7.0"');
 });
+
+test("a transient mapping read can retry and a disabled preview requires Refresh before export", async () => {
+  let previewEnabled = true;
+  const readPreview = jest.fn()
+    .mockRejectedValueOnce({response: {status: 503}})
+    .mockRejectedValueOnce({response: {status: 404, data: {detail: {
+      code: "accounting_mapping_unavailable",
+      message: "Accounting mappings are unavailable. Refresh before exporting.",
+    }}}});
+  api.get.mockImplementation(async (path) => {
+    if (path === "/feature-modules/expenses") return {data: {records: [], export_preview_enabled: previewEnabled}};
+    return readPreview();
+  });
+  api.post.mockResolvedValue({data: {filename: "synthetic.csv", row_count: 0, columns: [], rows: []}});
+  render(<MemoryRouter><Expenses /></MemoryRouter>);
+  const review = await screen.findByRole("button", {name: "Review mappings"});
+  fireEvent.click(review);
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not load accounting mappings."));
+  expect(review).toBeEnabled();
+  fireEvent.click(review);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Refresh before exporting.");
+  expect(review).toBeDisabled();
+  expect(readPreview).toHaveBeenCalledTimes(2);
+  expect(api.post).not.toHaveBeenCalled();
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+
+  previewEnabled = false;
+  fireEvent.click(screen.getByRole("button", {name: "Refresh"}));
+  const exportButton = await screen.findByRole("button", {name: "Export CSV"});
+  await waitFor(() => expect(exportButton).toBeEnabled());
+  fireEvent.click(exportButton);
+  expect(await screen.findByTestId("quickbooks-export-manifest")).toBeVisible();
+  expect(api.post.mock.calls[0][1].reviewed_mapping).toBeNull();
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+});
