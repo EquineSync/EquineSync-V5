@@ -187,3 +187,35 @@ test("an acknowledged partial feed correction targets its saved record and leave
   expect(onIssueCorrected).not.toHaveBeenCalled();
   expect(screen.getByTestId("task-row-feed-b").innerHTML).toBe(issueBefore);
 });
+
+test("refreshing the same feed with new progress clears the old correction before first save", async () => {
+  const onCorrected = jest.fn();
+  const row = id => <TaskCard
+    task={gate(recorded({ completion_id: id, outcome: "partial" }),
+      { id: "feed", category: "feed", status: "in_progress" })}
+    horses={{}} onComplete={jest.fn()} onSkip={jest.fn()} syncStateForTask={() => null} onCorrected={onCorrected} />;
+  const { rerender } = render(row("progress-A"));
+  const edit = async reason => {
+    fireEvent.click(screen.getByTestId("correct-btn-feed"));
+    await act(async () => {});
+    fireEvent.click(screen.getByTestId("task-correct-choice-skipped-feed"));
+    fireEvent.change(screen.getByTestId("task-correct-reason-feed"), { target: { value: reason } });
+  };
+  await edit("A was skipped");
+  rerender(row("progress-A"));
+  expect(screen.getByTestId("task-correct-reason-feed")).toHaveValue("A was skipped");
+  rerender(row("progress-B"));
+  const staleSave = screen.queryByTestId("task-correct-record-feed");
+  if (staleSave) await act(async () => { fireEvent.click(staleSave); });
+  expect(api.post).not.toHaveBeenCalled();
+  expect(onCorrected).not.toHaveBeenCalled();
+  expect(staleSave).toBeNull();
+  await edit("B was skipped");
+  fireEvent.click(screen.getByTestId("task-correct-record-feed"));
+  await waitFor(() => expect(onCorrected).toHaveBeenCalledTimes(1));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith("/tasks/feed/outcome-corrections", {
+    client_correction_id: expect.stringMatching(/^fix-/), completion_id: "progress-B",
+    reason: "B was skipped", outcome: "skipped",
+  });
+});
