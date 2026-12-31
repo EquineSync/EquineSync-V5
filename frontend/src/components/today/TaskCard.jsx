@@ -3,7 +3,7 @@ import { InstructionReviewNotices } from "../InstructionReviewNotice";
 import usePrivateAttachments from "../../hooks/usePrivateAttachments";
 import CareEditorStatus from "../CareEditorStatus";
 import React, { useCallback, useRef, useState } from "react";
-import { Check, X, AlertTriangle, Clock, CheckCircle2, Paperclip } from "lucide-react";
+import { Check, X, AlertTriangle, Clock, CheckCircle2, Paperclip, MoreHorizontal } from "lucide-react";
 import { barnTaskTime } from "../../lib/barnTime";
 import { Link, useInRouterContext } from "react-router-dom";
 import { CATEGORY_META } from "../../lib/todayMeta";
@@ -12,6 +12,8 @@ import FeedTaskInstructions from "../FeedTaskInstructions";
 import useFeedInstructionReview from "../../hooks/useFeedInstructionReview";
 import { limitLines, observationPayload } from "../../lib/rehabLimits";
 import RehabObservationForm, { emptyObservation } from "../RehabObservationForm";
+import TaskOutcomeForm, { emptyChoice, outcomeReady } from "./TaskOutcomeForm";
+import { PARTLY_DONE_SO_FAR, completes, otherOutcomesFor, outcomesFor, reasonOf, recordedWords, skips } from "../../lib/taskOutcomes";
 
 /**
  * TaskCard — swipe right/left on touch, button on desktop. Bulk-select
@@ -30,6 +32,7 @@ function InstructionsLink({ horseId, label }) {
 const TaskCard = ({
   task, horses, onComplete, onSkip, onSelectToggle,
   selected, bulkMode, syncStateForTask, onFeedReviewChange, instructionReviews, timezone, localDate,
+  bulkChoice, onBulkChoice,
 }) => {
   const meta = CATEGORY_META[task.category] || CATEGORY_META.custom;
   const Icon = meta.icon;
@@ -46,6 +49,8 @@ const TaskCard = ({
   const limits = limitLines(task.current_limits, horses);
   const observes = task.category === "rehab" && Boolean(task.current_limits);
   const [observing, setObserving] = useState(null);
+  // FF-21-R004: another outcome than Done, chosen by the worker with its reason (null while closed).
+  const [picking, setPicking] = useState(null);
   const startRef = useRef({ x: 0, t: 0, active: false });
   const completed = task.status === "completed" || task.status === "skipped";
   const feedReview = useFeedInstructionReview(task);
@@ -71,25 +76,42 @@ const TaskCard = ({
     finally { selectionGate.current = false; }
   };
   const completeWithEvidence = async (extra = {}) => {
-    if (selectionGate.current || files.busy || editor.locked) return;
-    const instructionsCurrent = feedReview.capture();
-    if (!instructionsCurrent()) return;
+    if (selectionGate.current || files.busy || editor.locked) return false;
+    // Only an outcome that says the care was done waits for the feed instructions to be read (C65's rule too).
+    const instructionsCurrent = completes(extra.outcome || "done") ? feedReview.capture() : () => true;
+    if (!instructionsCurrent()) return false;
     const current = editor.capture();
     try {
       const references = [];
       for (const file of evidence) references.push(await files.reference(file.attachment_id, "task_evidence", task.id));
-      if (!current() || !instructionsCurrent()) return;
+      if (!current() || !instructionsCurrent()) return false;
       if (evidence.length) await editor.recovery.flush();
-      if (!current() || !instructionsCurrent()) return;
+      if (!current() || !instructionsCurrent()) return false;
       const queued = await onComplete(task, { evidence_attachments: references, ...extra });
-      if (queued && current()) setObserving(null);
+      if (queued && current()) { setObserving(null); setPicking(null); }
       if (queued && current() && evidence.length) { await editor.recovery.complete(); setEvidence([]); }
-    } catch (error) { if (current()) setAttachmentError(error.message || "Evidence could not be preserved. The task was not submitted."); }
+      return queued;
+    } catch (error) { if (current()) setAttachmentError(error.message || "Evidence could not be preserved. The task was not submitted."); return false; }
   };
 
   // While the form is open another tap or swipe never clears what was typed.
   const startComplete = () => (observes ? (observing || setObserving(emptyObservation())) : completeWithEvidence());
   const recordObserved = () => completeWithEvidence({ payload_actual: observationPayload(task.current_limits, observing) });
+  // The picker opens empty from its button, and at Not Done from a swipe left: never at Done (C5). While it is open,
+  // another tap or swipe keeps what was typed.
+  const openPicker = (outcome = "") => setPicking((open) => open || emptyChoice(outcome));
+  const recordPicked = async () => {
+    const choice = picking;
+    if (!choice || !outcomeReady(task, choice, observes)) return;
+    const reason = reasonOf(choice);
+    if (skips(choice.outcome)) {
+      if (await onSkip(task, { refused: choice.outcome === "refused", reason })) setPicking(null);
+      return;
+    }
+    const observed = observes && choice.outcome === "partial"
+      ? observationPayload(task.current_limits, { minutes: choice.minutes, surface: choice.surface, notes: "" }) : {};
+    await completeWithEvidence({ outcome: choice.outcome, payload_actual: { ...observed, reason } });
+  };
 
   const onTouchStart = (e) => {
     if (completed || bulkMode) return;
@@ -111,7 +133,7 @@ const TaskCard = ({
       setTimeout(() => { setDx(0); startComplete(); }, 180);
     } else if (dx < -70) {
       setDx(-120);
-      setTimeout(() => { setDx(0); onSkip(task); }, 180);
+      setTimeout(() => { setDx(0); openPicker("skipped"); }, 180);
     } else {
       setDx(0);
     }
@@ -132,7 +154,7 @@ const TaskCard = ({
       {dx < -4 && (
         <div className="absolute inset-y-0 left-0 right-0 rounded-2xl bg-equine-clay/15 flex items-center justify-end pr-5 pointer-events-none"
              style={{ opacity: swipeOpacity }}>
-          <span className="mr-2 text-sm text-equine-clay font-medium tracking-wide">Skip</span>
+          <span className="mr-2 text-sm text-equine-clay font-medium tracking-wide">Not Done</span>
           <X strokeWidth={2} className="w-5 h-5 text-equine-clay" />
         </div>
       )}
@@ -188,9 +210,12 @@ const TaskCard = ({
           <div className="ml-auto flex items-center gap-1.5 flex-shrink-0">
             {sync && <SyncDot state={sync} />}
             {completed ? (
-              <span className={`inline-flex items-center gap-1.5 text-sm ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-ink"}`}>
-                {task.status === "skipped" ? <X aria-hidden="true" className="w-5 h-5" /> : <CheckCircle2 aria-hidden="true" className="w-5 h-5" />}
-                <span>{task.status === "skipped" ? "Not completed" : "Recorded complete"}</span>
+              <span className={`inline-flex items-center gap-1.5 text-sm ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-ink"}`}
+                data-testid={`task-recorded-${task.id}`}>
+                {task.status === "skipped" ? <X aria-hidden="true" className="w-5 h-5" />
+                  : task.recorded_outcome === "issue" ? <AlertTriangle aria-hidden="true" className="w-5 h-5" />
+                    : <CheckCircle2 aria-hidden="true" className="w-5 h-5" />}
+                <span>{recordedWords(task)}</span>
               </span>
             ) : !bulkMode ? (
               <>
@@ -211,12 +236,15 @@ const TaskCard = ({
                   />
                 </label>
                 <button
-                  onClick={() => onSkip(task)}
-                  data-testid={`skip-btn-${task.id}`}
-                  className="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-xl text-equine-clay hover:bg-equine-clay/10 transition-colors"
-                  aria-label="Skip task"
+                  type="button"
+                  onClick={() => (picking ? setPicking(null) : openPicker())}
+                  data-testid={`other-outcome-btn-${task.id}`}
+                  className="inline-flex items-center justify-center w-11 h-11 rounded-xl text-equine-inkMuted hover:bg-equine-lilac/10 transition-colors"
+                  aria-label="Other outcome"
+                  aria-expanded={Boolean(picking)}
+                  title="Other Outcome"
                 >
-                  <X className="w-4 h-4" strokeWidth={2} />
+                  <MoreHorizontal className="w-5 h-5" strokeWidth={2} />
                 </button>
                 <button
                   onClick={startComplete}
@@ -240,6 +268,21 @@ const TaskCard = ({
         {!completed && !bulkMode && observing && (
           <RehabObservationForm value={observing} onChange={setObserving} onRecord={recordObserved} onCancel={() => setObserving(null)}
             disabled={files.busy || editor.locked || !feedReview.ready} testPrefix="task-observe" taskId={task.id} className="mt-2 ml-[54px]" />
+        )}
+        {!completed && !bulkMode && picking && (
+          <TaskOutcomeForm task={task} choices={otherOutcomesFor(task)} value={picking} onChange={setPicking}
+            onRecord={recordPicked} onCancel={() => setPicking(null)} observes={observes}
+            disabled={files.busy || editor.locked || (completes(picking.outcome) && !feedReview.ready)}
+            testPrefix="task-outcome" className="mt-2 ml-[54px]" />
+        )}
+        {/* FF-21-R005: in bulk mode each selected row says its own outcome before anything is sent. */}
+        {!completed && bulkMode && selected && onBulkChoice && (
+          <TaskOutcomeForm task={task} choices={outcomesFor(task)} value={bulkChoice || emptyChoice()}
+            onChange={(choice) => onBulkChoice(task.id, choice)} observes={false}
+            testPrefix="bulk-outcome" className="mt-2 ml-[38px]" />
+        )}
+        {!completed && task.status === "in_progress" && task.recorded_outcome === "partial" && (
+          <div className="mt-1 ml-[54px] text-sm text-equine-inkMuted" data-testid={`task-partly-done-${task.id}`}>{PARTLY_DONE_SO_FAR}</div>
         )}
         {!completed && <InstructionReviewNotices task={task} horses={horses} reviews={instructionReviews} />}
         {/* FF-08-R009: the horse's current care plan, one tap from the task. */}

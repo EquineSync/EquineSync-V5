@@ -21,12 +21,27 @@ let feedRead;
 beforeEach(()=>{jest.clearAllMocks();sessionStorage.clear();feedRead=()=>Promise.reject({response:{status:404}});api.get.mockImplementation(path=>path==='/tasks/today'?Promise.resolve({data:{groups:{due_now:tasks},counts:{}}}):path==='/horses'?Promise.resolve({data:[{id:'horse',name:'Juniper'}]}):feedRead());});
 test('selected unreviewed feed keeps bulk confirmation disabled; current successful review permits exactly one unchanged bulk handoff',async()=>{
  await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });await screen.findByRole('alert');fireEvent.click(screen.getByTestId('bulk-mode-toggle'));fireEvent.click(screen.getByTestId('group-due_now-select-all'));
+ ['feed','custom'].forEach(id=>fireEvent.click(screen.getByTestId(`bulk-outcome-choice-done-${id}`)));
  const confirm=screen.getByTestId('bulk-complete-confirm');expect(confirm).toBeDisabled();fireEvent.click(confirm);expect(enqueueBulkComplete).not.toHaveBeenCalled();
  feedRead=()=>Promise.resolve(valid);fireEvent.click(screen.getByRole('button',{name:'Refresh feed instructions'}));await screen.findByText('Current instruction');expect(confirm).toBeDisabled();
  fireEvent.click(screen.getByRole('button',{name:'I reviewed the current feed instructions'}));expect(confirm).toBeEnabled();
  let pending;feedRead=()=>new Promise(resolve=>{pending=resolve;});fireEvent.click(screen.getByRole('button',{name:'Refresh feed instructions'}));expect(confirm).toBeDisabled();fireEvent.click(confirm);expect(enqueueBulkComplete).not.toHaveBeenCalled();
  await act(async()=>pending(valid));expect(confirm).toBeDisabled();fireEvent.click(screen.getByRole('button',{name:'I reviewed the current feed instructions'}));fireEvent.click(confirm);
- await waitFor(()=>expect(enqueueBulkComplete).toHaveBeenCalledTimes(1));expect(enqueueBulkComplete).toHaveBeenCalledWith(['feed','custom'],{shared_note:'Bulk completed via Today view',turnout_task_ids:[]});
+ await waitFor(()=>expect(enqueueBulkComplete).toHaveBeenCalledTimes(1));expect(enqueueBulkComplete).toHaveBeenCalledWith([{task_id:'feed',outcome:'done',reason:''},{task_id:'custom',outcome:'done',reason:''}],{shared_note:'Recorded in bulk on Today',turnout_task_ids:[]});
+});
+test('FF-21-R005: Record All waits for every selected row to have an outcome, and a feed not given needs no review',async()=>{
+ await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });await screen.findByRole('alert');fireEvent.click(screen.getByTestId('bulk-mode-toggle'));fireEvent.click(screen.getByTestId('group-due_now-select-all'));
+ const confirm=screen.getByTestId('bulk-complete-confirm');expect(confirm).toHaveTextContent('Record All');expect(confirm).toBeDisabled();
+ expect(screen.getByTestId('bulk-unchosen')).toHaveTextContent('2 still need an outcome');
+ // Nothing is preset: no row starts at Done (C5).
+ ['feed','custom'].forEach(id=>expect(screen.getByTestId(`bulk-outcome-choice-done-${id}`)).not.toBeChecked());
+ fireEvent.click(screen.getByTestId('bulk-outcome-choice-done-custom'));expect(screen.getByTestId('bulk-unchosen')).toHaveTextContent('1 still needs an outcome');
+ fireEvent.click(screen.getByTestId('bulk-outcome-choice-skipped-feed'));expect(confirm).toBeDisabled();
+ fireEvent.change(screen.getByTestId('bulk-outcome-reason-feed'),{target:{value:'   '}});expect(confirm).toBeDisabled();
+ fireEvent.change(screen.getByTestId('bulk-outcome-reason-feed'),{target:{value:' Out on a ride '}});
+ expect(screen.queryByTestId('bulk-unchosen')).not.toBeInTheDocument();expect(confirm).toBeEnabled();fireEvent.click(confirm);
+ await waitFor(()=>expect(enqueueBulkComplete).toHaveBeenCalledTimes(1));
+ expect(enqueueBulkComplete).toHaveBeenCalledWith([{task_id:'feed',outcome:'skipped',reason:'Out on a ride'},{task_id:'custom',outcome:'done',reason:''}],{shared_note:'Recorded in bulk on Today',turnout_task_ids:[]});
 });
 test('a held feed does not block an unrelated nonfeed completion',async()=>{
  await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });await screen.findByRole('alert');expect(screen.getByTestId('complete-btn-feed')).toBeDisabled();

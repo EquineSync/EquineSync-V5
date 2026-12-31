@@ -40,6 +40,7 @@ test('on, a dose is never completed from Today',async()=>{
 test('on, a bulk completion that includes a dose is not sent',async()=>{
   await show(true);
   fireEvent.click(screen.getByTestId('bulk-mode-toggle'));fireEvent.click(screen.getByTestId('group-due_now-select-all'));
+  ['bute','gate'].forEach(id=>fireEvent.click(screen.getByTestId(`bulk-outcome-choice-done-${id}`)));
   await act(async()=>{fireEvent.click(screen.getByTestId('bulk-complete-confirm'));});
   expect(toast.error).toHaveBeenCalledWith('Record doses on the Medications screen, with the amount actually given.');
   expect(enqueueBulkComplete).not.toHaveBeenCalled();
@@ -55,9 +56,11 @@ test('a page with no dose never asks whether dose outcomes are on',async()=>{
   await waitFor(()=>expect(enqueueComplete).toHaveBeenCalledTimes(1));
   expect(api.get).not.toHaveBeenCalledWith('/care/dose-outcomes');
 });
-test('on, a dose is not skipped from Today with a reason no one gave',async()=>{
+test('on, a dose is not recorded as not done from Today either, even with a reason',async()=>{
   await show(true);
-  await act(async()=>{fireEvent.click(screen.getByTestId('skip-btn-bute'));});
+  fireEvent.click(screen.getByTestId('other-outcome-btn-bute'));fireEvent.click(screen.getByTestId('task-outcome-choice-skipped-bute'));
+  fireEvent.change(screen.getByTestId('task-outcome-reason-bute'),{target:{value:'Horse was out'}});
+  await act(async()=>{fireEvent.click(screen.getByTestId('task-outcome-record-bute'));});
   expect(toast.error).toHaveBeenCalledWith('Record doses on the Medications screen, with the amount actually given.');
   expect(enqueueSkip).not.toHaveBeenCalled();
 });
