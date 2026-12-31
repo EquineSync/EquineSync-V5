@@ -145,7 +145,7 @@ def test_rf1_proof_report_renders_ready_rows():
 
 
 @pytest.mark.parametrize("handler,blocked", [
-    ("export_quickbooks", "quickbooks_invoice_export_scope"),
+    ("quickbooks_manifest", "quickbooks_invoice_export_scope"),
     ("backlog_dashboard", "reporting_dashboard_revenue_scope"),
 ])
 @pytest.mark.parametrize("mutation", ["remove_barn", "extra_unscoped_read"])
@@ -196,3 +196,31 @@ def test_rf1_source_proof_requires_canonical_helper_and_call_site_guards(monkeyp
     monkeypatch.setattr(proof, "_read", lambda root, name: changed_source if name == path else original_read(root, name))
     assert not financial_source_fences(ROOT)["sensitive_route_capability_gates"]
     assert build_rf1_proof(ROOT)["overall_status"] == "blocked"
+
+
+@pytest.mark.parametrize("handler,reader_args", [
+    ("export_quickbooks", "body, user"),
+    ("preview_quickbooks", "QuickBooksExportIn(), user"),
+])
+@pytest.mark.parametrize("check", ["gate", "principal", "projection"])
+def test_rf1_quickbooks_routes_require_same_authorized_principal_at_shared_reader(
+    monkeypatch, handler, reader_args, check
+):
+    source = _read("backend/routes/backlog.py")
+    node = proof._function(source, handler)
+    section = "".join(source.splitlines(keepends=True)[node.lineno - 1:node.end_lineno])
+    if check == "gate":
+        revised = section.replace("        require_financial_read(user)\n", "", 1)
+    elif check == "principal":
+        revised = section.replace(reader_args, reader_args.replace("user", "other_principal"), 1)
+    else:
+        revised = section.replace("await quickbooks_manifest(", "await unreviewed_projection(", 1)
+    assert section != revised
+    original_read = proof._read
+    monkeypatch.setattr(
+        proof, "_read", lambda root, path: source.replace(section, revised, 1)
+        if path == "backend/routes/backlog.py" else original_read(root, path),
+    )
+    fences = financial_source_fences(ROOT)
+    assert not fences["quickbooks_invoice_export_scope"]
+    assert not fences["sensitive_route_capability_gates"]

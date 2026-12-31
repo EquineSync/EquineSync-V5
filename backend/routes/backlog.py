@@ -293,9 +293,48 @@ class CalendarExportIn(BaseModel):
     sources: List[str] = Field(default_factory=list)
 
 
+QUICKBOOKS_MAPPING_UNAVAILABLE = {
+    "code": "accounting_mapping_unavailable",
+    "message": "Accounting mappings are unavailable. Refresh before exporting.",
+}
+
+
+class QuickBooksMappingPreview(BaseModel):
+    mapping_version: str
+    mapping_preview: List[Dict[str, str]]
+    unmapped_items: List[Dict[str, Any]]
+
+    @classmethod
+    def from_manifest(cls, manifest):
+        # Preserve typed legacy IDs through JavaScript's JSON number conversion.
+        # Only the review projection is encoded. CSV rows keep the source ID.
+        items = []
+        for item in manifest["unmapped_items"]:
+            identity = item["transaction_id"]
+            if isinstance(identity, str):
+                items.append(item)
+            else:
+                items.append({
+                    **item,
+                    "transaction_id": json.dumps(identity, sort_keys=True, ensure_ascii=False),
+                    "transaction_id_encoding": "json",
+                })
+        return cls(mapping_version=manifest["mapping_version"], mapping_preview=manifest["mapping_preview"],
+                   unmapped_items=items)
+
+    def review_basis(self):
+        # Ties in transaction dates may change the display order between reads.
+        return (
+            self.mapping_version,
+            sorted(json.dumps(rule, sort_keys=True) for rule in self.mapping_preview),
+            sorted(json.dumps(item, sort_keys=True) for item in self.unmapped_items),
+        )
+
+
 class QuickBooksExportIn(BaseModel):
     include_expenses: bool = True
     include_invoices: bool = True
+    reviewed_mapping: Optional[QuickBooksMappingPreview] = None
 
 
 class PushPreviewIn(BaseModel):
@@ -1180,6 +1219,11 @@ def _check_medication_log_status(module_key: str, sent: Dict[str, Any]) -> None:
     if module_key == MEDICATION_LOG_MODULE and "status" in sent and (
             not isinstance(status, str) or status not in MEDICATION_LOG_STATUSES):
         raise HTTPException(422, "Medication log status must be scheduled, administered, missed or held")
+
+
+def _export_provenance_on() -> bool:
+    from core import finance_features
+    return finance_features.enabled(finance_features.EXPORT_PROVENANCE)
 
 
 def _expense_corrections_on() -> bool:
@@ -2418,6 +2462,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == "expenses":
             result["expense_report"] = _financial_report_summary([], _expense_report_rows(records[:500]),
                 as_of=datetime.now(timezone.utc).date(), truncated=len(records) > 500)
+            if _export_provenance_on():
+                result["export_preview_enabled"] = True
             if _expense_corrections_on():
                 result["corrections_enabled"] = True  # FF-36-R005: the screen offers Correct; off, the response is unchanged
         from core import clinical_corrections
@@ -3130,17 +3176,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         )
         return manifest
 
-    @router.post(
-        "/integrations/quickbooks/export",
-        dependencies=[Depends(require_capability("financial:read", get_current_user))],
-    )
-    async def export_quickbooks(body: QuickBooksExportIn, user=Depends(get_current_user)):
-        from core.financial_report_projection import require_financial_read, invoice_report_rows
-        require_financial_read(user)
+    async def quickbooks_manifest(body: QuickBooksExportIn, user, *, provenance_on: bool):
+        from core.financial_report_projection import invoice_report_rows
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         rows = []; totals = {}
-        from core import finance_features
-        provenance_on = finance_features.enabled(finance_features.EXPORT_PROVENANCE)  # FF-36-R004
         def append(row):
             key = (row["transaction_type"], row["currency"])
             totals[key] = totals.get(key, 0) + row.pop("_amount_cents")
@@ -3198,6 +3237,45 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             manifest.update(provenance.stamp(rows, barn_id=barn_id, barn_name=barn.get("name")))
             manifest["columns"] = provenance.columns(manifest["columns"])
 
+        return manifest
+
+    @router.get(
+        "/integrations/quickbooks/export/preview",
+        dependencies=[Depends(require_capability("financial:read", get_current_user))],
+    )
+    async def preview_quickbooks(user=Depends(get_current_user)):
+        from core.financial_report_projection import require_financial_read
+        require_financial_read(user)
+        if not _export_provenance_on():
+            raise HTTPException(404, detail=QUICKBOOKS_MAPPING_UNAVAILABLE)
+        manifest = await quickbooks_manifest(QuickBooksExportIn(), user, provenance_on=True)
+        return QuickBooksMappingPreview.from_manifest(manifest)
+
+    @router.post(
+        "/integrations/quickbooks/export",
+        dependencies=[Depends(require_capability("financial:read", get_current_user))],
+    )
+    async def export_quickbooks(body: QuickBooksExportIn, user=Depends(get_current_user)):
+        from core.financial_report_projection import require_financial_read
+        require_financial_read(user)
+        provenance_on = _export_provenance_on()
+        if body.reviewed_mapping is not None and not provenance_on:
+            raise HTTPException(409, detail=QUICKBOOKS_MAPPING_UNAVAILABLE)
+        manifest = await quickbooks_manifest(body, user, provenance_on=provenance_on)
+        # Omission is the existing API contract. Explicit null comes from an
+        # Expenses page that has no preview to confirm yet.
+        if provenance_on and "reviewed_mapping" in body.model_fields_set:
+            current_preview = QuickBooksMappingPreview.from_manifest(manifest)
+            if body.reviewed_mapping is None or current_preview.review_basis() != body.reviewed_mapping.review_basis():
+                raise HTTPException(409, detail={
+                    "code": "accounting_mapping_changed",
+                    "preview": current_preview.model_dump(),
+                })
+        if "reviewed_mapping" in body.model_fields_set:
+            for row in manifest["rows"]:
+                identity = row["transaction_id"]
+                if isinstance(identity, (int, float)) and not isinstance(identity, bool):
+                    row["transaction_id_text"] = format(Decimal(str(identity)), "f")
         await write_audit(
             action="quickbooks_export_requested",
             user=user,
@@ -3207,7 +3285,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "provider": "quickbooks",
                 "row_count": manifest["row_count"],
                 "totals": manifest["totals"],
-                "filename": filename,
+                "filename": manifest["filename"],
             },
         )
         return manifest

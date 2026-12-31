@@ -2,12 +2,18 @@
 
 Behind FINANCE_FEATURES=export_provenance. Off, the export is exactly today's.
 """
+import asyncio
+import json
 from datetime import datetime, timezone
 
+import httpx
 import pytest
+from bson.int64 import Int64
+from fastapi import FastAPI
 
 from core import accounting_export_provenance as provenance
-from test_backlog_financial_boundary import call, expense, invoice
+from routes.backlog import build_router
+from test_backlog_financial_boundary import DB, call, expense, invoice
 
 PATH = "/integrations/quickbooks/export"
 EXTRA = set(provenance.COLUMNS)
@@ -133,6 +139,37 @@ def test_provenance_never_changes_amounts_totals_or_row_count(monkeypatch):
         assert {k: stamped[k] for k in row if k != "account"} == {k: v for k, v in row.items() if k != "account"}
 
 
+def test_mapping_read_identifies_unmapped_expense_before_download(monkeypatch):
+    switch(monkeypatch, True)
+    rows = rows_with(expenses=[expense("feed-a"), expense("feed-b"), uncategorized("missing-category")],
+                     invoices=[])
+    # Proposed route spelling; use the original writer's read endpoint when adopted.
+    response, db = call(PATH + "/preview", method="GET", rows=rows)
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("application/json")
+    assert "attachment" not in response.headers.get("content-disposition", "").lower()
+    preview = response.json()
+    assert preview["mapping_version"] == "manual-csv-v1"
+    assert preview["mapping_preview"] == [{"source": "expense", "from": "feed", "account": "feed"}]
+    assert preview["unmapped_items"] == [{
+        "source": "expense", "transaction_id": "missing-category", "reason": provenance.UNMAPPED_REASON,
+    }]
+    assert all(row.get("action") != "quickbooks_export_requested" for _, row in db.writes)
+
+
+@pytest.mark.parametrize("enabled,age,status", [(False, "adult", 404), (True, "minor_13_to_17", 403)])
+def test_preview_refused_before_financial_records(monkeypatch, enabled, age, status):
+    switch(monkeypatch, enabled)
+    response, db = call(PATH + "/preview", age=age, forbid_finance=True)
+    assert response.status_code == status
+    if not enabled:
+        assert response.json()["detail"] == {
+            "code": "accounting_mapping_unavailable",
+            "message": "Accounting mappings are unavailable. Refresh before exporting.",
+        }
+    assert db.writes == []
+
+
 def test_the_mapping_preview_lists_each_mapping_once(monkeypatch):
     rows = rows_with()
     rows["expenses"].append(expense("second-feed", 10))
@@ -183,3 +220,95 @@ def test_a_minor_is_refused_before_any_read(monkeypatch):
     monkeypatch.setenv("FINANCE_FEATURES", "export_provenance")
     response, db = call(PATH, method="POST", body={}, age="minor_13_to_17", forbid_finance=True)
     assert response.status_code == 403 and "barns" not in db.reads
+
+
+def test_second_client_change_requires_fresh_accounting_review(monkeypatch):
+    switch(monkeypatch, True)
+    db = DB(rows_with(expenses=[expense("feed-a")], invoices=[]))
+
+    async def user():
+        return {"id": "actor", "barn_id": "barn-a", "role": "barn_manager", "minor_status": "adult"}
+
+    app = FastAPI()
+    app.include_router(build_router(db=db, get_current_user=user, new_id=lambda: "audit-one"), prefix="/api")
+
+    async def check():
+        path = f"/api{PATH}"
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://isolated") as manager:
+            async with httpx.AsyncClient(transport=transport, base_url="http://isolated") as other_session:
+                original = await manager.get(path + "/preview")
+                assert original.status_code == 200
+                assert original.json()["unmapped_items"] == []
+                db.rows["expenses"].append(uncategorized("added-by-other-session"))
+                latest = await other_session.get(path + "/preview")
+                assert latest.status_code == 200
+                refused = await manager.post(path, json={"reviewed_mapping": original.json()})
+                assert refused.status_code == 409
+                assert refused.json()["detail"] == {"code": "accounting_mapping_changed", "preview": latest.json()}
+                assert latest.json()["unmapped_items"] == [{
+                    "source": "expense", "transaction_id": "added-by-other-session", "reason": provenance.UNMAPPED_REASON,
+                }]
+                assert db.writes == []
+                exported = await manager.post(path, json={"reviewed_mapping": latest.json()})
+                assert exported.status_code == 200
+                assert by_id(exported.json(), "added-by-other-session")["account_mapping"] == "unmapped"
+                assert [event["action"] for _, event in db.writes] == ["quickbooks_export_requested"]
+
+    asyncio.run(check())
+
+
+def test_current_expenses_client_must_preview_if_provenance_was_enabled_after_load(monkeypatch):
+    switch(monkeypatch, True)
+    rows = rows_with(expenses=[uncategorized("newly-visible")], invoices=[])
+    response, db = call(PATH, method="POST", body={"reviewed_mapping": None}, rows=rows)
+    assert response.status_code == 409
+    current = response.json()["detail"]
+    assert current["code"] == "accounting_mapping_changed"
+    assert current["preview"]["unmapped_items"][0]["transaction_id"] == "newly-visible"
+    assert db.writes == []
+    # Older API clients omit the field and retain their ordinary export.
+    legacy, legacy_db = call(PATH, method="POST", body={}, rows=rows)
+    assert legacy.status_code == 200
+    assert [row["action"] for _, row in legacy_db.writes] == ["quickbooks_export_requested"]
+
+
+@pytest.mark.parametrize("identity,encoded", [(7.0, "7.0"), (Int64(9007199254740993), "9007199254740993")])
+def test_review_uses_lossless_text_for_legacy_numeric_expense_ids(monkeypatch, identity, encoded):
+    switch(monkeypatch, True)
+    rows = rows_with(expenses=[uncategorized(identity)], invoices=[])
+    response, preview_db = call(PATH + "/preview", rows=rows)
+    assert response.status_code == 200
+    preview = json.loads(response.text)
+    assert preview["unmapped_items"] == [{
+        "source": "expense", "transaction_id": encoded, "transaction_id_encoding": "json",
+        "reason": provenance.UNMAPPED_REASON,
+    }]
+    assert preview_db.writes == []
+    exported, db = call(PATH, method="POST", body={"reviewed_mapping": preview}, rows=rows)
+    assert exported.status_code == 200
+    [row] = exported.json()["rows"]
+    assert row["transaction_id"] == identity
+    assert type(row["transaction_id"]) is (float if isinstance(identity, float) else int)
+    assert row["transaction_id_text"] == encoded
+    legacy, _ = call(PATH, method="POST", body={}, rows=rows)
+    assert "transaction_id_text" not in legacy.json()["rows"][0]
+    assert [row["action"] for _, row in db.writes] == ["quickbooks_export_requested"]
+
+
+def test_disabling_provenance_requires_refresh_before_audited_export(monkeypatch):
+    switch(monkeypatch, True)
+    rows = rows_with()
+    preview, _ = call(PATH + "/preview", rows=rows)
+    assert preview.status_code == 200
+    switch(monkeypatch, False)
+    response, db = call(PATH, method="POST", body={"reviewed_mapping": preview.json()}, rows=rows)
+    assert response.status_code == 409
+    assert response.json()["detail"] == {
+        "code": "accounting_mapping_unavailable",
+        "message": "Accounting mappings are unavailable. Refresh before exporting.",
+    }
+    assert db.writes == []
+    export_after_refresh, refreshed_db = call(PATH, method="POST", body={"reviewed_mapping": None}, rows=rows)
+    assert export_after_refresh.status_code == 200
+    assert [row["action"] for _, row in refreshed_db.writes] == ["quickbooks_export_requested"]

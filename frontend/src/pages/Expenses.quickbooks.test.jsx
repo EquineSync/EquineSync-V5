@@ -137,7 +137,7 @@ test("CSV action preserves exact manifest download and describes manual preparat
  fireEvent.click(await screen.findByTestId("export-quickbooks"));
  const manifest=await screen.findByTestId("quickbooks-export-manifest");
  expect(api.post).toHaveBeenCalledTimes(1);
- expect(api.post).toHaveBeenCalledWith("/integrations/quickbooks/export",{include_expenses:true,include_invoices:true},{_expectedUser:"manager-a",_expectedBarn:"barn-a"});
+ expect(api.post).toHaveBeenCalledWith("/integrations/quickbooks/export",{include_expenses:true,include_invoices:true,reviewed_mapping:null},{_expectedUser:"manager-a",_expectedBarn:"barn-a"});
  expect(manifest).toHaveTextContent("Latest CSV Export");expect(manifest).toHaveTextContent("CSV ready");
  expect(manifest).not.toHaveTextContent("Latest QuickBooks export");
  expect(manifest).toHaveTextContent("Expense · USD: $25.00");
@@ -219,4 +219,170 @@ test("an original kept from an edit before the log began is labelled as that, no
  render(<MemoryRouter><Expenses /></MemoryRouter>);
  const line=await screen.findByTestId("expense-original-pre");
  expect(line).toHaveTextContent("Corrected 1 time. Before the first logged correction $27.00.");expect(line).not.toHaveTextContent("First recorded");
+});
+
+test("manager reviews accounting rules and each unknown expense before requesting the CSV", async () => {
+  const unknown = {source: "expense", transaction_id: "missing-category", reason: "No category is recorded."};
+  const version = "manual-csv-v1";
+  api.get.mockImplementation(async path => {
+    if (path === "/feature-modules/expenses") return {data: {records: [], export_preview_enabled: true}};
+    if (path === "/integrations/quickbooks/export/preview") return {data: {
+      mapping_version: version, mapping_preview: [{source: "expense", from: "feed", account: "feed"}],
+      unmapped_items: [unknown],
+    }};
+    throw new Error("Unexpected read " + path);
+  });
+  api.post.mockResolvedValue({data: {filename: "synthetic.csv", row_count: 1, columns: [], rows: [],
+    mapping_version: version, unmapped_items: [unknown]}});
+  render(<MemoryRouter><Expenses /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", {name: "Review mappings"}));
+  expect(await screen.findByText("expense · feed → feed")).toBeVisible();
+  expect(screen.getByText("expense · missing-category · No category is recorded.")).toBeVisible();
+  expect(screen.getByText("Mapping version manual-csv-v1")).toBeVisible();
+  expect(api.get).toHaveBeenCalledWith("/integrations/quickbooks/export/preview",
+    {_expectedUser: "manager-a", _expectedBarn: "barn-a"});
+  expect(api.post).not.toHaveBeenCalled();
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name: "Export CSV"}));
+  expect(await screen.findByTestId("quickbooks-unmapped")).toHaveTextContent("1 row(s) have no category");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+});
+
+test("changed unmapped items require another review before CSV download", async () => {
+  const original = {mapping_version: "manual-csv-v1", mapping_preview: [], unmapped_items: []};
+  const changed = {...original, unmapped_items: [
+    {source: "expense", transaction_id: "added-expense", reason: "No category is recorded."},
+  ]};
+  api.get.mockImplementation(async (path) => ({data: path === "/feature-modules/expenses"
+    ? {records: [], export_preview_enabled: true} : original}));
+  api.post.mockRejectedValueOnce({response: {status: 409, data: {detail: {
+    code: "accounting_mapping_changed", preview: changed,
+  }}}}).mockResolvedValueOnce({data: {filename: "synthetic.csv", row_count: 1, columns: [], rows: [],
+    ...changed}});
+  render(<MemoryRouter><Expenses /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", {name: "Review mappings"}));
+  expect(await screen.findByText("No unmapped items.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", {name: "Export CSV"}));
+  expect(await screen.findByText("expense · added-expense · No category is recorded.")).toBeVisible();
+  expect(api.post.mock.calls[0][1].reviewed_mapping).toEqual(original);
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name: "Export CSV"}));
+  expect(await screen.findByTestId("quickbooks-unmapped")).toBeVisible();
+  expect(api.post.mock.calls[1][1].reviewed_mapping).toEqual(changed);
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+});
+
+test("a page opened with preview off still reviews when the server enables it", async () => {
+  const preview = {mapping_version: "manual-csv-v1", mapping_preview: [], unmapped_items: [
+    {source: "expense", transaction_id: "newly-visible", reason: "No category is recorded."},
+  ]};
+  api.post.mockRejectedValueOnce({response: {status: 409, data: {detail: {
+    code: "accounting_mapping_changed", preview,
+  }}}}).mockResolvedValueOnce({data: {filename: "synthetic.csv", row_count: 1, columns: [], rows: [],
+    ...preview}});
+  render(<MemoryRouter><Expenses /></MemoryRouter>);
+  const button = await screen.findByRole("button", {name: "Export CSV"});
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+  expect(api.post.mock.calls[0][1].reviewed_mapping).toBeNull();
+  expect(await screen.findByText("expense · newly-visible · No category is recorded.")).toBeVisible();
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name: "Export CSV"}));
+  expect(await screen.findByTestId("quickbooks-unmapped")).toBeVisible();
+  expect(api.post.mock.calls[1][1].reviewed_mapping).toEqual(preview);
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+});
+
+test("unavailable accounting mappings require Refresh before download", async () => {
+  const preview = JSON.parse(JSON.stringify({
+    mapping_version: "manual-csv-v1", mapping_preview: [], unmapped_items: [
+      {source: "expense", transaction_id: "9007199254740993", transaction_id_encoding: "json",
+        reason: "No category is recorded."},
+    ],
+  }));
+  let previewEnabled = true;
+  api.get.mockImplementation(async (path) => ({data: path === "/feature-modules/expenses"
+    ? {records: [], export_preview_enabled: previewEnabled} : preview}));
+  api.post.mockRejectedValueOnce({response: {status: 409, data: {detail: {
+    code: "accounting_mapping_unavailable",
+    message: "Accounting mappings are unavailable. Refresh before exporting.",
+  }}}}).mockResolvedValueOnce({data: {filename: "synthetic.csv", row_count: 0, columns: [], rows: []}});
+  render(<MemoryRouter><Expenses /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", {name: "Review mappings"}));
+  expect(await screen.findByText("expense · 9007199254740993 · No category is recorded.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", {name: "Export CSV"}));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Refresh before exporting.");
+  expect(api.post.mock.calls[0][1].reviewed_mapping).toEqual(preview);
+  expect(screen.getByRole("button", {name: "Review mappings"})).toBeDisabled();
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  previewEnabled = false;
+  fireEvent.click(screen.getByRole("button", {name: "Refresh"}));
+  const exportButton = await screen.findByRole("button", {name: "Export CSV"});
+  await waitFor(() => expect(exportButton).toBeEnabled());
+  fireEvent.click(exportButton);
+  expect(await screen.findByTestId("quickbooks-export-manifest")).toBeVisible();
+  expect(api.post.mock.calls[1][1].reviewed_mapping).toBeNull();
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+});
+
+test("CSV keeps the exact legacy numeric expense ID through the browser response", async () => {
+  const preview = {mapping_version: "manual-csv-v1", mapping_preview: [], unmapped_items: [
+    {source: "expense", transaction_id: "9007199254740993", transaction_id_encoding: "json", reason: "No category."},
+  ]};
+  api.get.mockImplementation(async (path) => ({data: path === "/feature-modules/expenses"
+    ? {records: [], export_preview_enabled: true} : preview}));
+  const manifest = JSON.parse(`{"filename":"synthetic.csv","row_count":2,"columns":["source","transaction_id"],
+    "rows":[{"source":"expense","transaction_id":9007199254740993,"transaction_id_text":"9007199254740993"},
+    {"source":"expense","transaction_id":7.0,"transaction_id_text":"7.0"}]}`);
+  api.post.mockResolvedValue({data: manifest});
+  render(<MemoryRouter><Expenses /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", {name: "Review mappings"}));
+  expect(await screen.findByText("expense · 9007199254740993 · No category.")).toBeVisible();
+  expect(api.post).not.toHaveBeenCalled();
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name: "Export CSV"}));
+  expect(await screen.findByTestId("quickbooks-export-manifest")).toBeVisible();
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+  const blob = URL.createObjectURL.mock.calls[0][0];
+  expect(await readCsvBlob(blob)).toBe('source,transaction_id\n"expense","9007199254740993"\n"expense","7.0"');
+});
+
+test("a transient mapping read can retry and a disabled preview requires Refresh before export", async () => {
+  let previewEnabled = true;
+  const readPreview = jest.fn()
+    .mockRejectedValueOnce({response: {status: 503}})
+    .mockRejectedValueOnce({response: {status: 404, data: {detail: {
+      code: "accounting_mapping_unavailable",
+      message: "Accounting mappings are unavailable. Refresh before exporting.",
+    }}}});
+  api.get.mockImplementation(async (path) => {
+    if (path === "/feature-modules/expenses") return {data: {records: [], export_preview_enabled: previewEnabled}};
+    return readPreview();
+  });
+  api.post.mockResolvedValue({data: {filename: "synthetic.csv", row_count: 0, columns: [], rows: []}});
+  render(<MemoryRouter><Expenses /></MemoryRouter>);
+  const review = await screen.findByRole("button", {name: "Review mappings"});
+  fireEvent.click(review);
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not load accounting mappings."));
+  expect(review).toBeEnabled();
+  fireEvent.click(review);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Refresh before exporting.");
+  expect(review).toBeDisabled();
+  expect(readPreview).toHaveBeenCalledTimes(2);
+  expect(api.post).not.toHaveBeenCalled();
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+
+  previewEnabled = false;
+  fireEvent.click(screen.getByRole("button", {name: "Refresh"}));
+  const exportButton = await screen.findByRole("button", {name: "Export CSV"});
+  await waitFor(() => expect(exportButton).toBeEnabled());
+  fireEvent.click(exportButton);
+  expect(await screen.findByTestId("quickbooks-export-manifest")).toBeVisible();
+  expect(api.post.mock.calls[0][1].reviewed_mapping).toBeNull();
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
 });
