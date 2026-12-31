@@ -2318,3 +2318,42 @@ def test_student_booking_preview_counts_another_linked_riders_lesson(ctx, monkey
     assert preview() == ("exhausted", 4, 0, 0)
     use, = ctx.uses()
     assert (use["agreement_id"], use["rider_id"], use["lesson_id"]) == (agreement, other, booked)
+
+
+
+def test_trainer_cancellation_restores_shared_student_booking_preview_without_a_use(ctx, monkeypatch):
+    from core import lesson_booking_requests
+
+    now = datetime(2026, 3, 4, 18, tzinfo=timezone.utc)
+    monkeypatch.setattr(lesson_booking_requests, "_now", lambda: now)
+    student = _student(ctx)
+    ctx.agreement(count=1, period="weekly", beneficiary={"kind": "student", "id": student})
+    other = ctx.key + "-second-rider"
+    ctx.db.riders.insert_one({
+        "id": other, "barn_id": ctx.barn, "full_name": "Second linked rider",
+        "minor_status": "adult", "age": 30, "trainer_id": ctx.trainer,
+        "student_profile_id": student, "status": "active",
+    })
+    lesson = ctx.lesson("2026-03-05T09:00:00-06:00", rider_id=other)
+    request = ok(ctx.call("POST", "/my-lessons/booking-requests", {
+        "kind": "extra", "request_id": uuid4().hex, "rider_id": ctx.rider,
+        "trainer_user_id": ctx.trainer, "start_time": "2026-03-05T10:00:00-06:00", "duration_min": 45,
+    }, role="rider"))
+
+    def preview():
+        rows = ok(ctx.call("GET", "/lesson-booking-requests"))["requests"]
+        row = next(item for item in rows if item["id"] == request["id"])
+        assert row["status"] == "pending" and row["lesson_id"] is None
+        return row["allowance_preview"]
+
+    expected = {
+        "period_start": "2026-03-02", "period_end": "2026-03-08", "timezone": ZONE,
+        "total_quarters": 4, "used_quarters": 0, "required_quarters": 4,
+    }
+    assert preview() == {**expected, "status": "exhausted", "booked_quarters": 4, "remaining_quarters": 0}
+    assert ctx.uses() == []
+
+    ok(ctx.call("POST", f"/lessons/{lesson}/cancel", {"reason": "Synthetic trainer cancellation"}))
+    assert ctx.stored(lesson)["cancelled"] is True
+    assert preview() == {**expected, "status": "available", "booked_quarters": 0, "remaining_quarters": 4}
+    assert ctx.uses() == []
