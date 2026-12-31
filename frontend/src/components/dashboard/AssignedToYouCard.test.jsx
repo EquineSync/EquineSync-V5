@@ -183,3 +183,32 @@ test("an informational task is for information, never overdue, and comes after t
   expect(note).not.toHaveTextContent("Overdue");
   expect(within(screen.getByTestId("assigned-task-late")).getByText("Overdue · needs action")).toBeInTheDocument();
 });
+
+// G-062: the card's rows come from the day's read, which past 500 open tasks from earlier days keeps the newest and
+// says how many it left out. The card says so in the barn's figure, singular for one; no other answer shows a line.
+test.each([
+  [3, "3 older open tasks at this barn are not shown here."],
+  [1, "1 older open task at this barn is not shown here."],
+  [1234, "1,234 older open tasks at this barn are not shown here."],
+])("the day's read leaving out %s older open tasks says so on the card", async (count, words) => {
+  answer(today({ due_now: [task("now", "due")] }, { earlier_days_not_shown: count }));
+  show();
+  await settle();
+  expect(within(card()).getByTestId("assigned-older-not-shown")).toHaveTextContent(words);
+});
+
+test("with nothing of the viewer's listed, the barn's older tasks are still said", async () => {
+  answer(today({ due_now: [task("theirs", "due", { assignee_user_id: "someone" })] }, { earlier_days_not_shown: 2 }));
+  show();
+  await settle();
+  expect(card()).toHaveTextContent("Nothing assigned to you today.");
+  expect(within(card()).getByTestId("assigned-older-not-shown")).toHaveTextContent("2 older open tasks at this barn are not shown here.");
+});
+
+test.each([[0], [undefined], [null], ["3"], [-1], [2.5]])("an answer of %p left out shows no line", async (count) => {
+  answer(today({ due_now: [task("now", "due")] }, count === undefined ? {} : { earlier_days_not_shown: count }));
+  show();
+  await settle();
+  expect(rowIds()).toEqual(["now"]);
+  expect(within(card()).queryByTestId("assigned-older-not-shown")).toBeNull();
+});

@@ -5,6 +5,7 @@ import { barnTaskTime, barnTime, CLOCK_TIME } from "../../lib/barnTime";
 import { Card, StatusPill } from "../Primitives";
 import SignInAgain from "../SignInAgain";
 import { DUE_STATE } from "./SmallCards";
+import { assignedOlderLine, olderNotShown } from "../../lib/earlierDaysNotShown";
 
 // FF-01-R003 (R003-3), the lead (23 Nov 2026, 06:40Z), SQ1: "Assigned to you" from GET /tasks/today, the viewer's own
 // rows with derived status (task_engine._derive_status). The read is the barn's day (FD-27 fenced on the server; read
@@ -83,6 +84,13 @@ export default function AssignedToYouCard({ today, userId, onRetry }) {
       {shown.length > SHOWN && (
         <p className="mt-2 text-sm text-equine-inkMuted" data-testid="assigned-more">
           and {shown.length - SHOWN} more assigned to you
+        </p>
+      )}
+      {/* G-062: the rows come from the day's read, which past 500 open tasks from earlier days leaves the oldest out. The
+          figure is the barn's: the read doesn't say whose they are. */}
+      {rows && olderNotShown(today.data) > 0 && (
+        <p className="mt-2 text-sm text-equine-inkMuted" data-testid="assigned-older-not-shown">
+          {assignedOlderLine(olderNotShown(today.data))}
         </p>
       )}
       {/* When it was read, or tried: a failed read keeps its time while it is tried again. */}
