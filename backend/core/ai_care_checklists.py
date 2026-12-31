@@ -556,7 +556,14 @@ async def photo_evidence(db, actor, job_id, expected=None):
     return evidence
 
 
-def issues(original, draft):
+CONCERN_LISTS = ('conflicts', 'ambiguities', 'missing_information')   # the model's own concern text (switch off)
+MISSING_EVIDENCE = 'Clarify the missing or ambiguous information in these sources.'   # words approved 27 Dec (card Q24)
+
+
+def issues(original, draft, reported=None):
+    """The fixed clarifications. ``reported`` is what the model said it found, read only for whether it found
+    anything: with the switch off its concern lists are never shown (G-160), and still raise these sentences."""
+    reported = draft if reported is None else reported
     kinds = {row.get('kind') for row in draft.get('findings') or [] if isinstance(row, dict)}   # with the switch on
     result = []
     if original.get('photo'):
@@ -564,12 +571,12 @@ def issues(original, draft):
     groups = {}
     for row in original['sources']:
         groups.setdefault(row['section'], []).append(row)
-    if any(len(rows) > 1 for rows in groups.values()) or draft.get('conflicts') or 'conflict' in kinds:
+    if any(len(rows) > 1 for rows in groups.values()) or reported.get('conflicts') or 'conflict' in kinds:
         result.append({'id': 'instruction_conflict', 'message': 'Reconcile the separate care instructions with their authorized owner. No amount or instruction has been selected.'})
     if any(not row.get('as_of') for row in original['sources']):
         result.append({'id': 'source_currentness', 'message': 'Confirm which undated instructions are current and record how you verified them.'})
-    if draft.get('missing_information') or draft.get('ambiguities') or kinds & {'unclear', 'missing_detail'}:
-        result.append({'id': 'missing_evidence', 'message': 'Clarify the missing or ambiguous information listed in this proposal.'})
+    if reported.get('missing_information') or reported.get('ambiguities') or kinds & {'unclear', 'missing_detail'}:
+        result.append({'id': 'missing_evidence', 'message': MISSING_EVIDENCE})
     return result
 
 
@@ -617,9 +624,10 @@ class Checklists:
             prompt=POINT_PROMPT if gaps else 'Propose a private preparation checklist from the separately identified sources. Preserve conflicts, uncertainty and missing schedules. Do not choose a horse, dose, feed amount or authoritative instruction. Preparation is not feeding, administration or performed care. Do not diagnose, prescribe, modify plans, assign people or send anything.'),
             request, actor, care_context=metadata)
         await current_care_actor(self.db, user, horse_id)
-        if gaps and isinstance(response, dict) and 'job' in response:
-            if not response.get('create_replayed'):   # one log line per run, not per replay
+        if isinstance(response, dict) and 'job' in response:
+            if gaps and not response.get('create_replayed'):   # one log line per run, not per replay
                 log_check(response['job'], sources)
+            # G-160: the model's stored answer is withheld in both switch positions; the screen reads the proposal.
             response = {**response, 'job': withhold_job(response['job'])}
         return {**response, 'request_id': body.request_id}
 
@@ -662,11 +670,11 @@ class Checklists:
             reviewed_input = json.loads(_open(retained, job_id))
         await current_care_actor(self.db, user, horse_id)
         view = {'job': _job_projection(job), 'request_id': (job.get('care_checklist_context') or {}).get('request_id'), 'original': original, 'source_current': source_current,
-            'proposal': draft, 'required_clarifications': issues(original, draft),
+            'proposal': draft, 'required_clarifications': issues(original, draft, None if gaps else raw),
             'review_receipt': job.get('care_review_receipt'), 'reviewed_clarifications': reviewed_input,
             'effect': 'private_review_only', 'care_applied': False, 'care_performed': False}
+        view['job'] = withhold_job(view['job'])   # G-160: in both switch positions
         if gaps:
-            view['job'] = withhold_job(view['job'])
             view['original'] = {**original, 'photo': photo_reference(original.get('photo'))}
             view['not_sources'] = not_sources()
             view['model_text_shown'] = False
@@ -674,8 +682,10 @@ class Checklists:
 
     @staticmethod
     def as_before(raw, allowed, exact):
-        """The proposal with the switch off, as on main."""
-        draft = {**raw, 'items': []}
+        """The proposal with the switch off: as before, except that nothing the model wrote is passed on (G-160)."""
+        # G-160: built from a fixed list of keys, never the stored answer spread whole, so no key the model wrote
+        # (an ``answer`` kept while the switch was on, say) is passed on.
+        draft = {'items': []}
         invalid_refs = False
         for item in raw.get('items', []):
             ids = item.get('source_ids') or []
@@ -684,8 +694,14 @@ class Checklists:
                 continue
             # The model groups sources; actionable text/amounts remain exact source
             # quotations, never invented or selected by model-generated prose.
+            # G-160: nor are its own questions passed on. Nothing checks them, and one could name an amount, so none
+            # reaches the reviewer (FF-08; ruling (c), 28 Nov). The key stays, empty, for apps that read it.
             draft['items'].append({'source_ids': ids, 'stage': 'preparation',
-                'sources': [exact.get(key, allowed[key]) for key in ids], 'questions': item.get('questions') or []})
+                'sources': [exact.get(key, allowed[key]) for key in ids], 'questions': []})
+        # G-160: nor its concern lists, which could name an amount too. The keys stay, empty; issues() still reads
+        # whether the model reported anything, from the stored answer, to raise its fixed clarifications.
+        for key in CONCERN_LISTS:
+            draft[key] = []
         draft['source_references_valid'] = not invalid_refs
         draft['selected_horse'] = None
         draft['selected_dose'] = None
