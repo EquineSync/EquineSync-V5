@@ -153,3 +153,37 @@ test("where no history row can be named, no history list shows", async () => {
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)));   // the history read has answered
   expect(screen.queryByTestId("task-corrections-gate")).toBeNull();
 });
+
+test("an acknowledged partial feed correction targets its saved record and leaves the issue row alone", async () => {
+  const partial = gate(recorded({ completion_id: "server-partial-A", outcome: "partial" }),
+    { id: "feed-a", title: "Morning feed A", category: "feed", status: "in_progress" });
+  const issue = gate(recorded({ completion_id: "server-issue-B" }),
+    { id: "feed-b", title: "Morning feed B", category: "feed" });
+  const onPartialCorrected = jest.fn();
+  const onIssueCorrected = jest.fn();
+  card(partial, { onCorrected: onPartialCorrected });
+  card(issue, { onCorrected: onIssueCorrected });
+
+  const partialRow = screen.getByTestId("task-row-feed-a");
+  const issueRow = screen.getByTestId("task-row-feed-b");
+  expect(partialRow).toHaveTextContent("Partly done so far");
+  expect(issueRow).toHaveTextContent("Recorded as an issue");
+  const issueBefore = issueRow.innerHTML;
+
+  fireEvent.click(within(partialRow).getByRole("button", { name: "Correct" }));
+  fireEvent.click(within(partialRow).getByTestId("task-correct-choice-skipped-feed-a"));
+  fireEvent.change(within(partialRow).getByTestId("task-correct-reason-feed-a"),
+    { target: { value: "Initial partial was recorded on the wrong meal" } });
+  fireEvent.click(within(partialRow).getByRole("button", { name: "Save Correction" }));
+
+  await waitFor(() => expect(onPartialCorrected).toHaveBeenCalledTimes(1));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith("/tasks/feed-a/outcome-corrections", {
+    client_correction_id: expect.stringMatching(/^fix-/),
+    completion_id: "server-partial-A",
+    outcome: "skipped",
+    reason: "Initial partial was recorded on the wrong meal",
+  });
+  expect(onIssueCorrected).not.toHaveBeenCalled();
+  expect(screen.getByTestId("task-row-feed-b").innerHTML).toBe(issueBefore);
+});
