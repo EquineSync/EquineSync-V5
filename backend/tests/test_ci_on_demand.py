@@ -67,16 +67,35 @@ def test_a_push_to_a_draft_gets_the_scans_whatever_the_inputs_say(tmp_path):
     assert [row["kind"] for row in plan["backend_matrix"]["include"]] == ["scans"]
 
 
-def test_frontend_readers_join_the_scans_only_when_the_change_touches_frontend(tmp_path):
+def test_frontend_readers_are_left_out_only_when_every_changed_file_is_under_backend(tmp_path):
     root = _tree(tmp_path, SMALL)
     walker, also, reader = ("backend/tests/test_walker.py", "backend/tests/test_permission_matrix_records.py",
                             "backend/tests/test_reader.py")
     assert set(od.scan_files(root, frontend_changed=False)) == {walker, also}
     assert set(od.scan_files(root, frontend_changed=True)) == {walker, also, reader}
-    assert od.make_plan("pull_request", changed=["frontend/src/App.js"], root=root,
-                        durations={})["frontend_changed"] == "true"
+
+    def planned(changed):
+        return od.make_plan("pull_request", changed=changed, root=root, durations={})
+
+    def scanned(changed):
+        return {name for part in od.split("scans", (), planned(changed)["frontend_changed"] == "true", root, {})
+                for name in part}
+
+    for inside in (["backend/core/a.py"], ["backend/core/a.py", "backend/tests/test_plain.py"]):
+        assert planned(inside)["frontend_changed"] == "false", inside
+        assert scanned(inside) == {walker, also}, inside
+        assert any("under backend/" in line for line in planned(inside)["summary"]), inside
+    # The same files also read docs, scripts and workflows, so one path outside backend/ brings them all in.
+    for outside in (["frontend/src/App.js"], ["docs/guide.md"], ["backend/core/a.py", "docs/guide.md"],
+                    [".github/workflows/ci.yml"], ["scripts/tool.py"], ["CLAUDE.md"], ["backend"],
+                    ["backend-notes/a.md"], ["docs/backend/a.md"]):
+        assert planned(outside)["frontend_changed"] == "true", outside
+        assert scanned(outside) == {walker, also, reader}, outside
+        assert len(planned(outside)["summary"]) == 1, outside
     # Without the list of changed files nothing is left out.
-    assert od.make_plan("pull_request", changed=None, root=root, durations={})["frontend_changed"] == "true"
+    assert planned(None)["frontend_changed"] == "true"
+    # An empty list is a merge commit that changes nothing, so there is nothing outside backend/.
+    assert planned([])["frontend_changed"] == "false"
 
 
 def test_a_request_must_ask_for_something_it_knows(tmp_path):
@@ -284,6 +303,14 @@ def test_it_reads_the_repository_only_and_no_input_reaches_a_command():
     uses = {step["uses"] for _job, step in _steps(workflow) if "uses" in step}
     assert uses == {"actions/checkout@v7", "actions/setup-python@v7", "actions/setup-node@v7",
                     "actions/upload-artifact@v7"}
+
+
+def test_the_changed_files_list_names_both_ends_of_a_move():
+    # With rename detection `git diff --name-only` prints only where a moved file went, so a file moved from
+    # frontend/ into backend/ would read as a change wholly under backend/.
+    plan = next(step for _job, step in _steps(_workflow()) if step.get("id") == "plan")
+    diffs = [line.strip() for line in plan["run"].splitlines() if "git diff" in line]
+    assert len(diffs) == 1 and diffs[0].startswith("git diff --name-only --no-renames HEAD^1 HEAD >")
 
 
 def test_a_run_tests_only_the_ref_it_is_started_on():
