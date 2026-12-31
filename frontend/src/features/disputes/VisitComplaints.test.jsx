@@ -79,7 +79,7 @@ test.each([["404, switched off since the visits were read", 404], ["403", 403]])
 
 test("only the visits the server marks can be complained about", async () => {
   await show([visit(), visit({ id: "pv-own", provider_user_id: "owner-1", can_complain: false })]);
-  expect(raise()).toHaveTextContent("Raise a complaint");
+  expect(raise()).toHaveTextContent("Raise a Concern");
   expect(within(screen.getByTestId("owner-visit-pv-own")).queryByText(/complaint/i)).toBeNull();
 });
 
@@ -139,8 +139,8 @@ test("the form asks only what went wrong, and sends a service complaint about th
   // and it is on this visit, where it is followed from now on
   expect(within(screen.getByTestId("owner-visit-pv-1")).getByTestId("payer-dispute-dsp-1")).toHaveTextContent("Sent to the provider");
   expect(within(screen.getByTestId("owner-visit-pv-2")).queryByTestId("payer-dispute-dsp-1")).toBeNull();
-  expect(raise()).toHaveTextContent("Raise another complaint");
-  expect(raise("pv-2")).toHaveTextContent("Raise a complaint");
+  expect(raise()).toHaveTextContent("Raise Another Concern");
+  expect(raise("pv-2")).toHaveTextContent("Raise a Concern");
 });
 
 test("with a complaint already on the visit, focus still goes into the form, and back to its button on Cancel", async () => {
