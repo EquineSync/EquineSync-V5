@@ -15,7 +15,7 @@ jest.mock('../components/today/LastSyncedBadge', () => () => null);
 // The group is mocked only to isolate existing turnout/queue assertions.
 // Its explicit Review button models the new local feed-review handshake;
 // actual current reads and denial paths are exercised by Today.feedReviewGate.
-jest.mock('../components/today/TodayGroup', () => ({ __esModule: true, default: ({ groupKey, items, onComplete, onSkip, onSelectToggle, bulkMode, onBulkChoice, syncStateForTask, onFeedReviewChange }) => <div>{items.map(task => <div key={task.id} data-testid={`${groupKey}:${task.id}:${task.status}`}><span>{task.id} {syncStateForTask(task.id)}</span>{task.category === 'feed' && <button onClick={() => onFeedReviewChange(task.id, { binding: require('../hooks/useFeedInstructionReview').feedInstructionBinding(task, {id:'worker',barn_id:'barn',role:'groom'}, 'barn'), ready: true })}>Review {task.id}</button>}{bulkMode ? <><button onClick={() => onSelectToggle(task.id)}>Select {task.id}</button><button onClick={() => onBulkChoice(task.id, { outcome: 'done', reason: '', minutes: '', surface: '' })}>Done {task.id}</button><button onClick={() => onBulkChoice(task.id, { outcome: 'skipped', reason: 'Field flooded', minutes: '', surface: '' })}>Not done {task.id}</button><button onClick={() => onBulkChoice(task.id, { outcome: 'issue', reason: 'Bucket cracked', minutes: '', surface: '' })}>Issue {task.id}</button></> : <><button onClick={() => onComplete(task)}>Complete {task.id}</button><button onClick={() => onSkip(task, { reason: 'Field flooded' })}>Skip {task.id}</button><button onClick={() => onSkip(task)}>Skip unexplained {task.id}</button></>}</div>)}</div> }));
+jest.mock('../components/today/TodayGroup', () => ({ __esModule: true, default: ({ groupKey, items, onComplete, onSkip, onSelectToggle, bulkMode, onBulkChoice, syncStateForTask, onFeedReviewChange }) => <div>{items.map(task => <div key={task.id} data-testid={`${groupKey}:${task.id}:${task.status}`} data-outcome={task.pendingFeedOutcome || task.recorded_outcome}><span>{task.id} {syncStateForTask(task.id)}</span>{task.category === 'feed' && <button onClick={() => onFeedReviewChange(task.id, { binding: require('../hooks/useFeedInstructionReview').feedInstructionBinding(task, {id:'worker',barn_id:'barn',role:'groom'}, 'barn'), ready: true })}>Review {task.id}</button>}{bulkMode ? <><button onClick={() => onSelectToggle(task.id)}>Select {task.id}</button><button onClick={() => onBulkChoice(task.id, { outcome: 'done', reason: '', minutes: '', surface: '' })}>Done {task.id}</button><button onClick={() => onBulkChoice(task.id, { outcome: 'skipped', reason: 'Field flooded', minutes: '', surface: '' })}>Not done {task.id}</button><button onClick={() => onBulkChoice(task.id, { outcome: 'issue', reason: 'Bucket cracked', minutes: '', surface: '' })}>Issue {task.id}</button></> : <><button onClick={() => onComplete(task)}>Complete {task.id}</button><button onClick={() => onSkip(task, { reason: 'Field flooded' })}>Skip {task.id}</button><button onClick={() => onSkip(task)}>Skip unexplained {task.id}</button></>}</div>)}</div> }));
 import { api } from '../lib/api';
 import { enqueueComplete, enqueueSkip, enqueueBulkComplete, getPendingForTask } from '../lib/taskSync';
 import { toast } from 'sonner';
@@ -27,13 +27,28 @@ beforeEach(() => {
   api.get.mockImplementation(url => Promise.resolve({ data: url === '/horses' ? [] : { groups: { due_now: tasks }, counts: {} } }));
 });
 const mount = () => render(<MemoryRouter initialEntries={['/today']}><Today /></MemoryRouter>);
-test('Today preserves server truth for turnout while retaining the existing non-turnout optimistic flow', async () => {
+async function checkFeedConfirmation(outcome, bulk) {
+  const command = bulk
+    ? { kind: 'bulk', action: 'complete', task_ids: ['turnout', 'feed'], body: { items: enqueueBulkComplete.mock.calls[0][0] } }
+    : { kind: 'single', action: 'complete', task_id: 'feed', body: { outcome } };
+  await act(async () => mockQueueListener([{ ...command, state: 'queued' }]));
+  expect(await screen.findByTestId('pending_feed:feed:due')).toHaveAttribute('data-outcome', outcome);
+  expect(screen.queryByTestId('completed_today:feed:completed')).toBeNull();
+  expect(screen.getByTestId('due_now:turnout:due')).toBeInTheDocument();
+  const fresh = { due_now: [tasks[0]], completed_today: [{ ...tasks[1], status: 'completed', recorded_outcome: outcome }] };
+  api.get.mockImplementation(url => Promise.resolve({ data: url === '/horses' ? [] : { groups: fresh, counts: {} } }));
+  await act(async () => mockQueueListener([{ ...command, state: 'synced' }]));
+  expect(await screen.findByTestId('completed_today:feed:completed')).toHaveAttribute('data-outcome', outcome);
+  expect(screen.queryByTestId('pending_feed:feed:due')).toBeNull();
+}
+test('Today keeps turnout due and feed provisional until the fresh board confirms it', async () => {
   mount(); fireEvent.click(await screen.findByRole('button', { name: 'Complete turnout' }));
   await waitFor(() => expect(enqueueComplete).toHaveBeenCalledWith('turnout', { outcome: 'done', turnout: true }));
   expect(screen.getByTestId('due_now:turnout:due')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Review feed' }));
   fireEvent.click(screen.getByRole('button', { name: 'Complete feed' }));
-  await screen.findByTestId('completed_today:feed:completed');
+  await waitFor(() => expect(enqueueComplete).toHaveBeenCalledWith('feed', { outcome: 'done' }));
+  await checkFeedConfirmation('done', false);
   expect(enqueueComplete).toHaveBeenCalledWith('feed', { outcome: 'done' });
 });
 test('a held turnout stays visible and another click does not make another command', async () => {
@@ -46,7 +61,7 @@ test('a held turnout stays visible and another click does not make another comma
   fireEvent.click(screen.getByRole('button', { name: 'Skip turnout' }));
   await act(async () => {}); expect(enqueueSkip).not.toHaveBeenCalled();
 });
-test('one mixed bulk confirmation identifies turnout rows and only other tasks become optimistic', async () => {
+test('one mixed bulk confirmation identifies turnout and holds the feed outside recorded outcomes', async () => {
   mount(); await screen.findByRole('button', { name: 'Complete turnout' });
   fireEvent.click(screen.getByTestId('bulk-mode-toggle'));
   fireEvent.click(screen.getByRole('button', { name: 'Select turnout' })); fireEvent.click(screen.getByRole('button', { name: 'Select feed' }));
@@ -55,9 +70,9 @@ test('one mixed bulk confirmation identifies turnout rows and only other tasks b
   fireEvent.click(screen.getByTestId('bulk-complete-confirm'));
   await waitFor(() => expect(enqueueBulkComplete).toHaveBeenCalledWith([{ task_id: 'turnout', outcome: 'done', reason: '' }, { task_id: 'feed', outcome: 'done', reason: '' }], { shared_note: 'Recorded in bulk on Today', turnout_task_ids: ['turnout'] }));
   expect(screen.getByTestId('due_now:turnout:due')).toBeInTheDocument();
-  expect(await screen.findByTestId('completed_today:feed:completed')).toBeInTheDocument();
+  await checkFeedConfirmation('done', true);
 });
-test('FF-21-R005: each bulk row sends its own outcome and reason; a feed issue needs no feed review and shows as recorded', async () => {
+test('FF-21-R005: each bulk row sends its own outcome and reason; a feed issue needs no feed review and shows as recorded after acknowledgment', async () => {
   mount(); await screen.findByRole('button', { name: 'Complete turnout' });
   fireEvent.click(screen.getByTestId('bulk-mode-toggle'));
   fireEvent.click(screen.getByRole('button', { name: 'Select turnout' })); fireEvent.click(screen.getByRole('button', { name: 'Select feed' }));
@@ -65,7 +80,7 @@ test('FF-21-R005: each bulk row sends its own outcome and reason; a feed issue n
   fireEvent.click(screen.getByTestId('bulk-complete-confirm'));
   await waitFor(() => expect(enqueueBulkComplete).toHaveBeenCalledWith([{ task_id: 'turnout', outcome: 'skipped', reason: 'Field flooded' }, { task_id: 'feed', outcome: 'issue', reason: 'Bucket cracked' }], { shared_note: 'Recorded in bulk on Today', turnout_task_ids: ['turnout'] }));
   expect(screen.getByTestId('due_now:turnout:due')).toBeInTheDocument();
-  expect(await screen.findByTestId('completed_today:feed:completed')).toBeInTheDocument();
+  await checkFeedConfirmation('issue', true);
 });
 test('FF-21-R005: a selected row with no outcome stops the whole bulk send', async () => {
   mount(); await screen.findByRole('button', { name: 'Complete turnout' });

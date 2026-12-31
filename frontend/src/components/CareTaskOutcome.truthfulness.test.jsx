@@ -45,22 +45,46 @@ test('Today legacy mixed bucket is recorded outcomes, not an all-completed claim
  expect(within(group).getByRole('button',{name:/Recorded outcomes today/})).toHaveTextContent('2 records');fireEvent.click(within(group).getAllByRole('button')[0]);
  await screen.findByText('Not completed');expect(screen.getByText('Recorded complete')).toBeInTheDocument();expect(screen.queryByText('Completed today')).not.toBeInTheDocument();expect(enqueueSkip).not.toHaveBeenCalled();
 });
-test('Today explicit optimistic skip preserves not-completed meaning and exactly one skip handoff with the worker\'s reason',async()=>{
+async function confirmFeed(outcome, pendingLabel, recordedLabel) {
+ const skipped = outcome === 'skipped';
+ const command = { id: 'queued-one', task_id: 'one', kind: 'single', action: skipped ? 'skip' : 'complete',
+   body: skipped ? { refused: false, reason: 'Horse was at the vet' } : { outcome, payload_actual: { reason: 'Bucket cracked' } } };
+ await act(async () => mockQueueListener([{ ...command, state: 'queued' }]));
+ const pending = await screen.findByTestId('group-pending_feed');
+ expect(within(pending).getByTestId('task-row-one')).toHaveTextContent(pendingLabel);
+ expect(within(pending).getByText('Sync: queued')).toBeInTheDocument();
+ expect(screen.queryByTestId('group-completed_today')).toBeNull();
+ expect(screen.queryByTestId('task-recorded-one')).toBeNull();
+
+ mockGroups = { due_now: [], completed_today: [{
+   ...task('one', skipped ? 'skipped' : 'completed'), recorded_outcome: outcome,
+   recorded: { completion_id: 'server-one', outcome, corrected_by: 'correction', can_correct: true },
+ }] };
+ await act(async () => mockQueueListener([{ ...command, state: 'synced' }]));
+ const group = await screen.findByTestId('group-completed_today');
+ fireEvent.click(within(group).getAllByRole('button')[0]);
+ expect(await within(group).findByTestId('task-recorded-one')).toHaveTextContent(recordedLabel);
+ expect(screen.queryByTestId('group-pending_feed')).toBeNull();
+ expect(screen.queryByText('Recorded complete')).toBeNull();
+}
+
+test('Today queued feed skip preserves not-completed meaning and exactly one skip handoff with the worker\'s reason',async()=>{
  mockGroups.due_now=[task('one')];render(<MemoryRouter><Today/></MemoryRouter>);fireEvent.click(await screen.findByTestId('other-outcome-btn-one'));
  fireEvent.click(screen.getByTestId('task-outcome-choice-skipped-one'));expect(screen.getByTestId('task-outcome-record-one')).toBeDisabled();
  fireEvent.change(screen.getByTestId('task-outcome-reason-one'),{target:{value:'  Horse was at the vet  '}});fireEvent.click(screen.getByTestId('task-outcome-record-one'));
  await waitFor(()=>expect(enqueueSkip).toHaveBeenCalledTimes(1));expect(enqueueSkip).toHaveBeenCalledWith('one',{refused:false,reason:'Horse was at the vet'});
- await act(async()=>mockQueueListener([{id:'queued-one',task_id:'one',kind:'skip',state:'queued'}]));
- const group=await screen.findByTestId('group-completed_today');fireEvent.click(within(group).getAllByRole('button')[0]);await screen.findByText('Not completed');expect(screen.getByText('Sync: queued')).toBeInTheDocument();expect(mockComplete).not.toHaveBeenCalled();
+ await confirmFeed('skipped', 'Not Done awaiting confirmation', 'Not completed');
+ expect(enqueueSkip).toHaveBeenCalledTimes(1);
+ expect(mockComplete).not.toHaveBeenCalled();
 });
-test('Today: an issue recorded on a feed needs no feed review and shows as an issue at once, never as complete',async()=>{
+test('Today: an issue recorded on a feed needs no feed review and stays provisional until acknowledged, never showing as complete',async()=>{
  const {enqueueComplete}=require('../lib/taskSync');
  mockGroups.due_now=[task('one')];render(<MemoryRouter><Today/></MemoryRouter>);fireEvent.click(await screen.findByTestId('other-outcome-btn-one'));
  fireEvent.click(screen.getByTestId('task-outcome-choice-issue-one'));fireEvent.change(screen.getByTestId('task-outcome-reason-one'),{target:{value:'Bucket cracked'}});
  fireEvent.click(screen.getByTestId('task-outcome-record-one'));
  await waitFor(()=>expect(enqueueComplete).toHaveBeenCalledWith('one',{evidence_attachments:[],outcome:'issue',payload_actual:{reason:'Bucket cracked'}}));
- const group=await screen.findByTestId('group-completed_today');fireEvent.click(within(group).getAllByRole('button')[0]);
- expect(await screen.findByTestId('task-recorded-one')).toHaveTextContent('Recorded as an issue');expect(screen.queryByText('Recorded complete')).not.toBeInTheDocument();
+ await confirmFeed('issue', 'Issue awaiting confirmation', 'Recorded as an issue');
+ expect(enqueueComplete).toHaveBeenCalledTimes(1);
 });
 test('Feed Skip keeps existing semantic handler and does not require completion review',async()=>{
  mockTasks=[task('one')];render(<Feed/>);await screen.findByText('No current meals are recorded.');fireEvent.click(screen.getByRole('button',{name:'Skip'}));expect(mockSkip).toHaveBeenCalledTimes(1);expect(mockSkip).toHaveBeenCalledWith(mockTasks[0],{reason:'Skipped from Feed Room'});expect(mockComplete).not.toHaveBeenCalled();

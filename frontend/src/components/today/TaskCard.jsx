@@ -289,7 +289,11 @@ const TaskCard = ({
           <div className="mt-1 ml-[54px] text-sm text-equine-inkMuted" data-testid={`task-partly-done-${task.id}`}>{PARTLY_DONE_SO_FAR}</div>
         )}
         {/* FF-21-R005 PR 2: a recorded outcome is corrected where the server says this person may. */}
-        {!task.pendingFeedOutcome && !bulkMode && onCorrected && <OutcomeCorrection task={task} onCorrected={onCorrected} />}
+        {/* A fresh progress record for the same task must never inherit another record's draft or retry ID. */}
+        {!task.pendingFeedOutcome && !bulkMode && onCorrected && (
+          <OutcomeCorrection key={JSON.stringify([task.id, task.recorded?.completion_id])}
+            task={task} onCorrected={onCorrected} />
+        )}
         {!readOnly && <InstructionReviewNotices task={task} horses={horses} reviews={instructionReviews} />}
         {/* FF-08-R009: the horse's current care plan, one tap from the task. */}
         {(task.linked_horse_ids || []).filter((id) => horses[id]).slice(0, 3).map((id) => (
