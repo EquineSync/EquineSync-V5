@@ -1,0 +1,15 @@
+{
+  "name": "equinesync-staging-walks",
+  "private": true,
+  "description": "Scripted staging walks: Playwright replays of walk-pack rows on staging, one run per row.",
+  "scripts": {
+    "rows": "node list-rows.js",
+    "walk": "playwright test --config playwright.config.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  },
+  "engines": {
+    "node": "24.x"
+  }
+}

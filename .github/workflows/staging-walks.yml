@@ -1,0 +1,159 @@
+name: Staging walks
+
+# Scripted staging walks (route decision D2, 27 Dec 2026). Each walk in
+# walks/rows.json (one walk-pack row, walked by one person) is replayed on
+# staging by Playwright, signed in with an account made only for these scripts, so a checked row can be checked again
+# after later changes without anyone at a keyboard. Staging only: the target is
+# fixed in walks/lib/staging.js and every request to a production host is
+# aborted.
+#
+# Where it may run from: main only, started by hand or on the timer. There is
+# deliberately no pull_request, pull_request_target, push or workflow_run
+# trigger (backend/tests/test_staging_walks_workflow.py holds that). The
+# sign-in details are secrets of the staging-walks environment, whose
+# deployment branches are limited to main, so a run from any other branch
+# cannot read them even if this file were changed on that branch.
+#
+# Secrets (environment staging-walks): WALK_<PERSON>_EMAIL and
+# WALK_<PERSON>_PASSWORD for each person in walks/rows.json, and
+# WALK_EVIDENCE_KEY, which seals each row's screenshots (logs and artifacts of
+# a public repository are public). A value is never printed.
+#
+# Results: one artifact per walk, walk-row-<row>.<PERSON>, holding result.json
+# (row, person, steps, pass or fail, screenshot names and hashes, staging's
+# commits) and evidence.sealed; and walk-summary for the run.
+
+on:
+  workflow_dispatch:
+    inputs:
+      rows:
+        description: 'Row ids (every person''s walk) or <row>.<PERSON> ids from walks/rows.json, separated by commas, or "all"'
+        required: true
+        default: all
+        type: string
+  schedule:
+    # Daily, off the hour (GitHub delays or drops runs at :00).
+    - cron: '41 6 * * *'
+
+concurrency:
+  group: staging-walks
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '24'
+
+jobs:
+  plan:
+    name: Rows to walk
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.rows.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: /walks/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Pick the rows
+        id: rows
+        working-directory: walks
+        env:
+          # The input is read from the environment and checked against
+          # rows.json by list-rows.js; it never becomes part of a command.
+          ROWS: ${{ github.event_name == 'schedule' && 'all' || inputs.rows }}
+        run: node list-rows.js >> "$GITHUB_OUTPUT"
+
+  walk:
+    name: ${{ matrix.row }} ${{ matrix.person }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: staging-walks
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        working-directory: walks
+    env:
+      WALK_RUN: ${{ matrix.run }}
+      WALK_PERSON: ${{ matrix.person }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: /walks/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: walks/package-lock.json
+      - name: Install Playwright
+        # No install scripts run, and no secret is in this step's environment.
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright install --with-deps --only-shell chromium
+      - name: Walk the row
+        env:
+          # Only this row's person's details reach this step. A signed-out
+          # row has no such secrets, so both are empty. Each secret is named
+          # in full: one read by a computed name would send the runner every
+          # secret the repository has.
+          WALK_EMAIL: ${{ matrix.person == 'BARN_MANAGER' && secrets.WALK_BARN_MANAGER_EMAIL || matrix.person == 'GROOM' && secrets.WALK_GROOM_EMAIL || '' }}
+          WALK_PASSWORD: ${{ matrix.person == 'BARN_MANAGER' && secrets.WALK_BARN_MANAGER_PASSWORD || matrix.person == 'GROOM' && secrets.WALK_GROOM_PASSWORD || '' }}
+        run: npx playwright test --config playwright.config.js "rows/${WALK_RUN}.spec.js"
+      - name: Seal the screenshots
+        if: always()
+        env:
+          WALK_EVIDENCE_KEY: ${{ secrets.WALK_EVIDENCE_KEY }}
+        run: node seal-evidence.js "results/${WALK_RUN}"
+      - name: Keep the result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: walk-row-${{ matrix.run }}
+          # Only these two files: the screenshots in the clear are never uploaded.
+          path: |
+            walks/results/${{ matrix.run }}/result.json
+            walks/results/${{ matrix.run }}/evidence.sealed
+          if-no-files-found: warn
+          retention-days: 90
+
+  summary:
+    name: Walk summary
+    needs: [plan, walk]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: /walks/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: walk-row-*
+          path: downloaded
+      - name: Summarise
+        env:
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+        run: node walks/summarise.js downloaded summary.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: walk-summary
+          path: summary.json
+          retention-days: 90
