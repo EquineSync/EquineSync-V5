@@ -1155,6 +1155,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "trainer_proceeds_cents": pricing["trainer_proceeds_cents"],
             "platform_service_fee_cents": fee_cents,
             "platform_service_fee_bps": pricing["platform_service_fee_bps"],
+            # FF-33-R003 PR 1 (item 8 on #1670): the fee schedule version this purchase was priced with
+            # (package_pricing reads core/platform_service_fee, whose version this is), as barn, provider and agreement
+            # invoices record theirs. Evidence only: not one of CHECKOUT_TERM_FIELDS, so an open purchase is reused
+            # as before, and a reused one keeps what it recorded.
+            "pricing_version": psf.PRICING_VERSION,
             "payment_rail": body.payment_rail,
             "settlement_status": "awaiting_authorization" if body.payment_rail == RAIL_BANK_TRANSFER else None,
             "lesson_credits_total": package["lesson_credits"],
