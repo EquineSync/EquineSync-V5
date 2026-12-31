@@ -253,6 +253,27 @@ def user_safe(user: dict) -> dict:
     return _user_safe(user)
 
 
+def _with_standing_barns(user: dict, safe: dict, barns: list) -> list:
+    """FF-02-R005 (a), the page's mirror: a request in another barn lists the home barn and the barn it stands in,
+    even when ``barns_for``'s own read of the memberships answers none (``other_memberships`` answers ``[]`` on a
+    failed read). ``apply_active_barn`` read them once already to put the request in that barn, so both are known.
+
+    Without them ``barns`` was left out, ``home_role`` is stripped below, and the page read the barn's role as the
+    person's own (``frontend/src/lib/billingAccess.js`` ``ownRole``). Both are sent, not the home entry alone: alone,
+    it would be named as the barn stood in (``AppShell`` ``activeContextName``). Nothing changes at home, at sign-in
+    (no request barn), or when the read answers."""
+    home, here = user.get("home_barn_id"), user.get("barn_id")
+    if not home or not here or here == home:
+        return barns
+    out = list(barns)
+    if not any(entry.get("home") for entry in out):
+        out.insert(0, {"barn_id": home, "role": user.get("home_role"), "home": True, "name": None, "active": False})
+    if not any(entry.get("barn_id") == here for entry in out):
+        out.append({"barn_id": here, "role": user.get("role"), "home": False, "name": safe.get("barn_name"),
+                    "active": True})
+    return out
+
+
 async def user_safe_with_context(db, user: dict) -> dict:
     safe = user_safe(user)
     from core.billing_responsibility import capabilities
@@ -292,6 +313,7 @@ async def user_safe_with_context(db, user: dict) -> dict:
         barns = await barns_for(db, user)
     except Exception:
         barns = []
+    barns = _with_standing_barns(user, safe, barns)
     if len(barns) > 1:
         safe["barns"] = barns
     for internal in ("home_role", "home_workspace", "active_membership_id"):
