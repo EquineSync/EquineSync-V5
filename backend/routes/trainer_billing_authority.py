@@ -145,8 +145,10 @@ def build_router(*, db, get_current_user):
 
     @router.get('/receipts/{request_id}')
     async def receipt(request_id: str, response: Response, user=Depends(get_current_user),
-                      operation: Literal['create_binding', 'withdraw_proposal'] = 'create_binding'):
+                      operation: Literal['create_binding', 'withdraw_proposal', 'named_rider_proposal'] = 'create_binding'):
         response.headers['Cache-Control'] = 'no-store'
+        if operation == 'named_rider_proposal':
+            return await named.receipt(db, user, request_id)
         return await tba.receipt(db, user, request_id, operation=operation)
 
     @router.get('/legacy-review')
@@ -167,7 +169,7 @@ def build_router(*, db, get_current_user):
             raise HTTPException(422, 'Review this exact version and explicitly confirm your response')
         if agreement_id.startswith(named.PREFIX):
             return await named.respond(db, user, agreement_id, body)
-        if body.source_hash is not None:
+        if 'source_hash' in body.model_fields_set:
             raise HTTPException(422, 'Unexpected source hash for this agreement')
         answer = await tba.respond(db, user, agreement_id, body.version, body.accept)
         if body.accept and answer.get('status') == 'accepted':

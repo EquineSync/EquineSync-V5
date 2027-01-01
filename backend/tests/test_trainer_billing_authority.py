@@ -469,6 +469,8 @@ def test_named_riders_payer_reviews_and_accepts_exact_version(monkeypatch, mode)
         assert proposal.status_code == 200, proposal.text
         receipt = proposal.json()
         assert (await c.post(url, json=body)).json() == receipt
+        recovery = await c.get(f"{url}/receipts/{body['request_id']}?operation=named_rider_proposal")
+        assert recovery.json() == receipt
         opposite = 'per_rider' if mode == 'shared' else 'shared'
         assert (await c.post(url, json=named_terms(opposite))).status_code == 409
         identity = receipt['agreement_id']

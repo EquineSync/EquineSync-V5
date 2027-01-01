@@ -116,19 +116,36 @@ def _receipt(row):
     return {**{k: v for k, v in row.items() if k not in ('_id', 'payload_hash')}, 'effect_ready': False}
 
 
-async def _target(store, user, identity, number, *, responding=False, writing=False):
-    await tba.current_actor(store, user, fence_authority=writing)
-    row = await store[COLLECTION].find_one(barn_filter(user, {'id': identity}))
-    version = next((v for v in (row or {}).get('versions', []) if v['version'] == number), None)
+async def _authorize_version(store, user, row, version, *, responding=False, writing=False):
     if not version or (user['id'] != version['payer_user_id'] and
                        (responding or user['role'] != 'trainer' or user['id'] != row['trainer_user_id'])):
         raise HTTPException(404, 'Agreement unavailable')
     snapshot = {k: v for k, v in version.items() if k not in _DECISION_FIELDS}
-    if tba._terms_hash([identity, row['program_id'], snapshot]) != version.get('source_hash'):
+    if tba._terms_hash([row['id'], row['program_id'], snapshot]) != version.get('source_hash'):
         raise HTTPException(409, 'The reviewed version is unavailable')
     await _program(store, user, row['program_id'], row['trainer_user_id'], writing=writing)
     await _rider_names(store, user, version['payer_user_id'], version['beneficiary'], writing=writing)
+
+
+
+async def _target(store, user, identity, number, *, responding=False, writing=False):
+    await tba.current_actor(store, user, fence_authority=writing)
+    row = await store[COLLECTION].find_one(barn_filter(user, {'id': identity}))
+    version = next((v for v in (row or {}).get('versions', []) if v['version'] == number), None)
+    await _authorize_version(store, user, row, version, responding=responding, writing=writing)
     return row, version
+
+
+async def receipt(db, user, request_id):
+    await tba.require_trainer(db, user)
+    async with await db.client.start_session(snapshot=True) as session:
+        store = _SessionDB(db, session)
+        row = await store[tba.RECEIPTS].find_one(barn_filter(user, {'_id': tba.request_key(user, request_id),
+            'actor_id': user['id'], 'operation': 'named_rider_proposal'}))
+        if not row:
+            raise HTTPException(404, 'Agreement request receipt not found')
+        await _target(store, user, row['agreement_id'], row['version'])
+        return _receipt(row)
 
 
 async def read_version(db, user, identity, number):
@@ -147,10 +164,11 @@ async def visible_versions(db, user):
             party.append({'trainer_user_id': user['id']})
         locators = []
         query = barn_filter(user, {'$or': party})
-        async for row in store[COLLECTION].find(query, {'id': 1, 'versions.version': 1}):
+        await tba.current_actor(store, user)
+        async for row in store[COLLECTION].find(query):
             for item in row['versions']:
                 try:
-                    await _target(store, user, row['id'], item['version'])
+                    await _authorize_version(store, user, row, item)
                 except HTTPException as error:
                     if error.status_code not in (403, 404, 409):
                         raise
