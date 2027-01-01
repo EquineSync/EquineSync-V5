@@ -2671,3 +2671,154 @@ def test_later_week_booking_preview_uses_amended_per_rider_election(ctx, monkeyp
             "booked_quarters": booked, "remaining_quarters": 4 - booked}
         assert family[key]["allowance_status"] == status and "allowance_preview" not in family[key]
     assert ctx.uses() == []
+
+
+def test_guardian_time_move_requires_new_package_choice_before_single_delivery(ctx, monkeypatch):
+    from zoneinfo import ZoneInfo
+    from core import own_lessons
+    from core.auth import create_token
+    from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
+
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",lesson_extras")
+    student = ctx.key + "-student"
+    ctx.db.student_profiles.insert_one({"id": student, "barn_id": ctx.barn, "minor_status": "minor_13_to_17"})
+    ctx.db.riders.update_one({"id": ctx.rider}, {"$set": {
+        "age": 14, "full_name": "Synthetic student", "minor_status": "minor_13_to_17",
+        "student_profile_id": student}, "$unset": {"account_user_id": ""}})
+    ctx.db.guardian_links.insert_one({"id": ctx.key + "-link", "barn_id": ctx.barn, "student_profile_id": student,
+        "guardian_user_id": ctx.payer, "status": "active", "consent_status": "granted",
+        "authority_scopes": ["LESSON_PARTICIPATION", "BILLING_PAYMENT"]})
+    ctx.db.guardian_workflow_consents.insert_one({"id": ctx.key + "-v1", "barn_id": ctx.barn,
+        "student_profile_id": student, "guardian_user_id": ctx.payer, "workflow": WORKFLOW_LESSON_READY,
+        "scope_reference": student_workflow_scope(student, WORKFLOW_LESSON_READY),
+        "policy_version": "lesson-ready-v1", "status": "granted", "version": 1})
+
+    zone = ZoneInfo(ZONE)
+    today = datetime.now(zone).date()
+    day = today + timedelta(days=8 - today.weekday())  # Tuesday of the following barn week.
+    original = datetime(day.year, day.month, day.day, 9, tzinfo=zone).isoformat()
+    revised = datetime(day.year, day.month, day.day, 11, tzinfo=zone).isoformat()
+    week = day - timedelta(days=day.weekday())
+    # The family's current balance is read during the booking week; deadlines still use real time.
+    class FamilyClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            instant = datetime.combine(day, datetime.min.time(), zone).replace(hour=12)
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(own_lessons, "datetime", FamilyClock)
+    agreement = ctx.agreement(count=2, start=(today - timedelta(days=7)).isoformat(),
+                              through=(day + timedelta(days=14)).isoformat())
+    purchase = ctx.package(credits=2)
+    lesson = ctx.lesson(original)
+    path = f"/lessons/{lesson}"
+    choice_path = path + "/coverage-choice"
+    review_path = path + "/guardian-time-review"
+    move = {"start_time": revised, "duration_min": 45, "reason": "Synthetic guardian time comparison"}
+
+    def choices():
+        return ok(ctx.call("GET", choice_path))
+
+    def select_package():
+        options = choices()
+        assert {item["source"] for item in options["options"]} == {"allowance", "package"}
+        token = next(item["token"] for item in options["options"] if item["source"] == "package")
+        assert ok(ctx.call("POST", choice_path, {"token": token, "revision": options["revision"]}))["selected"] == "package"
+        return token
+
+    requests = "/my-lessons/booking-requests"
+    request = ok(ctx.call("POST", requests, {
+        "kind": "extra", "request_id": uuid4().hex, "rider_id": ctx.rider, "trainer_user_id": ctx.trainer,
+        "start_time": datetime.combine(day, datetime.min.time(), zone).replace(hour=14).isoformat(),
+        "duration_min": 45}, role="rider"))
+    assert request["status"] == "pending" and request["rider_id"] == ctx.rider
+
+    def request_row(path, role):
+        rows = ok(ctx.call("GET", path, role=role))["requests"]
+        row, = [r for r in rows if r["id"] == request["id"]]
+        assert row["version"] == request["version"]
+        return row
+
+    def check_estimates(status):
+        staff = request_row("/lesson-booking-requests", "trainer")
+        assert staff["requested_by_user_id"] == ctx.payer
+        expected = {"status": status}
+        if status == "available":
+            expected.update(period_start=week.isoformat(), period_end=(week + timedelta(days=6)).isoformat(),
+                            timezone=ZONE, total_quarters=8, used_quarters=0, required_quarters=4,
+                            booked_quarters=0, remaining_quarters=8)
+        assert staff["allowance_preview"] == expected
+        assert request_row(requests, "rider") == {**request, "allowance_status": status}
+
+    def committed_balance(package_remaining):
+        workspace = ok(ctx.call("GET", "/my-lessons", role="rider"))
+        assert [row["id"] for row in workspace["riders"]] == [ctx.rider]
+        balances = {row["id"]: row for row in workspace["allowances"]}
+        assert set(balances) == {"contract:" + agreement, "package:" + purchase}
+        assert all(row["rider_id"] == ctx.rider for row in balances.values())
+        assert balances["contract:" + agreement]["current_period"] == {
+            "start": week.isoformat(), "end": (week + timedelta(days=6)).isoformat(), "zone": ZONE,
+            "total_quarters": 8, "used_quarters": 0, "remaining_quarters": 8}
+        assert balances["package:" + purchase]["remaining"] == package_remaining
+
+    def family(start, decision):
+        rows = ok(ctx.call("GET", "/lessons", role="rider"))
+        row, = [entry for entry in rows if entry["id"] == lesson]
+        assert row["rider_id"] == ctx.rider and row["start_time"] == start
+        assert row["guardian_time_review"] == decision
+        assert {"coverage_choice_ref", "editor_proofs", "allowance_preview"}.isdisjoint(row)
+
+    def effects(spent):
+        row = ctx.db.trainer_package_purchases.find_one({"id": purchase})
+        assert row["lesson_credits_remaining"] == 2 - spent
+        assert [event["lesson_id"] for event in row["lesson_credit_events"]] == [lesson] * spent
+        assert not ctx.uses(lesson_id=lesson)
+        assert ctx.db.lesson_training_events.count_documents({"record_id": lesson, "event_type": "lesson.completed"}) == spent
+
+    old_token = select_package()
+    check_estimates("available")
+    committed_balance(2)
+    assert ok(ctx.call("POST", path + "/reschedule", move))["state"] == "guardian_time_review_required"
+    pending = ok(ctx.call("GET", review_path, role="rider"))
+    assert pending["state"] == "pending" and pending["start_time"] == revised and pending["lesson_id"] == lesson
+    family(original, pending)
+    assert choices()["selected"] == "package"
+    check_estimates("available")
+    effects(0)
+    approved = ok(ctx.call("POST", review_path, {
+        "confirm": True, "version": pending["version"], "start_time": revised}, role="rider"))
+    assert approved == {**pending, "state": "approved"}
+    family(original, approved)
+    assert choices()["selected"] == "package"
+    check_estimates("available")
+    effects(0)
+
+    assert ok(ctx.call("POST", path + "/reschedule", move))["start_time"] == revised
+    family(revised, approved)
+    stale = choices()
+    assert stale["selected"] is None and stale["needs_review"] is True
+    check_estimates("unavailable")
+    committed_balance(2)
+
+    # A second current guardian sees this request for the child, without its requester-only estimate.
+    other = ctx.key + "-other-guardian"
+    ctx.db.users.insert_one({"id": other, "email": other + "@example.invalid", "role": "parent",
+        "barn_id": ctx.barn, "status": "active", "account_status": "active", "role_status": "active",
+        "email_verified": True, "minor_status": "adult"})
+    ctx.db.guardian_links.insert_one({"id": other + "-link", "guardian_user_id": other, "barn_id": ctx.barn,
+        "student_profile_id": student, "status": "active", "consent_status": "granted",
+        "authority_scopes": ["LESSON_PARTICIPATION"]})
+    ctx.headers["other"] = {"Authorization": "Bearer " + create_token(other, "parent", ctx.barn),
+                            "X-Active-Barn": ctx.barn}
+    assert request_row(requests, "other") == request
+    refused(ctx.complete(lesson), "lesson_coverage_choice_changed")
+    assert not ctx.stored(lesson).get("completed")
+    effects(0)
+    assert select_package() != old_token
+    check_estimates("available")
+    effects(0)
+    command = {"request_id": "complete-" + ctx.key}
+    for _ in range(2):
+        assert ok(ctx.call("POST", path + "/complete", command))["completed"] is True
+        effects(1)
+        committed_balance(1)
