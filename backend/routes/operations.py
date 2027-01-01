@@ -1251,7 +1251,35 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # except a lessee's planned ride on the horse (horse_busy, _insert_lesson_in_session).
         return {**clean(doc), "overlaps": overlaps}
 
+    @router.post("/lessons/allowance-preview", dependencies=[Depends(require_capability("training:write", get_current_user))])
+    async def preview_lesson_allowance(body: LessonIn, request: Request, response: Response, user=Depends(get_current_user)):
+        from core import lesson_allowance, training_features
+
+        if not (training_features.enabled(training_features.LESSON_EXTRAS) and lesson_allowance.on()):
+            raise HTTPException(404, "Not found")
+        response.headers.update({"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"})
+        draft = await _validated_lesson_draft(body, request, user, reach=True, action="lesson.allowance_preview")
+        if not draft.get("trainer_id"):
+            return {"allowance_preview": None}
+        candidate = {
+            "trainer_user_id": draft["trainer_id"], "rider_id": draft["rider_id"],
+            "student_profile_id": draft.get("student_profile_id"), "start_time": draft["start_time"],
+        }
+        estimate = await lesson_allowance.booking_preview(db, user, candidate, reads={})
+        if estimate is None:
+            return {"allowance_preview": None}
+        # Staff scheduling needs the disposition of this draft. Shared allowance quantities stay with their own reader.
+        status = estimate.get("status")
+        return {"allowance_preview": {"status": status if status in ("available", "exhausted") else "unavailable"}}
+
     async def _prepare_lesson(body: LessonIn, request: Request, user, *, reach: bool = False) -> Dict[str, Any]:
+        doc = await _validated_lesson_draft(body, request, user, reach=reach, action="lesson.create")
+        from core import lesson_notices
+        if lesson_notices.on():  # C52: owed with the insert (TRAINING_FEATURES=lesson_notices)
+            doc["notice_outbox"] = [lesson_notices.entry("booked", doc["id"], user.get("id"))]
+        return doc
+
+    async def _validated_lesson_draft(body: LessonIn, request: Request, user, *, reach: bool, action: str) -> Dict[str, Any]:
         """create_lesson's checks: the rider and horse records, safety stops, the trainer, and the guardian gate.
         Returns the lesson to insert; nothing is written here. ``reach``: the booking is the writer's own, under
         training:write (POST /lessons), so a delegate's reach is asked (#1780). A group join books as the family and an
@@ -1316,16 +1344,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             scope_reference=guard_scope,
             policy_version="lesson-ready-v1",
             expected_state_token=body.guardian_state_token,
-            action="lesson.create",
+            action=action,
             request=request,
             user=user,
         )
         doc["guardian_guard_scope_reference"] = guard_scope
         doc["guardian_guard_policy_version"] = "lesson-ready-v1"
         doc["guardian_guard_state_token"] = gate.get("state_token")
-        from core import lesson_notices
-        if lesson_notices.on():  # C52: owed with the insert (TRAINING_FEATURES=lesson_notices)
-            doc["notice_outbox"] = [lesson_notices.entry("booked", doc["id"], user.get("id"))]
         return doc
 
     @router.post("/lessons/{lesson_id}/cancel", dependencies=[Depends(require_capability("training:write", get_current_user))])
