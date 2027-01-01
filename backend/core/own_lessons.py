@@ -111,7 +111,7 @@ async def family_lessons(db, user, rows):
     zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
     # An arena move changes the Facilities booking, not the lesson (FF-15-R007).
     arenas = await lesson_arena.booked_arenas(db, resolve_barn_id(user), rows)
-    return [{k: row.get(k) for k in FAMILY_LESSON_FIELDS}
+    views = [{k: row.get(k) for k in FAMILY_LESSON_FIELDS}
             | ({'group': True} if groups_visible and vacancies.is_group(row) else {})
             | ({'group_cancel_policy': 'waitlist' if row.get('group_waitlist_entry_id') else 'direct'}
                if group_rules and vacancies.is_group(row) else {})
@@ -124,6 +124,17 @@ async def family_lessons(db, user, rows):
                # FF-15-R010 slice 4 (lead, 3 Nov): the booking state (a stop shows "stopped", never why) and attendance.
                'outcome': lesson_outcome.family_outcome(row)}
             for row in rows]
+    from core import lesson_time_review
+    for row, view in zip(rows, views):
+        if row.get("guardian_time_review"):
+            try:
+                review = await lesson_time_review.read(db, user, row["id"])
+                if review["version"] == row["guardian_time_review"]["version"]:
+                    view["guardian_time_review"] = review
+            except HTTPException as exc:
+                if exc.status_code not in (403, 404, 409):
+                    raise
+    return views
 
 
 async def family_lesson_rows(db, user, riders):

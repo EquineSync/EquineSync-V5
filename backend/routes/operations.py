@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 
-from core import care_editor_commands
+from core import care_editor_commands, lesson_time_review
 
 import logging
 from datetime import date, datetime, time, timedelta, timezone
@@ -1895,6 +1895,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     # ---------------- Training ----------------
 
+    @router.get("/lessons/{lesson_id}/guardian-time-review")
+    async def guardian_time_review(lesson_id: str, response: Response, user=Depends(get_current_user)):
+        response.headers["Cache-Control"] = "private, no-store"
+        return await lesson_time_review.read(db, user, lesson_id)
+
+    @router.post("/lessons/{lesson_id}/guardian-time-review")
+    async def accept_guardian_time(lesson_id: str, body: lesson_time_review.TimeAssent, user=Depends(get_current_user)):
+        return await lesson_time_review.assent(db, user, lesson_id, body)
+
     @router.post("/lessons/{lesson_id}/reschedule", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def reschedule_lesson(lesson_id: str, body: LessonRescheduleIn, request: Request, user=Depends(get_current_user)):
         """Move a lesson to a new time. Allowed until it is marked complete,
@@ -1924,6 +1933,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         stops = await _staff_move_stop_warnings(user, existing) if to_come else []
         moved = await _move_lesson(scope, existing, start_time=checked["start_time"], duration_min=body.duration_min,
                                    reason=body.reason, user=user, request=request)
+        if moved.get("state") == "guardian_time_review_required":
+            return moved
         if checked["warnings"]:
             moved = {**moved, "conflict_warnings": checked["warnings"]}
         return {**moved, "safety_stop_warnings": stops} if stops else moved
@@ -2029,9 +2040,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         at = await lesson_leases.start_at(db, start_time, existing.get("barn_id"))
         ahead = at is None or at > datetime.now(timezone.utc)
 
+        previous_start = await lesson_leases.start_at(db, existing.get("start_time"), existing.get("barn_id"))
+        future_time_change = (previous_start is not None and at is not None and previous_start != at
+                              and min(previous_start, at) > datetime.now(timezone.utc))
+
         async def apply(session):
             # The stored identity is authoritative, even when a caller's preflight row is older.
-            current = await db.lessons.find_one(scope, {"_id": 0, "id": 1, "group_opening_id": 1}, session=session)
+            current = await db.lessons.find_one(scope, session=session)
             if current is None:
                 raise HTTPException(409, "This session changed. Review the current record before another action.")
             _require_individual_lesson_move(current)
@@ -2045,14 +2060,40 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     raise HTTPException(409, {"code": "lesson_conflict_review_required",
                                               "message": "This time has a conflict. Resolve it or choose another time; it cannot be overridden.",
                                               "blockers": ["participant_conflict_review_required"]})
-            changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state", "group_opening_id", "group_date")}}, proven_update({"$set": updates}), session=session)
+            review = None
+            change_time = start_time != existing.get("start_time")
+            pending_review = (current.get("guardian_time_review") or {})
+            if future_time_change or (ahead and change_time and pending_review and not pending_review.get("applied")):
+                from core.student_contact_authority import Store
+                review = await lesson_time_review.prepare_move(Store(db, session), current, start_time,
+                    duration_min if duration_min is not None else existing.get("duration_min"),
+                    can_propose=also is None and provenance is None)
+            pending = review is not None and not review.get("applied")
+            changes = dict(updates)
+            if pending:
+                changes = {"guardian_time_review": review}
+            elif review:
+                changes.update(guardian_time_review=review, guardian_guard_policy_version=review["version"],
+                               guardian_guard_scope_reference="lesson:" + lesson_id)
+            elif change_time and current.get("guardian_time_review"):
+                changes["guardian_time_review"] = None
+            reviewed_fields = ("guardian_time_review", "student_profile_id", "location_name", "trainer_user_id",
+                               "status", "cancelled", "completed", "updated_at", "start_time", "duration_min",
+                               "rider_id", "horse_id", "trainer_id", "substitution_state", "substitute_rider_id",
+                               "substitute_trainer_id", "substitute_horse_id", "group_opening_id", "group_date")
+            match = {**scope, **{key: existing.get(key, {"$exists": False}) for key in reviewed_fields}}
+            changed = await db.lessons.update_one(match, proven_update({"$set": changes}), session=session)
             if changed.matched_count != 1:
                 raise HTTPException(409, "This session changed. Review the current record before another action.")
+            if pending:
+                return {"id": lesson_id, "state": "guardian_time_review_required", "start_time": current["start_time"]}
             if also is not None:
                 await also(session)
 
-        await _lesson_transaction(user, subjects, apply,
+        pending = await _lesson_transaction(user, subjects, apply,
                                   unconfirmed="Move not confirmed. Refresh the lesson before trying again.")
+        if pending:
+            return pending
         await _record_lesson_training_event(
             "lessons", lesson_id, "lesson.rescheduled", user,
             {"from": existing.get("start_time"), "to": start_time, "reason": entry["reason"],

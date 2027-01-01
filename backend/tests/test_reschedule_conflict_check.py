@@ -246,7 +246,8 @@ def test_guardian_reviews_exact_revised_time_of_same_future_lesson(client, db):
     url = "/api/lessons/l_minor/guardian-time-review"
     headers = h(guardian, "parent")
     result = move(client, "l_minor", revised)
-    assert result.status_code == 409 and result.json()["detail"]["code"] == "guardian_time_review_required"
+    assert result.status_code == 200, result.text
+    assert result.json() == {"id": "l_minor", "state": "guardian_time_review_required", "start_time": original}
     assert lesson()["start_time"] == original
     pending = client.get(url, headers=headers).json()
     assert pending["state"] == "pending" and pending["start_time"] == revised
@@ -255,10 +256,19 @@ def test_guardian_reviews_exact_revised_time_of_same_future_lesson(client, db):
         assert client.post(url, headers=headers, json={**answer, **change}).status_code == 409
     assert client.get(url, headers=h()).status_code == 404
     assert client.get(url, headers=headers).json()["state"] == "pending"
+    assert move(client, "l_minor", revised).json()["state"] == "guardian_time_review_required"
+    assert lesson()["start_time"] == original
     assert client.post(url, headers=headers, json=answer).status_code == 200
     assert client.get(url, headers=headers).json() == {**pending, "state": "approved"}
     moved = move(client, "l_minor", revised)
     assert moved.status_code == 200 and lesson()["start_time"] == revised
     assert lesson()["guardian_guard_policy_version"] == pending["version"]
+    receipt = db.guardian_workflow_consents.find_one({"policy_version": pending["version"]})
+    assert (receipt["scope_reference"], receipt["reviewed_start_time"], receipt["granted_by_user_id"]) == (
+        "lesson:l_minor", revised, guardian)
+    family = client.get("/api/lessons", headers=headers)
+    assert family.status_code == 200, family.text
+    row = next(item for item in family.json() if item["id"] == "l_minor")
+    assert row["start_time"] == revised and row["guardian_time_review"] == {**pending, "state": "approved"}
     assert db.guardian_workflow_consents.find_one({"id": old["id"]}) == old
     assert client.get(url, headers=headers).json()["state"] == "approved"
