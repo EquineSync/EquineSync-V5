@@ -6,6 +6,7 @@ import { activeBarn, api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { can } from "../lib/permissions";
 import ScheduleChangeProposalPanel from "../components/ScheduleChangeProposalPanel";
+import LessonDraftEstimate from "../components/LessonDraftEstimate";
 import LessonRequestQueue from "../components/LessonRequestQueue";
 import CalendarImport from "../components/CalendarImport";
 import GoogleCalendarSync from "../components/GoogleCalendarSync";
@@ -146,6 +147,23 @@ function LessonsWorkspace() {
     duration_min: form.duration_min ? Number(form.duration_min) : 60,
     horse_id: form.horse_id && form.horse_id !== "__none__" ? form.horse_id : null,
   });
+
+  const renderEstimate = (form) => {
+    if (!canSchedule || scope.locked || !riders.some(r => r.id === form.rider_id)) return null;
+    if (!form.start_time || !Number.isFinite(Date.parse(form.start_time))) return null;
+    // A trainer schedules as self. Other schedulers need a selection offered by this form's trainer picker.
+    const trainerId = isTrainer ? user?.id : form.trainer_id;
+    if (!trainerId || trainerId === "__none__") return null;
+    if (!isTrainer && !fields.find(field => field.key === "trainer_id")?.opts.some(option => option.v === trainerId)) return null;
+    if (isTrainer && form.trainer_id && form.trainer_id !== trainerId) return null;
+    const { start_time, duration_min, horse_id } = transform(form);
+    if (!Number.isInteger(duration_min) || duration_min < 1 || duration_min > 480) return null;
+    const draft = JSON.stringify({
+      trainer_id: trainerId, rider_id: form.rider_id, start_time, duration_min, horse_id,
+      student_profile_id: form.student_profile_id || null,
+    });
+    return <LessonDraftEstimate key={draft} draft={draft} capture={capture} requestConfig={requestConfig} />;
+  };
 
   // Soft scheduling-conflict awareness — never blocks, never alarms.
   // Looks for any existing lesson within ±60 min of the proposed start
@@ -391,6 +409,7 @@ function LessonsWorkspace() {
         endpoint="/lessons"
         initialValues={{ start_time: defaultStart(), duration_min: 60, ...(riderParam ? { rider_id: riderParam } : {}) }}
         transform={transform}
+        renderTop={renderEstimate}
         renderWarnings={renderWarnings}
         submitLabel="Schedule"
         testidPrefix="lessons-add"
