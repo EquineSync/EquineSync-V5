@@ -462,3 +462,36 @@ def test_correction_access_explains_only_the_current_readers_readable_horses(cli
         refusal = read(horse_id)
         assert refusal.status_code == 404
         assert refusal.json() == {"detail": "Horse not found"}
+
+
+def test_provider_owner_needs_current_horse_access_to_read_correction_capabilities(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.users.update_one({"id": OWNER}, {"$set": {"role": "veterinarian"}})
+    headers = _headers(OWNER, "veterinarian")
+    detail = "/api/horses/h_comet"
+    capabilities = f"{detail}/identity-capabilities"
+
+    def assert_horse_withheld():
+        for path in (detail, capabilities):
+            response = client.get(path, headers=headers)
+            assert response.status_code == 404, path
+            assert response.json() == {"detail": "Horse not found"}, path
+
+    assert_horse_withheld()
+    assignment = db.horse_provider_assignments.insert_one({
+        "barn_id": BARN, "horse_id": "h_comet", "provider_user_id": OWNER,
+        "category": "vet", "status": "active",
+    })
+    horse = client.get(detail, headers=headers)
+    assert horse.status_code == 200
+    assert horse.json()["id"] == "h_comet"
+    response = client.get(capabilities, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["horse_id"] == "h_comet"
+    correction, = [row for row in response.json()["actions"] if row["action"] == "identity_correction"]
+    assert correction["available_to_you"] is False
+    assert correction["denial_reason"] == "Direct corrections require barn management access."
+
+    db.horse_provider_assignments.update_one({"_id": assignment.inserted_id}, {"$set": {"status": "ended"}})
+    assert_horse_withheld()
