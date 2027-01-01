@@ -68,9 +68,11 @@ import CareEditorStatus from "./CareEditorStatus";
 // been saved: no toast says it failed, and the card reads as it does for a lost response.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { UserCheck } from "lucide-react";
+import { Link, useInRouterContext } from "react-router-dom";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
 import { activeBarn, api, fmtDate, sessionIdentity } from "../lib/api";
+import { can } from "../lib/permissions";
 import { normalizeStaffDirectory, staffLabel } from "../lib/staffDirectory";
 import { Card, StatusPill } from "./Primitives";
 
@@ -88,6 +90,19 @@ const refused = (status) => status >= 400 && status < 500 && status !== 408 && s
 // The client refused what came back for a request it had sent, as belonging to a session, identity version or barn that
 // has since moved (lib/api.js marks each such error): whether the server applied it is not known here.
 const refusedOnReturn = (err) => err?.refusedOnReturn === true;
+
+// FF-13-R001: a delegate holding training:write can't open Training Sessions (/training admits management and trainers
+// only), so their way to the program editor is their own delegation row here. It shows while that row is live, names
+// training:write and is to the signed-in person, and while their session holds the capability, which the editor's
+// route guard reads (after an accept the card reads /auth/me again). In a router it is a Link; outside one, an anchor.
+const PROGRAMS_PATH = "/training/programs";
+const opensPrograms = (d, user) => d.live === true && Boolean(user?.id) && d.to_user_id === user.id
+  && Array.isArray(d.capabilities) && d.capabilities.includes("training:write") && can(user, "training:write");
+function ProgramsLink() {
+  const routed = useInRouterContext();
+  const props = { className: "btn-secondary text-sm !py-1.5 !px-3", "data-testid": "delegation-training-programs" };
+  return routed ? <Link to={PROGRAMS_PATH} {...props}>Training Programs</Link> : <a href={PROGRAMS_PATH} {...props}>Training Programs</a>;
+}
 
 export default function DelegationCard({ className = "", offersOnly = false }) {
   const auth = useAuth();  // null outside AuthProvider: nothing is read again
@@ -257,6 +272,7 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
               {declineId === d.id && d.can_respond && <div><input disabled={Boolean(answering)} aria-label="Reason for declining (optional)" value={declineReason} onChange={e => setDeclineReason(e.target.value)} className={input} /><button type="button" className="btn-secondary" disabled={Boolean(answering) || unconfirmed || sent.includes(d.id)} onClick={() => respond(d, "decline", declineReason)} data-testid={`delegation-decline-confirm-${d.id}`}>Confirm decline</button><button type="button" onClick={() => { setDeclineId(""); setDeclineReason(""); }}>Cancel</button></div>}
               <div className="flex items-center gap-2">
                 <StatusPill tone={d.live ? "success" : d.status === "revoked" ? "critical" : "neutral"}>{pill(d)}</StatusPill>
+                {opensPrograms(d, auth?.user) && <ProgramsLink />}
                 {d.status === "active" && !offersOnly && <button type="button" disabled={unconfirmed} onClick={() => { setRevokeId(d.id); setRevokeReason(""); }} data-testid={`delegation-revoke-${d.id}`} className="btn-secondary text-sm !py-1.5 !px-3 disabled:opacity-40">Revoke</button>}
                 {d.status === "pending" && d.can_withdraw && <button type="button" disabled={unconfirmed} onClick={() => { setRevokeId(d.id); setRevokeReason(""); }} data-testid={`delegation-withdraw-${d.id}`} className="btn-secondary text-sm !py-1.5 !px-3 disabled:opacity-40">Withdraw</button>}
                 {d.can_respond && <button type="button" disabled={Boolean(answering) || unconfirmed || sent.includes(d.id) || busy} onClick={() => respond(d, "accept")} data-testid={`delegation-accept-${d.id}`} className="btn-primary text-sm !py-1.5 !px-3 disabled:opacity-40">Accept</button>}

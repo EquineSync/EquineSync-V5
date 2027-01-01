@@ -1,0 +1,830 @@
+{
+  "responses": {
+    "apply": {
+      "created_at": "2026-12-24T11:40:07.787154+00:00",
+      "draft_by_user_id": null,
+      "draft_terms": null,
+      "earlier_terms": [
+        {
+          "replaced_at": "2026-12-24T11:40:07.858768+00:00",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Five-day flat program",
+            "update_cadence": "weekly"
+          },
+          "terms_version": 1
+        },
+        {
+          "replaced_at": "2026-12-24T11:40:08.172636+00:00",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "wed",
+                "fri"
+              ],
+              "sessions_per_week": 3
+            },
+            "discipline": "Show jumping",
+            "exception_policy": "A missed session is not made up.",
+            "name": "Three-day jumping program",
+            "update_cadence": "after_each_session"
+          },
+          "terms_version": 2
+        }
+      ],
+      "id": "tpg_cad612285bf9454fb4358fc2",
+      "status": "active",
+      "terms": {
+        "commitment": {
+          "days": [
+            "mon",
+            "tue"
+          ],
+          "sessions_per_week": 5
+        },
+        "discipline": "Dressage",
+        "exception_policy": "A session the trainer cancels is made up the next week.",
+        "name": "Five-day flat program",
+        "update_cadence": "weekly"
+      },
+      "terms_version": 3,
+      "trainer_user_id": "trainer_tp",
+      "updated_at": "2026-12-24T11:40:08.172702+00:00",
+      "version": 4
+    },
+    "archive": {
+      "created_at": "2026-12-24T11:40:07.787154+00:00",
+      "draft_by_user_id": null,
+      "draft_terms": null,
+      "earlier_terms": [
+        {
+          "replaced_at": "2026-12-24T11:40:07.858768+00:00",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Five-day flat program",
+            "update_cadence": "weekly"
+          },
+          "terms_version": 1
+        },
+        {
+          "replaced_at": "2026-12-24T11:40:08.172636+00:00",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "wed",
+                "fri"
+              ],
+              "sessions_per_week": 3
+            },
+            "discipline": "Show jumping",
+            "exception_policy": "A missed session is not made up.",
+            "name": "Three-day jumping program",
+            "update_cadence": "after_each_session"
+          },
+          "terms_version": 2
+        }
+      ],
+      "id": "tpg_cad612285bf9454fb4358fc2",
+      "status": "archived",
+      "terms": {
+        "commitment": {
+          "days": [
+            "mon",
+            "tue"
+          ],
+          "sessions_per_week": 5
+        },
+        "discipline": "Dressage",
+        "exception_policy": "A session the trainer cancels is made up the next week.",
+        "name": "Five-day flat program",
+        "update_cadence": "weekly"
+      },
+      "terms_version": 3,
+      "trainer_user_id": "trainer_tp",
+      "updated_at": "2026-12-24T11:40:08.599198+00:00",
+      "version": 7
+    },
+    "archived_edit": {
+      "detail": {
+        "code": "program_archived",
+        "message": "This program is archived."
+      },
+      "status": 409
+    },
+    "bad_terms": {
+      "detail": "sessions_per_week must be a whole number from 1 to 14.",
+      "status": 422
+    },
+    "create": {
+      "created_at": "2026-12-24T11:40:07.787154+00:00",
+      "draft_by_user_id": null,
+      "draft_terms": null,
+      "earlier_terms": [],
+      "id": "tpg_cad612285bf9454fb4358fc2",
+      "status": "active",
+      "terms": {
+        "commitment": {
+          "days": [
+            "mon",
+            "tue"
+          ],
+          "sessions_per_week": 5
+        },
+        "discipline": "Dressage",
+        "exception_policy": "A session the trainer cancels is made up within the week.",
+        "name": "Five-day flat program",
+        "update_cadence": "weekly"
+      },
+      "terms_version": 1,
+      "trainer_user_id": "trainer_tp",
+      "updated_at": "2026-12-24T11:40:07.787154+00:00",
+      "version": 1
+    },
+    "delegate_create": {
+      "created_at": "2026-12-24T11:40:08.401530+00:00",
+      "draft_by_user_id": null,
+      "draft_terms": null,
+      "earlier_terms": [],
+      "id": "tpg_e15c397f74b245429d09a01f",
+      "status": "draft",
+      "terms": {
+        "commitment": {
+          "days": [],
+          "sessions_per_week": 2
+        },
+        "discipline": "Dressage",
+        "exception_policy": "A session the trainer cancels is made up within the week.",
+        "name": "Two-day groundwork program",
+        "update_cadence": "none"
+      },
+      "terms_version": 1,
+      "trainer_user_id": "trainer_tp",
+      "updated_at": "2026-12-24T11:40:08.401530+00:00",
+      "version": 1
+    },
+    "delegate_list": {
+      "items": [
+        {
+          "created_at": "2026-12-24T11:40:07.787154+00:00",
+          "draft_by_user_id": "groom_tp",
+          "draft_terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up the next week.",
+            "name": "Five-day flat program",
+            "update_cadence": "weekly"
+          },
+          "earlier_terms": [
+            {
+              "replaced_at": "2026-12-24T11:40:07.858768+00:00",
+              "terms": {
+                "commitment": {
+                  "days": [
+                    "mon",
+                    "tue"
+                  ],
+                  "sessions_per_week": 5
+                },
+                "discipline": "Dressage",
+                "exception_policy": "A session the trainer cancels is made up within the week.",
+                "name": "Five-day flat program",
+                "update_cadence": "weekly"
+              },
+              "terms_version": 1
+            }
+          ],
+          "id": "tpg_cad612285bf9454fb4358fc2",
+          "status": "active",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "wed",
+                "fri"
+              ],
+              "sessions_per_week": 3
+            },
+            "discipline": "Show jumping",
+            "exception_policy": "A missed session is not made up.",
+            "name": "Three-day jumping program",
+            "update_cadence": "after_each_session"
+          },
+          "terms_version": 2,
+          "trainer_user_id": "trainer_tp",
+          "updated_at": "2026-12-24T11:40:08.038566+00:00",
+          "version": 3
+        }
+      ]
+    },
+    "delegate_publish": {
+      "detail": "Only barn management or the program's trainer manage training programs.",
+      "status": 403
+    },
+    "delegate_terms": {
+      "created_at": "2026-12-24T11:40:07.787154+00:00",
+      "draft_by_user_id": "groom_tp",
+      "draft_terms": {
+        "commitment": {
+          "days": [
+            "mon",
+            "tue"
+          ],
+          "sessions_per_week": 5
+        },
+        "discipline": "Dressage",
+        "exception_policy": "A session the trainer cancels is made up the next week.",
+        "name": "Five-day flat program",
+        "update_cadence": "weekly"
+      },
+      "earlier_terms": [
+        {
+          "replaced_at": "2026-12-24T11:40:07.858768+00:00",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Five-day flat program",
+            "update_cadence": "weekly"
+          },
+          "terms_version": 1
+        }
+      ],
+      "id": "tpg_cad612285bf9454fb4358fc2",
+      "status": "active",
+      "terms": {
+        "commitment": {
+          "days": [
+            "mon",
+            "wed",
+            "fri"
+          ],
+          "sessions_per_week": 3
+        },
+        "discipline": "Show jumping",
+        "exception_policy": "A missed session is not made up.",
+        "name": "Three-day jumping program",
+        "update_cadence": "after_each_session"
+      },
+      "terms_version": 2,
+      "trainer_user_id": "trainer_tp",
+      "updated_at": "2026-12-24T11:40:08.038566+00:00",
+      "version": 3
+    },
+    "delegate_terms_again": {
+      "created_at": "2026-12-24T11:40:07.787154+00:00",
+      "draft_by_user_id": "groom_tp",
+      "draft_terms": {
+        "commitment": {
+          "days": [
+            "mon",
+            "tue"
+          ],
+          "sessions_per_week": 5
+        },
+        "discipline": "Dressage",
+        "exception_policy": "A session the trainer cancels is made up within the week.",
+        "name": "Five-day flat program, spring",
+        "update_cadence": "weekly"
+      },
+      "earlier_terms": [
+        {
+          "replaced_at": "2026-12-24T11:40:07.858768+00:00",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Five-day flat program",
+            "update_cadence": "weekly"
+          },
+          "terms_version": 1
+        },
+        {
+          "replaced_at": "2026-12-24T11:40:08.172636+00:00",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "wed",
+                "fri"
+              ],
+              "sessions_per_week": 3
+            },
+            "discipline": "Show jumping",
+            "exception_policy": "A missed session is not made up.",
+            "name": "Three-day jumping program",
+            "update_cadence": "after_each_session"
+          },
+          "terms_version": 2
+        }
+      ],
+      "id": "tpg_cad612285bf9454fb4358fc2",
+      "status": "active",
+      "terms": {
+        "commitment": {
+          "days": [
+            "mon",
+            "tue"
+          ],
+          "sessions_per_week": 5
+        },
+        "discipline": "Dressage",
+        "exception_policy": "A session the trainer cancels is made up the next week.",
+        "name": "Five-day flat program",
+        "update_cadence": "weekly"
+      },
+      "terms_version": 3,
+      "trainer_user_id": "trainer_tp",
+      "updated_at": "2026-12-24T11:40:08.259788+00:00",
+      "version": 5
+    },
+    "delegations": {
+      "active_for_me": [
+        "training:write"
+      ],
+      "can_delegate": false,
+      "delegable_capabilities": [
+        "operations:write",
+        "training:write",
+        "health:write",
+        "incident:resolve",
+        "safety_stop:lift",
+        "care:acknowledge_miss",
+        "stall_rest:manage",
+        "service_request:approve",
+        "service_request:decline",
+        "owner_update:publish",
+        "ai_draft:review",
+        "staff:read"
+      ],
+      "delegations": [
+        {
+          "barn_id": "barn_tp",
+          "capabilities": [
+            "training:write"
+          ],
+          "created_at": "2026-01-01T00:00:00+00:00",
+          "ends_at": "2099-01-01T00:00:00+00:00",
+          "from_name": "trainer_tp",
+          "from_role": "trainer",
+          "from_user_id": "trainer_tp",
+          "id": "dlg_tpc",
+          "live": true,
+          "reason": "Away at a show",
+          "starts_at": "2026-01-01T00:00:00+00:00",
+          "status": "active",
+          "to_name": "groom_tp",
+          "to_role": "groom",
+          "to_user_id": "groom_tp"
+        }
+      ]
+    },
+    "directory": {
+      "items": [
+        {
+          "email": "groom_2@example.test",
+          "full_name": "groom_2",
+          "id": "groom_2",
+          "role": "groom"
+        },
+        {
+          "email": "groom_tp@example.test",
+          "full_name": "groom_tp",
+          "id": "groom_tp",
+          "role": "groom"
+        },
+        {
+          "email": "manager_tp@example.test",
+          "full_name": "manager_tp",
+          "id": "manager_tp",
+          "role": "barn_manager"
+        },
+        {
+          "email": "trainer_2@example.test",
+          "full_name": "trainer_2",
+          "id": "trainer_2",
+          "role": "trainer"
+        },
+        {
+          "email": "trainer_tp@example.test",
+          "full_name": "trainer_tp",
+          "id": "trainer_tp",
+          "role": "trainer"
+        }
+      ]
+    },
+    "discard": {
+      "created_at": "2026-12-24T11:40:07.787154+00:00",
+      "draft_by_user_id": null,
+      "draft_terms": null,
+      "earlier_terms": [
+        {
+          "replaced_at": "2026-12-24T11:40:07.858768+00:00",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Five-day flat program",
+            "update_cadence": "weekly"
+          },
+          "terms_version": 1
+        },
+        {
+          "replaced_at": "2026-12-24T11:40:08.172636+00:00",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "wed",
+                "fri"
+              ],
+              "sessions_per_week": 3
+            },
+            "discipline": "Show jumping",
+            "exception_policy": "A missed session is not made up.",
+            "name": "Three-day jumping program",
+            "update_cadence": "after_each_session"
+          },
+          "terms_version": 2
+        }
+      ],
+      "id": "tpg_cad612285bf9454fb4358fc2",
+      "status": "active",
+      "terms": {
+        "commitment": {
+          "days": [
+            "mon",
+            "tue"
+          ],
+          "sessions_per_week": 5
+        },
+        "discipline": "Dressage",
+        "exception_policy": "A session the trainer cancels is made up the next week.",
+        "name": "Five-day flat program",
+        "update_cadence": "weekly"
+      },
+      "terms_version": 3,
+      "trainer_user_id": "trainer_tp",
+      "updated_at": "2026-12-24T11:40:08.329291+00:00",
+      "version": 6
+    },
+    "list": {
+      "items": [
+        {
+          "created_at": "2026-12-24T11:40:07.787154+00:00",
+          "draft_by_user_id": null,
+          "draft_terms": null,
+          "earlier_terms": [
+            {
+              "replaced_at": "2026-12-24T11:40:07.858768+00:00",
+              "terms": {
+                "commitment": {
+                  "days": [
+                    "mon",
+                    "tue"
+                  ],
+                  "sessions_per_week": 5
+                },
+                "discipline": "Dressage",
+                "exception_policy": "A session the trainer cancels is made up within the week.",
+                "name": "Five-day flat program",
+                "update_cadence": "weekly"
+              },
+              "terms_version": 1
+            },
+            {
+              "replaced_at": "2026-12-24T11:40:08.172636+00:00",
+              "terms": {
+                "commitment": {
+                  "days": [
+                    "mon",
+                    "wed",
+                    "fri"
+                  ],
+                  "sessions_per_week": 3
+                },
+                "discipline": "Show jumping",
+                "exception_policy": "A missed session is not made up.",
+                "name": "Three-day jumping program",
+                "update_cadence": "after_each_session"
+              },
+              "terms_version": 2
+            }
+          ],
+          "id": "tpg_cad612285bf9454fb4358fc2",
+          "status": "archived",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up the next week.",
+            "name": "Five-day flat program",
+            "update_cadence": "weekly"
+          },
+          "terms_version": 3,
+          "trainer_user_id": "trainer_tp",
+          "updated_at": "2026-12-24T11:40:08.599198+00:00",
+          "version": 7
+        },
+        {
+          "created_at": "2026-12-24T11:40:08.401530+00:00",
+          "draft_by_user_id": null,
+          "draft_terms": null,
+          "earlier_terms": [],
+          "id": "tpg_e15c397f74b245429d09a01f",
+          "status": "active",
+          "terms": {
+            "commitment": {
+              "days": [],
+              "sessions_per_week": 2
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Two-day groundwork program",
+            "update_cadence": "none"
+          },
+          "terms_version": 1,
+          "trainer_user_id": "trainer_tp",
+          "updated_at": "2026-12-24T11:40:08.472871+00:00",
+          "version": 2
+        },
+        {
+          "created_at": "2026-12-24T11:40:08.519792+00:00",
+          "draft_by_user_id": null,
+          "draft_terms": null,
+          "earlier_terms": [],
+          "id": "tpg_a2236985a91d4ac9a6da2f2e",
+          "status": "active",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Hack and hill program",
+            "update_cadence": "weekly"
+          },
+          "terms_version": 1,
+          "trainer_user_id": "trainer_2",
+          "updated_at": "2026-12-24T11:40:08.519792+00:00",
+          "version": 1
+        }
+      ]
+    },
+    "list_empty": {
+      "items": []
+    },
+    "manager_create": {
+      "created_at": "2026-12-24T11:40:08.519792+00:00",
+      "draft_by_user_id": null,
+      "draft_terms": null,
+      "earlier_terms": [],
+      "id": "tpg_a2236985a91d4ac9a6da2f2e",
+      "status": "active",
+      "terms": {
+        "commitment": {
+          "days": [
+            "mon",
+            "tue"
+          ],
+          "sessions_per_week": 5
+        },
+        "discipline": "Dressage",
+        "exception_policy": "A session the trainer cancels is made up within the week.",
+        "name": "Hack and hill program",
+        "update_cadence": "weekly"
+      },
+      "terms_version": 1,
+      "trainer_user_id": "trainer_2",
+      "updated_at": "2026-12-24T11:40:08.519792+00:00",
+      "version": 1
+    },
+    "off": {
+      "detail": "Not found",
+      "status": 404
+    },
+    "publish": {
+      "created_at": "2026-12-24T11:40:08.401530+00:00",
+      "draft_by_user_id": null,
+      "draft_terms": null,
+      "earlier_terms": [],
+      "id": "tpg_e15c397f74b245429d09a01f",
+      "status": "active",
+      "terms": {
+        "commitment": {
+          "days": [],
+          "sessions_per_week": 2
+        },
+        "discipline": "Dressage",
+        "exception_policy": "A session the trainer cancels is made up within the week.",
+        "name": "Two-day groundwork program",
+        "update_cadence": "none"
+      },
+      "terms_version": 1,
+      "trainer_user_id": "trainer_tp",
+      "updated_at": "2026-12-24T11:40:08.472871+00:00",
+      "version": 2
+    },
+    "refused": {
+      "detail": "Insufficient permissions",
+      "status": 403
+    },
+    "stale": {
+      "detail": {
+        "code": "changed",
+        "message": "This record changed. Review it again."
+      },
+      "status": 409
+    },
+    "terms": {
+      "created_at": "2026-12-24T11:40:07.787154+00:00",
+      "draft_by_user_id": null,
+      "draft_terms": null,
+      "earlier_terms": [
+        {
+          "replaced_at": "2026-12-24T11:40:07.858768+00:00",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Five-day flat program",
+            "update_cadence": "weekly"
+          },
+          "terms_version": 1
+        }
+      ],
+      "id": "tpg_cad612285bf9454fb4358fc2",
+      "status": "active",
+      "terms": {
+        "commitment": {
+          "days": [
+            "mon",
+            "wed",
+            "fri"
+          ],
+          "sessions_per_week": 3
+        },
+        "discipline": "Show jumping",
+        "exception_policy": "A missed session is not made up.",
+        "name": "Three-day jumping program",
+        "update_cadence": "after_each_session"
+      },
+      "terms_version": 2,
+      "trainer_user_id": "trainer_tp",
+      "updated_at": "2026-12-24T11:40:07.858805+00:00",
+      "version": 2
+    }
+  },
+  "sent": {
+    "apply": {
+      "decision": "apply",
+      "version": 3
+    },
+    "archive": {
+      "version": 6
+    },
+    "create": {
+      "commitment": {
+        "days": [
+          "mon",
+          "tue"
+        ],
+        "sessions_per_week": 5
+      },
+      "discipline": "Dressage",
+      "exception_policy": "A session the trainer cancels is made up within the week.",
+      "name": "Five-day flat program",
+      "update_cadence": "weekly"
+    },
+    "delegate_create": {
+      "commitment": {
+        "days": [],
+        "sessions_per_week": 2
+      },
+      "discipline": "Dressage",
+      "exception_policy": "A session the trainer cancels is made up within the week.",
+      "name": "Two-day groundwork program",
+      "update_cadence": "none"
+    },
+    "delegate_terms": {
+      "commitment": {
+        "days": [
+          "mon",
+          "tue"
+        ],
+        "sessions_per_week": 5
+      },
+      "discipline": "Dressage",
+      "exception_policy": "A session the trainer cancels is made up the next week.",
+      "name": "Five-day flat program",
+      "update_cadence": "weekly",
+      "version": 2
+    },
+    "delegate_terms_again": {
+      "commitment": {
+        "days": [
+          "mon",
+          "tue"
+        ],
+        "sessions_per_week": 5
+      },
+      "discipline": "Dressage",
+      "exception_policy": "A session the trainer cancels is made up within the week.",
+      "name": "Five-day flat program, spring",
+      "update_cadence": "weekly",
+      "version": 4
+    },
+    "discard": {
+      "decision": "discard",
+      "version": 5
+    },
+    "manager_create": {
+      "commitment": {
+        "days": [
+          "mon",
+          "tue"
+        ],
+        "sessions_per_week": 5
+      },
+      "discipline": "Dressage",
+      "exception_policy": "A session the trainer cancels is made up within the week.",
+      "name": "Hack and hill program",
+      "trainer_user_id": "trainer_2",
+      "update_cadence": "weekly"
+    },
+    "publish": {
+      "version": 1
+    },
+    "terms": {
+      "commitment": {
+        "days": [
+          "mon",
+          "wed",
+          "fri"
+        ],
+        "sessions_per_week": 3
+      },
+      "discipline": "Show jumping",
+      "exception_policy": "A missed session is not made up.",
+      "name": "Three-day jumping program",
+      "update_cadence": "after_each_session",
+      "version": 1
+    }
+  }
+}

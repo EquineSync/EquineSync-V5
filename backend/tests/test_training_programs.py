@@ -421,6 +421,21 @@ def test_a_draft_written_before_the_trainers_own_edit_is_never_applied(client, d
     assert ok(_dd(client, mine, "tp-dd-disc", "discard", user="groom_tp"))["draft_terms"] is None  # the delegate may drop their own draft
 
 
+def test_a_delegates_discard_sent_again_answers_as_it_did_the_first_time(client, db):
+    """FF-13-R001 C2: the editor's Check Again resends a write whose answer was lost, under the same request id. A
+    delegate's discard clears the draft's author, so the replay must answer before the check that reads it."""
+    live = ok(program(client))
+    _delegate(db)
+    pending = ok(client.put(f"/api/training-programs/{live['id']}/terms", headers=h("groom_tp"), json={
+        "request_id": "tp-dterms-r", "version": live["version"], **{**TERMS, "update_cadence": "none"}}))
+    first = ok(_dd(client, pending, "tp-dd-again", "discard", user="groom_tp"))
+    assert first["draft_terms"] is None and first["draft_by_user_id"] is None
+    assert ok(_dd(client, pending, "tp-dd-again", "discard", user="groom_tp")) == first
+    assert db.training_programs.find_one({"id": live["id"]})["version"] == first["version"]  # applied once
+    # A new request to discard is refused: the draft is gone, so there is no draft of theirs left to drop.
+    assert _dd(client, pending, "tp-dd-new", "discard", user="groom_tp").status_code == 403
+
+
 def test_stale_publish_and_apply_after_archive_are_refused(client, db):
     live = ok(program(client))
     _delegate(db)

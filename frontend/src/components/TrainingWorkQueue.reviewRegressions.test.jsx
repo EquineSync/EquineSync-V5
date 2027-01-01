@@ -1,5 +1,6 @@
 import React from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { api } from "../lib/api";
 import TrainingWorkQueue from "./TrainingWorkQueue";
 
@@ -88,7 +89,9 @@ function mount(readRow, {
     }
     throw new Error(`Unexpected GET ${url}`);
   });
-  render(<TrainingWorkQueue user={{ ...trainer, role }} requestConfig={scope} horses={[{ id: open.horse_id, name: "Comet" }]} />);
+  // In a router: beside Training work the queue links to Training Programs (FF-13-R001).
+  render(<MemoryRouter><TrainingWorkQueue user={{ ...trainer, role }} requestConfig={scope}
+    horses={[{ id: open.horse_id, name: "Comet" }]} /></MemoryRouter>);
 }
 
 const queueCalls = () => api.get.mock.calls.filter(([path]) => path === queuePath);
