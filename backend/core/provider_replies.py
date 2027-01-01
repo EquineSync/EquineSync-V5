@@ -1,0 +1,141 @@
+"""G-096 (decided 25 Dec 2026), behind ``COMMS_FEATURES=provider_replies``: an owner replies in the inbox to a message
+a service provider sent them about their horse. The reply stays in that conversation, under the rules the provider's own
+send has, and only where the provider will read it. A guardian for a minor owner replies too once a later change opens
+it, before the switch is on; until then a guardian's reply is held.
+
+core/participant_replies.authority holds every message about a horse or from a provider. With the switch on, this opens
+one kind: a provider's own message (core/participant_inbox.provider_sent) about a horse, sent to this reader alone. The
+reply goes back to that provider and no one else.
+
+The reader keeps every check a reply has today: a current adult in a current membership of this barn, past the minor
+rules. A message naming a minor, or anyone of unknown age, the provider included, stays held. So does one that copied
+a guardian (a provider writing to a minor with C47 off): replies aren't opened to minors. A contact block between the
+reader and the provider, either way round, holds the reply (decided 27 Dec 2026), where the block applies.
+
+The provider has no membership here. Instead, for the reply to be stored, the provider must:
+
+* still hold Premium messaging, which their messages list needs, so the reply is never stored where they can't read it;
+* still be able to write to this reader about this horse now (core/provider_messaging.recipients_for_horse): a current
+  grant for the horse in this barn, and the reader still an owner of it. The provider may write to the horse's trainer
+  and the barn's staff too, and to a guardian in a minor owner's place, but a reply here is only an owner's for now: a
+  guardian's standing also rests on the minor's age records and protected reports, which the later change fences.
+
+The rows this relies on are fenced in the reply's transaction with the others it relies on: the grant rows, the horse's
+row (its owners) and the provider's Premium plan rows. A change to any of them while the reply is stored makes it try
+again, and be held if it no longer may. Each of these rows is then put back as it
+was in the same transaction (core/participant_replies.send): the fence's write is what conflicts, and nothing is left on
+the row. A share of the horse's ledger shows the grant rows, so it reads the same before and after a reply, its reviewed
+version included. In the send's own check the provider's standing is read from the database itself and the rows to
+fence through the reply's snapshot; the open view, which the send runs too, reads both through the store it is given.
+
+A reply to a provider carries no files. A provider opens a message's files only in their own barn, so a file on such a
+reply would never reach them; files to providers are a later feature. Anything held answers the reply route's own
+sentence.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from fastapi import HTTPException
+
+from core import comms_features
+
+ASSIGNMENTS = "horse_provider_assignments"
+# Where a provider's grant for a horse is kept (core/provider_access.provider_grants): a barn's provider assignment, or
+# an owner's ledger grant (FD-27, core/horse_ledger_grants.COLLECTION). The reply puts these rows back after fencing.
+GRANTS = frozenset({ASSIGNMENTS, "horse_access_grants"})
+# The plan rows a provider's Premium is read from as well as their account (core/provider_entitlements).
+PLANS = "subscriptions"
+# Every row the reply fences for the provider's side, each put back after its fence: none of them changes for a reply.
+PUT_BACK = GRANTS | {"horses", PLANS}
+
+
+def enabled() -> bool:
+    return comms_features.enabled(comms_features.PROVIDER_REPLIES)
+
+
+async def blocked(db, barn_id: Any, provider_id: str, reader_id: str, *, session=None) -> bool:
+    """A contact block between the reader and the provider, either way round (decided 27 Dec 2026), where the block
+    applies: core/contact_blocks.blocked_among decides that, as it does for every send. A provider can't make a block
+    today (the block route needs a participant role); that way round is held too, should one ever be able to."""
+    from core import contact_blocks
+    if await contact_blocks.blocked_among(db, barn_id=barn_id, sender_id=provider_id, recipient_ids=[reader_id],
+                                          session=session):
+        return True   # the reader blocked the provider
+    return bool(await contact_blocks.blocked_among(db, barn_id=barn_id, sender_id=reader_id,
+                                                   recipient_ids=[provider_id], session=session))
+
+
+def provider_of(user: Dict[str, Any], root: Dict[str, Any], people: Set[str]) -> Optional[str]:
+    """The provider who sent this message, when it is one this reader may answer: with the switch on, the provider's own
+    message about a horse, to this reader and no one else (no guardian copied either). None for anything else, which
+    stays held."""
+    from core import participant_inbox as inbox   # call time: harnesses stub other core modules
+    if not enabled() or not inbox.provider_sent(root):
+        return None
+    provider, horse = root.get("provider_user_id"), root.get("horse_id")
+    if not (isinstance(provider, str) and provider and root.get("from_user_id") == provider and isinstance(horse, str) and horse):
+        return None
+    if root.get("to_user_id") != user.get("id") or people != {provider, user.get("id")}:
+        return None
+    return provider
+
+
+async def standing(live, db, user: Dict[str, Any], context: Dict[str, Any], root: Dict[str, Any],
+                   provider: Dict[str, Any]) -> Tuple[List[Tuple[str, Dict[str, Any]]], List[Any]]:
+    """The provider's side of a reply to their message: the rows it relies on, to fence, and what was read. ``live`` is
+    the database itself in the send's own check; ``db`` the reply's store, through which each row to fence is read."""
+    from core import horse_ledger_grants as hlg
+    from core import provider_messaging as pm
+    from core.participant_replies import held
+    from core.provider_access import is_provider_user, provider_grants
+    from core.provider_care_reminders import owner_user_ids
+    from core.provider_entitlements import PROVIDER_PREMIUM_PLAN, capability_granted, resolve_provider_entitlements
+    if not is_provider_user(provider):
+        held()
+    entitlements = await resolve_provider_entitlements(live, provider)
+    if not capability_granted(entitlements, pm.CAPABILITY):
+        held()
+    horse_id = root["horse_id"]
+    try:
+        scope = await pm.recipients_for_horse(live, provider, horse_id)
+    except HTTPException as refused:
+        if refused.status_code >= 500:
+            raise
+        held()
+    if scope["horse"].get("barn_id") != context["barn_id"] or user["id"] not in scope["recipient_ids"]:
+        held()
+    # The horse's row, read for its owners, is fenced with the grants.
+    horses = await db.horses.find({"id": horse_id}).to_list(2)
+    if len(horses) != 1 or not horses[0].get("_id") or horses[0].get("barn_id") != context["barn_id"]:
+        held()
+    fenced: List[Tuple[str, Dict[str, Any]]] = [("horses", horses[0])]
+    owners = owner_user_ids(horses[0])
+    if user["id"] not in owners:
+        held()
+    # A block between the reader and the provider holds the reply, so Reply isn't offered. A block made while the reply
+    # is stored writes the reader's contact gate, which the send writes too (core/contact_blocks), so the send tries
+    # again, and is held here.
+    if await blocked(live, context["barn_id"], provider["id"], user["id"]):
+        held()
+    # A grant with no barn of its own reaches the horse wherever it is (core/provider_access.grant_horse_filter); the
+    # horse's barn was checked just above.
+    grants = [grant for grant in await provider_grants(live, provider)
+              if grant.get("horse_id") == horse_id and (not grant.get("barn_id") or grant.get("barn_id") == context["barn_id"])]
+    if not grants:
+        held()
+    rows: List[Tuple[str, Dict[str, Any]]] = []
+    for grant in sorted(grants, key=lambda grant: str(grant.get("id"))):
+        identity = grant.get("id")
+        collection = hlg.COLLECTION if grant.get("source") == "fd27_grant" else ASSIGNMENTS
+        found = await db[collection].find({"id": identity}).to_list(2) if isinstance(identity, str) and identity else []
+        if len(found) != 1 or not found[0].get("_id"):
+            held()
+        rows.append((collection, found[0]))
+    token = [provider["id"], entitlements.get("plan_code"), [[collection, row["id"]] for collection, row in rows]]
+    # Premium is read from the provider's plan rows as well as their account, which the reply fences as a person's.
+    plans = await db[PLANS].find({"owner_user_id": provider["id"], "plan_tier_code": PROVIDER_PREMIUM_PLAN}).to_list(51)
+    if len(plans) > 50 or any(not plan.get("_id") for plan in plans):
+        held()
+    return fenced + rows + [(PLANS, plan) for plan in plans], token
+

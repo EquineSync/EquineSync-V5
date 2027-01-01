@@ -51,28 +51,49 @@ async def unique(db, collection, query):
     return rows[0]
 
 
-async def authority(db, user, context, root):
+async def authority(db, user, context, root, *, live=None):
     """Effect-free, deliberately bounded fresh-contact guard.
 
     Explicit adult account evidence and explicit active memberships avoid
     relying on negative/absent guardian or fallback-membership query sets.
     Each positive authority row is write-fenced inside the reply transaction.
+
+    G-096 (COMMS_FEATURES=provider_replies): a provider's own message about a
+    horse, to this reader alone, may be answered; the provider is checked by
+    core/provider_replies instead of a membership here. ``live`` is the
+    database itself when ``db`` is the reply's snapshot store.
     """
     people, guards = await inbox.authorize_row(db, user, context, root)
-    if guards or any(root.get(k) for k in ('student_profile_id', 'student_profile_ids', 'horse_id', 'program_id', 'provider_user_id')):
+    from core import provider_replies   # call time: harnesses stub other core modules
+    provider = provider_replies.provider_of(user, root, people)
+    contextual = ('student_profile_id', 'student_profile_ids', 'program_id') + (() if provider else ('horse_id', 'provider_user_id'))
+    if guards or any(root.get(k) for k in contextual):
         held()
     rows, tokens = [], []
     facility = await unique(db, 'barns', {'id': context['barn_id']})
     rows.append(('barns', facility))
+    provider_row = None
     for uid in sorted(people):
-        person = await unique(db, 'users', {'id': uid})
-        require_active(person)
+        try:
+            person = await unique(db, 'users', {'id': uid})
+            require_active(person)
+        except HTTPException:
+            if uid != provider:
+                raise
+            # G-096: a provider whose account is gone or no longer active is held, as the rest of their standing is.
+            held()
         if str(person.get('role_status') or 'active').lower() != 'active' or minor_status_for_student(person) != 'adult':
             held()
         # The current authoritative account may point at a stricter profile.
         # Such a guarded/domain-purpose lane is outside this first slice.
         if person.get('student_profile_id'):
             held()
+        if uid == provider:
+            # A provider holds no membership here; their standing is their grant and Premium messaging, below.
+            provider_row = person
+            rows.append(('users', person))
+            tokens.append([uid, {k: person.get(k) for k in ('minor_status','birthdate','status','account_status','disabled','role_status','role')}, []])
+            continue
         member_rows = await db.account_memberships.find({'user_id': uid}).to_list(101)
         if not member_rows or len(member_rows) > 100:
             held()
@@ -93,6 +114,11 @@ async def authority(db, user, context, root):
     # current minor resolver agrees; no direct-minor path is added.
     if await inbox.minors.resolve_minor_recipients(db, barn_id=context['barn_id'], user_ids=sorted(people)):
         held()
+    if provider:
+        grant_rows, token = await provider_replies.standing(live if live is not None else db, db, user, context, root,
+                                                           provider_row)
+        rows.extend(grant_rows)
+        tokens.append(token)
     return people, rows, fingerprint(tokens)
 
 
@@ -295,7 +321,7 @@ async def send(db,user,root_id,payload):
     async def apply(session):
         store=_SessionDB(db,session)
         context,current,dto=await state(store,user,root_id)
-        people,authority_rows,_=await authority(store,user,context,current)
+        people,authority_rows,_=await authority(store,user,context,current,live=db)
         existing=await db.message_send_commands.find_one({'_id':key},session=session)
         if existing:
             if existing.get('fingerprint')!=digest or existing.get('actor_id')!=user['id'] or existing.get('root_id')!=root_id:
@@ -309,6 +335,11 @@ async def send(db,user,root_id,payload):
         allowed_parents={m['id'] for m in dto['messages']}
         if payload['parent_message_id'] not in allowed_parents:
             inbox.deny()
+        # G-096 (provider_replies): a reply to a provider carries no files. A provider opens a message's files only in
+        # their own barn, so a file here would never reach them (core/provider_replies).
+        from core import provider_replies
+        if payload['attachment_ids'] and provider_replies.provider_of(user,current,people):
+            held()
         attachments=await attachment_rows(store,user,context,root_id,payload)
         # These writes conflict with concurrent current account, membership or
         # facility changes. A transaction retry reruns all authority guards;
@@ -320,6 +351,11 @@ async def send(db,user,root_id,payload):
             seen.add(identity)
             changed=await db[collection].update_one({'_id':row['_id']},{'$inc':{SERIAL:1}},session=session)
             if changed.matched_count!=1:held()
+            if collection in provider_replies.PUT_BACK:
+                # G-096: the write above is what conflicts with the provider's side changing meanwhile. The row is put
+                # back as it was in this transaction, so nothing that shows it (a share of the horse's ledger shows the
+                # grants) changes for a reply.
+                await db[collection].update_one({'_id':row['_id']},{'$unset':{SERIAL:''}},session=session)
         recipient=next((uid for uid in sorted(people) if uid!=user['id']),None)
         if not recipient:held()
         # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): a new reply that would reach someone who has blocked
@@ -329,8 +365,18 @@ async def send(db,user,root_id,payload):
         # comes after it waits on the gate.
         from core import contact_blocks
         await contact_blocks.gate_send(db,barn_id=context['barn_id'],user_ids=people,session=session)
+        # G-096 (provider_replies): a block between the reader and the provider, either way round, holds the reply,
+        # read in this transaction after the gate (decided 27 Dec 2026). It reads the snapshot the open view's own
+        # check read; a block committed since conflicts on the gate above, and the retry reruns every check.
+        provider=provider_replies.provider_of(user,current,people)
+        if provider and await provider_replies.blocked(db,context['barn_id'],provider,user['id'],session=session):
+            held()
         await contact_blocks.refuse_if_blocked(db,barn_id=context['barn_id'],sender_id=user['id'],recipient_ids=people,session=session)
         sender=next(row for collection,row in authority_rows if collection=='users' and row['id']==user['id'])
+        # G-096 (provider_replies): a reply to a provider's message names its horse, as the provider's list shows it.
+        horse={}
+        if provider_replies.provider_of(user,current,people):
+            horse={'horse_id':current['horse_id'],**({'horse_name':current['horse_name']} if isinstance(current.get('horse_name'),str) else {})}
         claim={'_id':key,'action':ACTION,'barn_id':context['barn_id'],'actor_id':user['id'],'root_id':root_id,
                'parent_id':payload['parent_message_id'],'source_version':payload['expected_context_version'],
                'fingerprint':digest,'request_id':payload['request_id'],'state':'completed','resource_id':message_id,'created_at':timestamp,
@@ -340,7 +386,7 @@ async def send(db,user,root_id,payload):
              'communication_class':'ordinary_addressed','created_at':timestamp,'read':False,'read_by':[],
              MARKER:True,'inbox_root_id':root_id,'inbox_parent_id':payload['parent_message_id'],'send_command_key':key,
              'attachments':[{k:r[k] for k in ('id','filename','mime_type','byte_size')} for r in attachments],
-             'in_app_state':'stored','external_channels':'not_requested',**visibility}
+             'in_app_state':'stored','external_channels':'not_requested',**horse,**visibility}
         await db.message_send_commands.insert_one(deepcopy(claim),session=session)
         await db.messages.insert_one(deepcopy(doc),session=session)
         for row in attachments:
