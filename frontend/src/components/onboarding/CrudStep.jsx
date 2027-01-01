@@ -8,11 +8,23 @@ import { CsvImportPanel } from "./RecordsStep";
 import useOperationalRecovery from "../../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
 import { isSetFeedAmount } from "../../lib/feedTaskPresentation";
+import { refusal } from "../../lib/providerVisits";
 
 // FF-05-R002-A, words approved 27 Dec (card Q28 A1 and A2): each named feed reads "{amount} lb {type}" or
 // "{type}, amount not set"; an amount with no type keeps the feed's own word.
 const feedPart = (amount, name, kind) => isSetFeedAmount(amount) ? `${amount} lb ${name || kind}` : name ? `${name}, amount not set` : null;
 const feedAmountNotSet = (r) => ["hay", "grain"].some(kind => r[`${kind}_type`] && !isSetFeedAmount(r[`${kind}_lbs`]));
+// FF-05-R002-A2, words approved 27 Dec (card Q29 A8 to A10): Add Amount fills in only a named feed's missing amount.
+const AMOUNT_FIELDS = [["hay_lbs", "Hay (lbs)"], ["grain_lbs", "Grain (lbs)"]];
+const missingAmounts = (r) => AMOUNT_FIELDS.filter(([key]) => r[key.replace("_lbs", "_type")] && !isSetFeedAmount(r[key]));
+const AMOUNT_SAVED = "Amount saved. It shows on this meal's feed tasks from the next feeding.";
+// A save that stopped part way leaves the meal "amount not set" with the amounts it was carrying; the form opens with
+// them, so saving again finishes it (the server refuses a different one).
+const AMOUNT_FILL = "amount_fill_pending";
+// The server's words, or the client's own for a request it never sent or refused on its return; never a transport message.
+const amountFailure = (failure) => refusal(failure, null)
+  || ((failure?.notSent || failure?.refusedOnReturn) && typeof failure.message === "string" && failure.message)
+  || "That could not be saved. Try again.";
 const feedDisplay = (r) => {
   const feeds = [feedPart(r.hay_lbs, r.hay_type, "hay"), feedPart(r.grain_lbs, r.grain_type, "grain")].filter(Boolean);
   return [r.meal, ...(feeds.length ? feeds : ["no hay or grain listed"]), r.supplements].filter(Boolean).join(" · ");
@@ -52,6 +64,7 @@ const CRUD_CONFIG = {
     ],
     display: feedDisplay,
     keepCase: true,   // the words show as approved, so "amount not set" is not capitalised
+    amounts: missingAmounts,
     note: (items) => items.some(feedAmountNotSet) ? "Feeders are told to ask a barn manager before feeding a meal whose amount is not set." : null,
   },
   inventory: {
@@ -93,19 +106,42 @@ const CrudStep = ({ kind, onAnyChange }) => {
   const [form, setForm] = useState({});
   const loadRef = useRef(null);
   const deleteGate = useRef(false);
+  const [amountFor, setAmountFor] = useState(null);
+  const [amountForm, setAmountForm] = useState({});
+  const [amountError, setAmountError] = useState("");
+  const [amountBusy, setAmountBusy] = useState(false);
+  const amountGate = useRef(false);
+  const amountFormRef = useRef(null);
+  const amountRefocus = useRef(false);   // set by a refusal from the server, while the form was disabled
+  const amountReturn = useRef(null);
   const editor = useOperationalRecovery({ adapter: "onboarding_crud", subjectId: kind, action: kind,
     form, setForm, emptyForm: {}, label: cfg.desc, enabled: kind !== "schedules",
-    onLock: () => { setItems([]); setLoaded(false); }, onSuccess: async () => { await loadRef.current?.(); toast.success("Added"); },
+    onLock: () => { setItems([]); setLoaded(false); setAmountFor(null); }, onSuccess: async () => { await loadRef.current?.(); toast.success("Added"); },
   });
   const { capture, requestConfig } = editor;
   const load = useCallback(async () => {
     const current = capture();
-    try { const r = await api.get(cfg.endpoint, requestConfig); if (current()) { setItems(r.data); setLoaded(true); } }
-    catch { if (current()) { setLoaded(false); editor.setError("The current list could not be loaded."); } }
+    try { const r = await api.get(cfg.endpoint, requestConfig); if (current()) { setItems(r.data); setLoaded(true); } return r.data; }
+    catch { if (current()) { setLoaded(false); editor.setError("The current list could not be loaded."); } return null; }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cfg.endpoint, capture, requestConfig]);
   loadRef.current = load;
   useEffect(() => { load(); }, [load]);
+  // Opening the amount form moves focus to its first field; closing it gives focus back to the row's Add Amount, or to
+  // the row's next control once its amount is saved and Add Amount has gone.
+  useEffect(() => {
+    if (amountFor) { amountFormRef.current?.querySelector("input")?.focus(); return; }
+    const back = amountReturn.current; amountReturn.current = null;
+    const to = back?.map(id => document.querySelector(`[data-testid="${id}"]`)).find(Boolean);
+    to?.focus();
+  }, [amountFor]);
+  // After the server refuses a save, the form, disabled while it saved, gives focus back to its first field. A check on
+  // this screen leaves focus where the person is typing.
+  useEffect(() => {
+    if (!amountFor || !amountError || amountBusy || !amountRefocus.current) return;
+    amountRefocus.current = false;
+    amountFormRef.current?.querySelector("input")?.focus();
+  }, [amountFor, amountError, amountBusy]);
   const updateForm = (k, v) => { setForm(current => ({ ...current, [k]: v })); onAnyChange?.(); };
   const submit = async (e) => {
     e.preventDefault();
@@ -132,6 +168,49 @@ const CrudStep = ({ kind, onAnyChange }) => {
     try { await api.delete(`${cfg.endpoint}/${id}`, requestConfig); if (current()) await load(); }
     catch { if (current()) editor.setError("Deletion could not be confirmed. Refresh the list before trying again."); }
     finally { if (current()) deleteGate.current = false; }
+  };
+  // The amounts a save that stopped part way is carrying to this meal: the only ones it may take until that save finishes.
+  const carriedAmounts = (it) => {
+    const carried = it[AMOUNT_FILL] || {};
+    return Object.fromEntries(cfg.amounts(it).filter(([key]) => carried[key] != null).map(([key]) => [key, String(carried[key])]));
+  };
+  const openAmount = (it) => {
+    setAmountFor(it.id); setAmountError(""); amountRefocus.current = false;
+    setAmountForm(carriedAmounts(it));
+  };
+  const closeAmount = (it) => { amountReturn.current = [`${kind}-add-amount-${it.id}`, `${kind}-remove-${it.id}`]; setAmountFor(null); };
+  const amountReady = (it) => cfg.amounts(it).some(([key]) => String(amountForm[key] ?? "").trim());
+  const saveAmount = async (e, it) => {
+    e.preventDefault();
+    if (amountGate.current || editor.disabled) return;
+    const payload = {};
+    for (const [key, label] of cfg.amounts(it)) {
+      const value = String(amountForm[key] ?? "").trim();
+      if (!value) continue;   // a field left blank is not sent, so that amount stays not set
+      if (!Number.isFinite(Number(value))) { setAmountError(`${label} must be a number`); return; }
+      // Card Q28 A3's words; the server refuses the same.
+      if (Number(value) <= 0) { setAmountError(`${label} must be more than 0. Leave it blank if you don't know the amount yet.`); return; }
+      payload[key] = Number(value);
+    }
+    if (!Object.keys(payload).length) return;
+    amountGate.current = true; setAmountBusy(true); setAmountError(""); const current = capture();
+    try {
+      await api.put(`${cfg.endpoint}/${it.id}/amounts`, payload, requestConfig);
+      if (!current()) return;
+      toast.success(AMOUNT_SAVED);
+      await load();
+      if (current()) { setAmountForm({}); closeAmount(it); }
+    } catch (failure) {   // saving the same amount again is safe: it finishes a save that stopped part way
+      if (!current()) return;
+      const message = amountFailure(failure);
+      amountRefocus.current = true; setAmountError(message);
+      if (failure?.response?.status === 409) {   // the meal changed: the list shows it as it is now
+        const list = await load();               // a list that could not be read keeps the form and what was typed
+        const now = list?.find?.(row => row.id === it.id);
+        if (current() && list && !(now && cfg.amounts(now).length)) { closeAmount(it); toast.error(message); }
+        else if (current() && now?.[AMOUNT_FILL]) setAmountForm(typed => ({ ...typed, ...carriedAmounts(now) }));   // another save's amount
+      }
+    } finally { if (current()) { amountGate.current = false; setAmountBusy(false); } }
   };
   if (kind === "schedules") return <p>Recurring schedule setup is not available in this release.</p>;
 
@@ -177,17 +256,43 @@ const CrudStep = ({ kind, onAnyChange }) => {
           <div className="text-equine-inkMuted text-sm py-4">None yet — add your first above.</div>
         )}
         {items.map((it) => (
-          <div key={it.id} className="flex items-center justify-between py-3 px-4 rounded-lg bg-equine-soft border border-equine-graphite/40">
-            <div className={`text-[15px] text-equine-inkMuted${cfg.keepCase ? "" : " capitalize"}`}>{cfg.display(it)}</div>
-            <button
-              disabled={editor.disabled}
-              onClick={() => remove(it.id)}
-              data-testid={`${kind}-remove-${it.id}`}
-              className="text-equine-inkMuted hover:text-equine-clay p-1.5 rounded"
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
+          <React.Fragment key={it.id}>
+          <div className="flex items-center justify-between gap-3 py-3 px-4 rounded-lg bg-equine-soft border border-equine-graphite/40">
+            <div id={`${kind}-row-${it.id}`} className={`text-[15px] text-equine-inkMuted${cfg.keepCase ? "" : " capitalize"}`}>{cfg.display(it)}</div>
+            <div className="flex items-center gap-2 shrink-0">
+              {cfg.amounts?.(it).length > 0 && amountFor !== it.id && (
+                <button type="button" disabled={editor.disabled || amountBusy} onClick={() => openAmount(it)}
+                  aria-describedby={`${kind}-row-${it.id}`}
+                  className="btn-secondary min-h-[44px]" data-testid={`${kind}-add-amount-${it.id}`}>Add Amount</button>
+              )}
+              <button
+                disabled={editor.disabled}
+                onClick={() => remove(it.id)}
+                data-testid={`${kind}-remove-${it.id}`}
+                className="text-equine-inkMuted hover:text-equine-clay p-1.5 rounded"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
           </div>
+          {amountFor === it.id && cfg.amounts?.(it).length > 0 && (
+            <form ref={amountFormRef} onSubmit={(e) => saveAmount(e, it)}
+              className="p-4 rounded-lg border border-equine-graphite/40" data-testid={`${kind}-amount-form-${it.id}`}>
+              <fieldset disabled={editor.disabled || amountBusy} aria-labelledby={`${kind}-row-${it.id}`}
+                className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {cfg.amounts(it).map(([key, label]) => (
+                  <Field key={key} label={label} type="text" inputMode="decimal" value={amountForm[key] ?? ""}
+                    onChange={(v) => setAmountForm(current => ({ ...current, [key]: v }))} testid={`${kind}-amount-${key}`} />
+                ))}
+                <div className="md:col-span-2 flex flex-wrap gap-2">
+                  <button type="submit" disabled={!amountReady(it)} className="btn-primary min-h-[44px]" data-testid={`${kind}-save-amount`}>Save Amount</button>
+                  <button type="button" onClick={() => closeAmount(it)} className="btn-secondary min-h-[44px]" data-testid={`${kind}-cancel-amount`}>Cancel</button>
+                </div>
+              </fieldset>
+              {amountError && <p role="alert" className="mt-2 text-sm text-equine-clay">{amountError}</p>}
+            </form>
+          )}
+          </React.Fragment>
         ))}
       </div>
       {loaded && cfg.note?.(items) && <p className="mt-2 text-sm text-equine-inkMuted" data-testid={`${kind}-note`}>{cfg.note(items)}</p>}
