@@ -537,3 +537,34 @@ def test_the_tiles_read_of_lessons_scans_the_index_in_both_its_branches(
     assert 40 <= written_in_the_window <= 70 and stats["nReturned"] == written_in_the_window
     assert stats["totalKeysExamined"] <= written_in_the_window + 4, stats["totalKeysExamined"]
     assert stats["totalDocsExamined"] <= written_in_the_window, stats["totalDocsExamined"]
+
+
+@pytest.mark.parametrize("start_iso,end_iso", [
+    pytest.param("2026-03-08T06:00:00+00:00", "2026-03-09T05:00:00+00:00", id="spring-23-hours"),
+    pytest.param("2026-11-01T05:00:00+00:00", "2026-11-02T06:00:00+00:00", id="fall-25-hours"),
+])
+def test_feed_barn_today_matches_dashboard_and_excludes_next_midnight(
+        client, isolated_app_database, clock, start_iso, end_iso):
+    db = isolated_app_database
+    start, end = datetime.fromisoformat(start_iso), datetime.fromisoformat(end_iso)
+    clock(end - timedelta(hours=1))
+    headers = _world(db)
+
+    _task(db, "previous-day", "feed", start - timedelta(seconds=1))
+    _task(db, "barn-start", "feed", start)
+    _task(db, "day-interior", "feed", start + timedelta(hours=12), "completed")
+    _task(db, "last-second", "feed", end - timedelta(seconds=1))
+    _task(db, "next-midnight", "feed", end)
+
+    expected = {"barn-start", "day-interior", "last-second"}
+    response = client.get("/api/tasks", headers=headers, params={"category": "feed", "barn_today": "true"})
+    assert response.status_code == 200, response.text[:300]
+    assert {task["id"] for task in response.json()["items"]} == expected
+
+    summary = _summary(client, headers)
+    assert (summary["feed_pending"], summary["feed_today_total"]) == (2, len(expected))
+
+    legacy = client.get("/api/tasks", headers=headers,
+                        params={"category": "feed", "start": start_iso, "end": end_iso})
+    assert legacy.status_code == 200, legacy.text[:300]
+    assert {task["id"] for task in legacy.json()["items"]} == expected | {"next-midnight"}
