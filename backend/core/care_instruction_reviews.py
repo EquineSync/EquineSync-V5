@@ -445,6 +445,15 @@ async def _current_change(db, horse: Mapping[str, Any], session=None) -> Optiona
     return rows[0] if rows else None
 
 
+async def current_version(db, horse: Mapping[str, Any]) -> Optional[int]:
+    """The version of the horse's newest recorded instruction change in its current stay here, or None when it has
+    none: :func:`_current_change`'s read (the same filter), outside any transaction. A recorded task outcome keeps it
+    (FF-09-R003 / C3, core/care_instruction_versions_seen.py)."""
+    rows = await db[CHANGES].find({**_scope(horse), **_this_stay(horse)},
+                                  {"_id": 0, "version": 1}).sort("version", -1).limit(1).to_list(1)
+    return rows[0].get("version") if rows else None
+
+
 def _needs_this_stay(horse: Mapping[str, Any]) -> Dict[str, Any]:
     """Needs opened in the horse's current stay (_close_earlier_stay closes only open ones, so a superseded row from
     an earlier stay would otherwise still match)."""
