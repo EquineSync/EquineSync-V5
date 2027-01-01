@@ -53,6 +53,7 @@ LESSON_REVIEW_SCREENS = "lesson_review_screens"
 # FF-14-R002 (lead, 21 Nov 2026): agreement allowances are counted at completion and a family's late cancel
 # (core/lesson_allowance); off, needs_review's refusal stands as before. Needs ``lessons`` too.
 ALLOWANCE_COUNTING = "allowance_counting"
+LESSON_EXTRAS = "lesson_extras"  # Show a booking estimate where the trainer already receives one.
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
