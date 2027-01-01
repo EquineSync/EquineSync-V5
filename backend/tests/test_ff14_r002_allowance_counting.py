@@ -2357,3 +2357,36 @@ def test_trainer_cancellation_restores_shared_student_booking_preview_without_a_
     assert ctx.stored(lesson)["cancelled"] is True
     assert preview() == {**expected, "status": "available", "booked_quarters": 0, "remaining_quarters": 4}
     assert ctx.uses() == []
+
+
+def test_family_allowance_status_only_for_own_current_pending_request(ctx, monkeypatch):
+    from core import lesson_booking_requests as requests
+
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",lesson_extras")
+    monkeypatch.setattr(requests, "_now", lambda: datetime(2026, 3, 4, 18, tzinfo=timezone.utc))
+    ctx.agreement(count=1, period="weekly")
+    route = "/my-lessons/booking-requests"
+    row = ok(ctx.call("POST", route, {
+        "kind": "extra", "request_id": uuid4().hex, "rider_id": ctx.rider,
+        "trainer_user_id": ctx.trainer, "start_time": "2026-03-05T10:00:00-06:00", "duration_min": 45,
+    }, role="rider"))
+    key = {"id": row["id"], "barn_id": ctx.barn}
+    original = ctx.db[requests.REQUESTS].find_one(key)
+
+    def read():
+        result, = [r for r in ok(ctx.call("GET", route, role="rider"))["requests"] if r["id"] == row["id"]]
+        return result
+
+    monkeypatch.setenv("TRAINING_FEATURES", ON)
+    ordinary = read()
+    assert "allowance_preview" not in ordinary and "allowance_status" not in ordinary
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",lesson_extras")
+    assert read() == {**ordinary, "allowance_status": "available"}
+    assert ctx.db[requests.REQUESTS].find_one(key) == original
+    assert ctx.uses() == []
+
+    ctx.db[requests.REQUESTS].update_one(key, {"$set": {"requested_by_user_id": "another-family-actor"}})
+    assert read() == ordinary
+    ctx.db[requests.REQUESTS].update_one(key, {"$set": {
+        "requested_by_user_id": original["requested_by_user_id"], "status": "withdrawn", "version": 2}})
+    assert read() == {**ordinary, "status": "withdrawn", "version": 2}
