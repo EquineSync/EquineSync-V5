@@ -173,8 +173,15 @@ const COMMAND_FIELDS = ["id", "kind", "enqueuedAt", "method", "path", "body", "m
 // the latest change into the status it writes, and writes nothing else.
 const OPENED_COPY = "openedCopy";
 const openedOnlyStatus = item => Boolean(item?.protectedBody) && !protectedTaskAction(item.kind);
+// Before sealing, the legacy writer records the route and method of a refused
+// readable check. An old client that sees the envelope drops both fields.
+const refusedReadableCheck = (item, change) => {
+  if (change?.state !== "failed" || !isNonRetryableStatus(change.errorStatus)) return false;
+  const spec = protectedKind(item.kind);
+  return Boolean(spec && change.method === spec.method && change.path === spec.path(item));
+};
 const countsFor = (item, row) => !openedOnlyStatus(item) || row[OPENED_COPY] === true
-  || (Number.isFinite(item.sealedAfter) && row.order <= item.sealedAfter);
+  || (Number.isFinite(item.sealedAfter) && (row.order <= item.sealedAfter || refusedReadableCheck(item, row.change)));
 const commandSignature = (item) => {
   if (item.protectedBody && !item.body) return JSON.stringify(item.protectedBody);
   const { queued_at: _queued, ...body } = item.body;

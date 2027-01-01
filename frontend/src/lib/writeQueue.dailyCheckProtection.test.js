@@ -411,3 +411,38 @@ test("a check an older app version stored readable, refused by the Terms hold th
   expect(api.post).toHaveBeenCalledWith("/horse-ledger/horse-a/daily-checks",
     expect.objectContaining({ notes: "Left hind warm to touch" }), expect.anything());
 });
+
+test("a legacy refusal that identifies the amended check survives publication and reconnect", async () => {
+  const id = "migration-refusal";
+  const prefix = wq.__queueStorageKeyForTests();
+  const commandKey = prefix + id;
+  const path = "/horse-ledger/horse-a/daily-checks/check-a";
+  legacyCheck(id);
+  const command = JSON.parse(store[commandKey]);
+  Object.assign(command.item, {kind: "daily_check_amend", method: "patch", path,
+    meta: {horse_id: "horse-a", check_id: "check-a"}});
+  store[commandKey] = JSON.stringify(command);
+  let appended = false;
+  wq.__setStorageForTests(() => ({
+    ...storageAdapter(),
+    setItem(key, value) {
+      if (key === commandKey && JSON.parse(value).item.protectedBody && !appended) {
+        appended = true;
+        store[prefix + "legacy-refusal"] = JSON.stringify({
+          type: "event", id, eventId: "legacy-refusal", order: lastOrder() + 1,
+          change: {state: "failed", method: "patch", path, errorStatus: 404, error: "Daily check not found."}
+        });
+      }
+      store[key] = value;
+    }
+  }));
+  await wq.processQueue();
+  expect(appended).toBe(true);
+  wq.setWriteQueueContext(null);
+  wq.setWriteQueueContext({id: "groom", barn_id: "barn"});
+  await wq.processQueue();
+  expect(wq.load()[0]).toMatchObject({id, state: "failed", errorStatus: 404});
+  expect(wq.isRetryEligible(wq.load()[0])).toBe(false);
+  expect(api.patch).not.toHaveBeenCalled();
+  expect(api.post).not.toHaveBeenCalled();
+});
