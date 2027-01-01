@@ -3,7 +3,9 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import IdentityCapabilitiesCard from "./IdentityCapabilitiesCard";
 import { api } from "../lib/api";
 
-jest.mock("../lib/api", () => ({ api: { get: jest.fn() } }));
+jest.mock("../lib/api", () => ({
+  api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), patch: jest.fn(), delete: jest.fn() },
+}));
 
 // The rows as GET /horses/{id}/identity-capabilities answers them (routes/horse_life_facts.capability_table).
 const row = (action, extra = {}) => ({ action, route: `POST /horses/{id}/${action}`, who: "barn management",
@@ -41,6 +43,44 @@ test("each action says in words who holds it, whether this person may do it, and
   // The route the server also sends is never shown.
   expect(list).not.toHaveTextContent("POST");
   expect(list).not.toHaveTextContent("/horses/");
+});
+
+test("identity correction shows the readable horse's personal refusal and preserves standing fallbacks", async () => {
+  const readableHorse = "h-1";
+  const allowedHorse = "h-2";
+  const fallbackHorse = "h-3";
+  const correction = row("identity_correction", {
+    route: "POST /horses/{id}/corrections",
+    who: "barn management, while no owner is on file",
+  });
+  const refusal = "An owner is on file, so identity changes require owner review.";
+  api.get
+    .mockResolvedValueOnce({ data: { horse_id: readableHorse, actions: [
+      { ...correction, available_to_you: false, denial_reason: refusal },
+    ] } })
+    .mockResolvedValueOnce({ data: { horse_id: allowedHorse, actions: [correction] } })
+    .mockResolvedValueOnce({ data: { horse_id: fallbackHorse, actions: [
+      { ...correction, available_to_you: false },
+    ] } });
+
+  const { rerender } = render(<IdentityCapabilitiesCard horseId={readableHorse} />);
+  expect(await screen.findByText(refusal)).toBe(standing("identity_correction"));
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+
+  rerender(<IdentityCapabilitiesCard horseId={allowedHorse} />);
+  expect(await screen.findByText("You can do this.")).toBe(standing("identity_correction"));
+
+  rerender(<IdentityCapabilitiesCard horseId={fallbackHorse} />);
+  expect(await screen.findByText("Someone else does this.")).toBe(standing("identity_correction"));
+  expect(screen.queryByText(refusal)).not.toBeInTheDocument();
+  expect(api.get.mock.calls).toEqual([
+    ["/horses/h-1/identity-capabilities"],
+    ["/horses/h-2/identity-capabilities"],
+    ["/horses/h-3/identity-capabilities"],
+  ]);
+  for (const write of [api.post, api.put, api.patch, api.delete]) {
+    expect(write).not.toHaveBeenCalled();
+  }
 });
 
 test("an available action this person does not hold never reads as theirs, whatever else the row carries", async () => {

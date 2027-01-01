@@ -23,7 +23,8 @@ const wellFormed = (data) => Array.isArray(data?.actions)
 
 const standing = (row) => {
   if (!row.available) return row.reason ? `Not available: ${row.reason}` : "Not available.";
-  return row.available_to_you === true ? "You can do this." : "Someone else does this.";
+  if (row.available_to_you === true) return "You can do this.";
+  return row.denial_reason || "Someone else does this.";
 };
 
 export default function IdentityCapabilitiesCard({ horseId }) {

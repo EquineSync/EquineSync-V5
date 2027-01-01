@@ -63,6 +63,14 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "fields": "identity allowlist plus the grantor's chosen redactions; material sections whole (FD-27 no-hide)",
      "purpose_recorded": "grant category and note (not used to choose fields)",
      "standing": APPROVED_MANAGED_SHARING},
+    {"id": "horse_identity_capabilities", "modules": ("routes/horse_life_facts.py",),
+     "recipient": "the signed-in reader checking their own actions on a horse in their active barn",
+     "authority": "a provider's current in-role horse grant and active-barn custodian fence must match the same "
+                  "horse; every reader must also be allowed to read or record its life facts",
+     "fields": "allowlist: horse id and action rows (action, route, who may act, availability, availability to "
+               "this reader, reason and optional direct-correction denial reason)",
+     "purpose_recorded": "none",
+     "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_horse_reads", "modules": ("routes/horses.py",),
      "recipient": "a provider user in any barn",
      "authority": "horse_provider_assignments or FD-27 provider grants",

@@ -14,9 +14,10 @@ from pydantic import BaseModel, Field
 
 from core import audit, hlc_features
 from core import horse_life_facts as life
-from core.horse_scope import horse_read_filter
+from core.horse_scope import account_horse_read_filter, horse_read_filter
 from core.leasee_grants import may_write_as_owner
 from core.permissions import has_capability
+from core.provider_access import grant_horse_filter, is_provider_user, provider_grants
 
 
 class LifeFactIn(BaseModel):
@@ -51,11 +52,18 @@ def capability_table(user: Dict[str, Any], horse: Dict[str, Any], *, owner: bool
     facts = hlc_features.enabled(life.FEATURE)
     from core.horse_identity_authority import no_owner_on_file
     identity_owner_decides = hlc_features.enabled(hlc_features.IDENTITY_AUTHORITY)
+    correction = _row(
+        "identity_correction", "POST /horses/{id}/corrections",
+        "barn management, while no owner is on file" if identity_owner_decides else "barn management",
+        True, manage and (not identity_owner_decides or no_owner_on_file(horse)), None,
+    )
+    if not correction["available_to_you"]:
+        correction["denial_reason"] = (
+            "An owner is on file, so identity changes require owner review." if manage
+            else "Direct corrections require barn management access."
+        )
     rows = [
-        # FF-06-R007: with the owner deciding identity, management corrects it only while no owner is on file.
-        _row("identity_correction", "POST /horses/{id}/corrections",
-             "barn management, while no owner is on file" if identity_owner_decides else "barn management", True,
-             manage and (not identity_owner_decides or no_owner_on_file(horse)), None),
+        correction,
         _row("passport", "POST /horses/{id}/passport", "barn management", True, manage, None),
         _row("duplicate_merge", "POST /horses/{id}/merge", "barn management", True, manage, None),
         _row("ownership_transfer", "POST /horse-transfers", "current owner", True, owner, None),
@@ -84,7 +92,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/horses/{horse_id}/identity-capabilities")
     async def identity_capabilities(horse_id: str, user=Depends(get_current_user)):
-        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
+        if is_provider_user(user):
+            grants = await provider_grants(db, user)
+            if not any(grant.get("horse_id") == horse_id for grant in grants):
+                raise HTTPException(404, "Horse not found")
+            # Both scopes must match the stored horse used for the capability decision.
+            scope = {"$and": [
+                grant_horse_filter(grants, horse_id),
+                horse_read_filter(user, {"id": horse_id}),
+            ]}
+        else:
+            scope = await account_horse_read_filter(db, user, extra={"id": horse_id})
+        horse = await db.horses.find_one(scope, {"_id": 0})
         if not horse or not (life.may_read(user, horse) or await life.may_record(db, user, horse)):
             raise HTTPException(404, "Horse not found")
         return {"horse_id": horse_id, "actions": capability_table(user, horse, owner=await may_write_as_owner(db, user, horse),
