@@ -880,3 +880,53 @@ def test_paid_provider_event_requires_exact_saved_quote(monkeypatch, change):
     _webhook_client(db).post('/api/webhook/stripe-provider-payments', json=event)
     assert db.provider_invoices.rows[0]['status'] == 'open'
     assert db.provider_billing_events.rows[0]['processing_status'] == 'failed'
+
+
+@pytest.mark.parametrize("cause", ["render_failed", "provider_refused"])
+def test_an_invoice_notice_mail_not_sent_is_logged_per_recipient_by_id_never_by_address_or_name(monkeypatch, caplog,
+                                                                                                cause):
+    """FF-29-R007 PR 1 (lead, Q7): the mailer answers a template that fails to render as "error" instead of raising,
+    so this caller logs each mail the mailer answered "error" itself, an ordinary provider refusal included, which it
+    used to pass over silently. Ids only (lead's condition): no address and no name. On main a render failure raised
+    one line for the whole notice and mailed nobody after it; a refusal logged nothing here."""
+    import logging
+    import mailer
+    import resend
+    from resend.exceptions import ResendError
+    import routes.service_provider_payments as provider_routes
+    db = _FakeDB()
+    _horse_and_grant(db)
+    db.users.rows += [
+        {"id": "owner-1", "role": "horse_owner", "barn_id": "barn-1", "email": "olive.owner@example.com",
+         "full_name": "Olive Owner", "minor_status": "adult"},
+        {"id": "co-owner-2", "role": "horse_owner", "barn_id": "barn-1", "email": "cody.coowner@example.com",
+         "full_name": "Cody Coowner", "minor_status": "adult"},
+    ]
+
+    async def resolve(*_a, **_k):
+        return {"deliveries": [{"user_id": "owner-1", "address": "olive.owner@example.com"},
+                               {"user_id": "co-owner-2", "address": "cody.coowner@example.com"}], "held": []}
+    monkeypatch.setattr(provider_routes, "resolve_delivery_recipients", resolve)
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_placeholder")
+    handed = []
+
+    def provider(params):
+        handed.append(params["to"])
+        raise ResendError(422, "validation_error", "refused", "")
+    monkeypatch.setattr(resend.Emails, "send", provider)
+    if cause == "render_failed":
+        real = mailer._load_template
+        monkeypatch.setattr(mailer, "_load_template", lambda name: "<style>p { color: red }</style>"
+                            if name == "provider_invoice_notice" else real(name))
+    client, _ = _client(_provider(), db)
+    with caplog.at_level(logging.INFO, logger="equinesync.provider_payments"):
+        r = client.post("/api/service-provider/invoices", json={
+            "horse_id": "horse-1", "items": [{"description": "Exam", "amount": 150}]})
+    assert r.status_code == 200, r.text
+    lines = [m.getMessage() for m in caplog.records
+             if m.name == "equinesync.provider_payments" and "notice mail" in m.getMessage()]
+    reason = "render_failed" if cause == "render_failed" else "send_failed"
+    assert lines == [f"provider invoice notice mail failed invoice={r.json()['id']} stage=created recipient={uid} "
+                     f"reason={reason}" for uid in ("owner-1", "co-owner-2")]
+    assert not any(word in line for line in lines for word in ("@", "olive", "cody", "Olive", "Cody", "Vet", "Bella"))
+    assert handed == ([] if cause == "render_failed" else [["olive.owner@example.com"], ["cody.coowner@example.com"]])

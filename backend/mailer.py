@@ -121,9 +121,18 @@ async def send(
     preserve_ambiguity: bool = False,
     invoice_notice_dispatch: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Send a transactional email. Returns {status, id?, dev?}."""
+    """Send a transactional email. Returns {status, id?, dev?}; a template that fails to render adds reason."""
     if template:
-        html = render(template, variables or {}, base=base)
+        # FF-29-R007: the template renders inside a try. One that fails to render (a stray brace in its markup, a
+        # missing file) hands nothing to the provider, so it is a definite "error", answered here, never raised: raised
+        # before the send's own try, it read as an unknown outcome to the invoice notice and as a 500 to the invite
+        # routes. The answer and the log carry a fixed phrase and the error type, never the address or a value.
+        try:
+            html = render(template, variables or {}, base=base)
+        except Exception as e:
+            logger.warning("[mailer] not handed to the provider: template render failed template=%s error_type=%s",
+                           template, type(e).__name__)
+            return {"status": "error", "reason": "render_failed", "error": "template render failed", "dev": False}
 
     api_key = os.environ.get("RESEND_API_KEY", "").strip()
     sender = os.environ.get("RESEND_FROM", "EquineSync <hello@equine-sync.com>")

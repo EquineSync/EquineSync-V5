@@ -657,3 +657,49 @@ def test_an_unknown_send_stays_counted_and_tells_guardians_a_refused_one_does_ne
     expected_hits = (1 if route == "resend" else 0) + (1 if outcome == "unknown" else 0)
     assert hits == expected_hits, (route, outcome, hits)
     assert copies == ([address] if outcome == "unknown" else [])
+
+
+@pytest.mark.parametrize("route", ["create", "resend", "guardian"])
+def test_a_template_that_fails_to_render_is_recorded_as_error_and_gives_its_send_back(client, isolated_app_database,
+                                                                                     monkeypatch, route):
+    """FF-29-R007 PR 1 (lead, Q1): the mailer answers a template that fails to render as "error" (render_failed) and
+    hands nothing to the provider. Each route then answers 200, records "error", gives its send back and tells no
+    guardian, as for a refusal. On main the render raised out of the route: a 500, with the send still counted."""
+    import mailer
+    import resend
+    from core import minor_communication, outbound_invites as oi
+    db = isolated_app_database
+    _world(db, client)
+    copies, handed = [], []
+
+    async def tell(*_a, **kwargs):
+        copies.append(kwargs.get("email"))
+        return 0
+    monkeypatch.setattr(minor_communication, "tell_guardians_of_invite", tell)
+    if route == "resend":   # the invitation exists first (its own send logged in dev mode, and counted)
+        made = _invite(client, UNKNOWN)
+        assert made.status_code == 200, made.text
+        copies.clear()
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_placeholder")
+    monkeypatch.setattr(resend.Emails, "send", lambda params: handed.append(params) or {"id": "never-used"})
+    real = mailer._load_template
+    monkeypatch.setattr(mailer, "_load_template",
+                        lambda name: "<style>p { color: red }</style>" if name == "onboarding_invite" else real(name))
+    # What the app answers to an error raised out of a route (500), rather than the error raised into this test.
+    monkeypatch.setattr(client._transport, "raise_server_exceptions", False)
+
+    if route == "create":
+        response, address = _invite(client, UNKNOWN), UNKNOWN
+    elif route == "resend":
+        response, address = client.post(f"/api/invites/{made.json()['id']}/resend", headers=MANAGER), UNKNOWN
+    else:
+        address = "guardian-route@example.com"
+        response = client.post("/api/student-profiles/stu_minor/guardian-invites", headers=MANAGER,
+                               json={"email": address, "relationship": "parent"})
+    assert response.status_code == 200, response.text
+    assert response.json()["sends"][-1]["status"] == "error"
+    assert db.invites.find_one({"email": address})["sends"][-1]["status"] == "error"
+    key = dict(oi._keys({"id": "manager"}, BARN, address))["address"]
+    hits = len(((db.outbound_invite_limits.find_one({"_id": key})) or {}).get("hits") or [])
+    assert hits == (1 if route == "resend" else 0), (route, hits)   # only the earlier dev-mode send stays counted
+    assert copies == [] and handed == []
