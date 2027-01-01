@@ -10,6 +10,9 @@ from core.student_contact_authority import Store, current_actor, fence, mutate, 
 from core.tenancy import barn_filter, resolve_barn_id
 
 
+PENDING_REVIEW = "guardian_time_review_required"
+
+
 class TimeAssent(BaseModel):
     version: str = Field(min_length=1, max_length=100)
     start_time: str = Field(min_length=1, max_length=100)

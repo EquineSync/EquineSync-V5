@@ -1933,7 +1933,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         stops = await _staff_move_stop_warnings(user, existing) if to_come else []
         moved = await _move_lesson(scope, existing, start_time=checked["start_time"], duration_min=body.duration_min,
                                    reason=body.reason, user=user, request=request)
-        if moved.get("state") == "guardian_time_review_required":
+        if moved.get("state") == lesson_time_review.PENDING_REVIEW:
             return moved
         if checked["warnings"]:
             moved = {**moved, "conflict_warnings": checked["warnings"]}
@@ -2041,8 +2041,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         ahead = at is None or at > datetime.now(timezone.utc)
 
         previous_start = await lesson_leases.start_at(db, existing.get("start_time"), existing.get("barn_id"))
-        future_time_change = (previous_start is not None and at is not None and previous_start != at
-                              and min(previous_start, at) > datetime.now(timezone.utc))
+        # A still-incomplete lesson may start in the past. A new future slot
+        # requires the same review as any other move to that slot.
+        future_time_change = ahead and previous_start != at
 
         async def apply(session):
             # The stored identity is authoritative, even when a caller's preflight row is older.
@@ -2082,11 +2083,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                "rider_id", "horse_id", "trainer_id", "substitution_state", "substitute_rider_id",
                                "substitute_trainer_id", "substitute_horse_id", "group_opening_id", "group_date")
             match = {**scope, **{key: existing.get(key, {"$exists": False}) for key in reviewed_fields}}
-            changed = await db.lessons.update_one(match, proven_update({"$set": changes}), session=session)
+            update = proven_update({"$set": changes}, outcome_state=lesson_time_review.PENDING_REVIEW if pending else None)
+            changed = await db.lessons.update_one(match, update, session=session)
             if changed.matched_count != 1:
                 raise HTTPException(409, "This session changed. Review the current record before another action.")
             if pending:
-                return {"id": lesson_id, "state": "guardian_time_review_required", "start_time": current["start_time"]}
+                return {"id": lesson_id, "state": lesson_time_review.PENDING_REVIEW, "start_time": current["start_time"]}
             if also is not None:
                 await also(session)
 
