@@ -1,3 +1,4 @@
+import TrainerPayerAmendmentComparison from "../components/TrainerPayerAmendmentComparison";
 import TrainerFinancialOperations from "../components/TrainerFinancialOperations";
 import TrainerLegacyBinding from "../components/TrainerLegacyBinding";
 import {packagePricing,centsToMoney} from "../lib/trainerPackagePricing";
@@ -301,6 +302,7 @@ function Workspace({ user, barnId }) {
           return <div key={v.version} className="border-t mt-3 pt-3">
             <p>Version {v.version}: {v.status} · {v.beneficiary_name}</p>
             {row.current_version === v.version && <p>The proposal follows version {v.version}.</p>}
+            <TrainerPayerAmendmentComparison agreement={row} proposed={v} payerId={user.id} />
             <AgreementTerms v={v} ratesOn={data.group_lesson_rates === true} />
             {v.payer_user_id === user.id && v.status === "pending" && row.status === "active" && <>
               {guardianNotice && <p className="text-sm" role="note">{GUARDIAN_ACCESS_NOTICE}</p>}

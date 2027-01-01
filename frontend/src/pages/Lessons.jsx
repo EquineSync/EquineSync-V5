@@ -6,11 +6,13 @@ import { activeBarn, api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { can } from "../lib/permissions";
 import ScheduleChangeProposalPanel from "../components/ScheduleChangeProposalPanel";
+import LessonDraftEstimate from "../components/LessonDraftEstimate";
 import LessonRequestQueue from "../components/LessonRequestQueue";
 import CalendarImport from "../components/CalendarImport";
 import GoogleCalendarSync from "../components/GoogleCalendarSync";
 import LessonOpeningsEditor from "../components/LessonOpeningsEditor";
 import LessonHorseChoices from "../components/LessonHorseChoices";
+import LessonCoverageChoice from "../components/LessonCoverageChoice";
 import LessonActuals from "../components/LessonActuals";
 import LessonImpactReview from "../components/LessonImpactReview";
 import { useLessonReviewScreens } from "../lib/lessonReview";
@@ -146,6 +148,23 @@ function LessonsWorkspace() {
     duration_min: form.duration_min ? Number(form.duration_min) : 60,
     horse_id: form.horse_id && form.horse_id !== "__none__" ? form.horse_id : null,
   });
+
+  const renderEstimate = (form) => {
+    if (!canSchedule || scope.locked || !riders.some(r => r.id === form.rider_id)) return null;
+    if (!form.start_time || !Number.isFinite(Date.parse(form.start_time))) return null;
+    // A trainer schedules as self. Other schedulers need a selection offered by this form's trainer picker.
+    const trainerId = isTrainer ? user?.id : form.trainer_id;
+    if (!trainerId || trainerId === "__none__") return null;
+    if (!isTrainer && !fields.find(field => field.key === "trainer_id")?.opts.some(option => option.v === trainerId)) return null;
+    if (isTrainer && form.trainer_id && form.trainer_id !== trainerId) return null;
+    const { start_time, duration_min, horse_id } = transform(form);
+    if (!Number.isInteger(duration_min) || duration_min < 1 || duration_min > 480) return null;
+    const draft = JSON.stringify({
+      trainer_id: trainerId, rider_id: form.rider_id, start_time, duration_min, horse_id,
+      student_profile_id: form.student_profile_id || null,
+    });
+    return <LessonDraftEstimate key={draft} draft={draft} capture={capture} requestConfig={requestConfig} />;
+  };
 
   // Soft scheduling-conflict awareness — never blocks, never alarms.
   // Looks for any existing lesson within ±60 min of the proposed start
@@ -291,6 +310,8 @@ function LessonsWorkspace() {
                     No package credit was used for this late cancel: the package needed review when the lesson was cancelled.</p>}
                 {lateUse && <LateCancelReturn key={lateUse.id} lesson={l} use={lateUse} scope={scope} refresh={load} />}
                 {lateCredit && <LateCancelReturn key={`credit-${l.package_credit_event_id}`} lesson={l} credit scope={scope} refresh={load} />}
+                {!inactive && !l.completed && l.guardian_time_review?.start_time && !l.guardian_time_review.applied &&
+                  <p>Proposed time for guardian review: {fmtDate(l.guardian_time_review.start_time)} · {fmtTime(l.guardian_time_review.start_time)}. The original time is booked.</p>}
                 {underStop && <StatusPill tone="critical" data-testid={`lesson-safety-stop-badge-${l.id}`}>safety stop</StatusPill>}
                 <StatusPill tone={inactive ? "critical" : l.completed && !["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "success" : "info"}>{inactive ? "cancelled" : l.completed ? ["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "delivery recorded · package use needs review" : "done" : l.completion_review ? l.completion_review.code === "lesson_coverage_review_required" ? "completion not recorded · coverage review needed" : "completion not recorded · review needed" : "scheduled"}</StatusPill>
                 {prepOffered && !inactive && !l.completed && <LessonPrep lessonId={l.id} />}
@@ -391,6 +412,7 @@ function LessonsWorkspace() {
         endpoint="/lessons"
         initialValues={{ start_time: defaultStart(), duration_min: 60, ...(riderParam ? { rider_id: riderParam } : {}) }}
         transform={transform}
+        renderTop={renderEstimate}
         renderWarnings={renderWarnings}
         submitLabel="Schedule"
         testidPrefix="lessons-add"
@@ -449,6 +471,10 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
   const editor = useFinanceEditor({ adapter: "lesson_action", subjectId: `${action.lesson.id}:${action.type}`, recordId: action.lesson.id, form: privateForm,
     emptyForm: { reason: "", substituteTrainerId: "", substituteRiderId: action.lesson.rider_id || "", substituteHorseId: action.lesson.horse_id || "", newStart: toLocalInput(action.lesson.start_time), newDuration: String(action.lesson.duration_min || 60), stopSubject: action.lesson.horse_id ? "horse" : "rider" },
     setForm: value => { setReason(value.reason); setSubstituteTrainerId(value.substituteTrainerId); setSubstituteRiderId(value.substituteRiderId); setSubstituteHorseId(value.substituteHorseId); setNewStart(value.newStart); setNewDuration(value.newDuration); setStopSubject(value.stopSubject); }, label: "Lesson change", onSuccess: (result) => {
+      if (result?.state === "guardian_time_review_required") {
+        toast.info("Guardian review requested. The original time is still booked. Reschedule after approval.");
+        return onSubmit();
+      }
       // Founder 2026-10-31T13:33Z: when availability cannot be confirmed the move goes ahead, with a warning.
       if (Array.isArray(result?.conflict_warnings) && result.conflict_warnings.length) {
         toast.warning("Lesson moved. Some participants' availability could not be confirmed; check the schedule.");
@@ -672,6 +698,7 @@ const SafetyStopsCard = ({ stops, stopsStatus = "loading", recordFlags = { flags
 // lesson source privately. Agreement/package authority is checked at the domain
 // transaction boundary; the editor never exposes or claims to review terms.
 function LessonDeliveryAction({ lesson, action, refresh, inactive = false }) {
+  const [editingCoverage, setEditingCoverage] = useState(false);
   const [form, setForm] = useState({});
   const [refreshRequired,setRefreshRequired] = useState(false);
   const editor = useFinanceEditor({ adapter:"lesson_completion", subjectId:lesson.id, recordId:lesson.id,
@@ -694,11 +721,21 @@ function LessonDeliveryAction({ lesson, action, refresh, inactive = false }) {
   };
   if(inactive && !editor.pending && !editor.error && !refreshRequired) return null;
   return <div className="space-y-2 max-w-lg" data-testid={`lesson-delivery-${lesson.id}`}>
+    {action === "complete" && !inactive && lesson.can_choose_coverage &&
+      <LessonCoverageChoice lessonId={lesson.id} editor={editor} onEditing={setEditingCoverage}
+        onSaved={async () => {
+          setRefreshRequired(true);
+          const rows = await refresh();
+          const version = await editor.refreshSource(true);
+          if (!version || !rows?.some(row => row.id === lesson.id)) throw new Error("Refresh required");
+          setRefreshRequired(false);
+          setEditingCoverage(false);
+        }} />}
     {review && <p role="status">{review.code === "lesson_coverage_review_required" ? "Completion not recorded — coverage review needed. Ask the assigned trainer to review the included lesson coverage before a purchased credit is used." : typeof review.message === "string" ? review.message : "Completion not recorded — lesson source review needed."}</p>}
     {allocationHeld && <p role="status">Delivery recorded — package use needs review before undo.</p>}
     {refreshRequired && <p role="status">Action recorded — refresh the lesson status before another action.</p>}
     {editor.pending && <p role="status">Result not confirmed. Refresh status to check the saved action; it will not be submitted again.</p>}
-    {!inactive && <button type="button" disabled={editor.disabled || Boolean(review) || allocationHeld || refreshRequired}
+    {!inactive && <button type="button" disabled={editor.disabled || Boolean(review) || allocationHeld || refreshRequired || (lesson.can_choose_coverage && editingCoverage)}
       onClick={()=>editor.execute(action,{target_id:lesson.id,payload:{}})}
       className="btn-secondary text-sm !py-2 !px-3 inline-flex items-center gap-1.5"
       data-testid={`lesson-${action === "complete" ? "complete" : "reopen"}-${lesson.id}`}

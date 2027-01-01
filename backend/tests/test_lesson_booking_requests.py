@@ -594,3 +594,86 @@ def test_a_trainer_record_without_status_fields_is_still_current(client, db, ope
     start = (datetime.now(timezone.utc) + timedelta(days=2)).replace(microsecond=0).isoformat()
     assert ok(extra(client, start, rid="br-extra-nf"))["status"] == "pending"
     assert DAY3.isoformat() in [t["date"] for t in ok(client.get("/api/my-lessons/find-a-time?days=21", headers=h()))["times"]]
+
+
+def test_estimate_display_requires_switch_and_assigned_trainer_preview(client, opening, monkeypatch):
+    from core import lesson_allowance
+
+    async def preview(db, user, request, *, reads):
+        return {"status": "available", "remaining_quarters": 8, "required_quarters": 4}
+
+    monkeypatch.setattr(lesson_allowance, "booking_preview", preview)
+    ok(ask(client, opening))
+    path = "/api/lesson-booking-requests"
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,allowance_counting")
+    previous = ok(client.get(path, headers=h("trainer_br")))
+    assert previous["requests"][0]["allowance_preview"]["status"] == "available"
+    assert "show_allowance_estimates" not in previous
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,allowance_counting,lesson_extras")
+    assert ok(client.get(path, headers=h("trainer_br"))) == {**previous, "show_allowance_estimates": True}
+    for user in ("manager_br", "trainer_2"):
+        other = ok(client.get(path, headers=h(user)))
+        assert "show_allowance_estimates" not in other
+        assert all("allowance_preview" not in row for row in other["requests"])
+    family = ok(client.get("/api/my-lessons/booking-requests", headers=h()))
+    assert "show_allowance_estimates" not in family
+    assert "allowance_preview" not in family["requests"][0]
+
+
+@pytest.mark.parametrize("state", ["available", "exhausted", "unavailable", None])
+def test_unsaved_individual_lesson_returns_only_its_estimated_status(client, db, monkeypatch, state):
+    from unittest.mock import AsyncMock
+    from core import lesson_allowance
+
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,allowance_counting,lesson_extras")
+    projected = {"status": state, "remaining_quarters": 8, "booked_quarters": 4} if state else None
+    preview = AsyncMock(return_value=projected)
+    monkeypatch.setattr(lesson_allowance, "booking_preview", preview)
+    draft = {"rider_id": "r_a", "start_time": f"{DAY3.isoformat()}T12:00:00Z", "duration_min": 45}
+    path = "/api/lessons/allowance-preview"
+    expected = {"allowance_preview": {"status": state} if state else None}
+    for user, choice, assigned in [("trainer_br", {}, "trainer_br"), ("manager_br", {"trainer_id": "trainer_2"}, "trainer_2")]:
+        preview.reset_mock()
+        reply = client.post(path, headers=h(user), json={**draft, **choice})
+        assert ok(reply) == expected
+        assert "no-store" in reply.headers["cache-control"]
+        preview.assert_awaited_once()
+        _, actor, candidate = preview.await_args.args
+        assert (actor["id"], candidate) == (user, {
+            "trainer_user_id": assigned, "rider_id": "r_a", "student_profile_id": None,
+            "start_time": draft["start_time"],
+        })
+        assert preview.await_args.kwargs == {"reads": {}}
+    assert db.lessons.count_documents({}) == 0
+    assert db.lesson_booking_requests.count_documents({}) == 0
+
+
+def test_draft_estimate_requires_assignment_scheduling_authority_and_reach(client, db, monkeypatch):
+    from unittest.mock import AsyncMock
+    from fastapi import HTTPException
+    from core import lesson_allowance, lesson_reach
+
+    preview = AsyncMock()
+    monkeypatch.setattr(lesson_allowance, "booking_preview", preview)
+    draft = {"rider_id": "r_a", "start_time": f"{DAY3.isoformat()}T12:00:00Z"}
+    def read(user, **changes):
+        return client.post("/api/lessons/allowance-preview", headers=h(user), json={**draft, **changes})
+
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,allowance_counting")
+    assert read("trainer_br").status_code == 404
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,allowance_counting,lesson_extras")
+    assert ok(read("manager_br")) == {"allowance_preview": None}
+    assert read("trainer_br", trainer_id="trainer_2").status_code == 403
+    assert read("manager_br", trainer_id="missing").status_code == 422
+    assert read("trainer_br", rider_id="outside").status_code == 404
+    assert read("trainer_br", student_profile_id="s_b").status_code == 403
+    assert read("trainer_br", start_time="not a date").status_code == 422
+    assert read("rider_br").status_code == 403
+    db.horses.insert_one({"id": "h_preview", "name": "Preview", "barn_id": BARN})
+    reach = AsyncMock(side_effect=HTTPException(403, "Insufficient permissions"))
+    monkeypatch.setattr(lesson_reach, "require", reach)
+    assert read("manager_br", trainer_id="trainer_2", horse_id="h_preview").status_code == 403
+    reach.assert_awaited_once()
+    assert reach.await_args.args[-1] == {"horse_id": "h_preview"}
+    preview.assert_not_awaited()
+    assert db.lessons.count_documents({}) == 0

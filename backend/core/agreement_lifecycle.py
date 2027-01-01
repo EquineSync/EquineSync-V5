@@ -92,6 +92,7 @@ class Subject:
     validate_pause_effects: Optional[Validator] = None
     max_versions: int = 50
     max_pauses: int = 50
+    ending_soon_days_key: Optional[str] = None
 
 
 def _now() -> str:
@@ -483,6 +484,11 @@ def state_on(subject: Subject, agreement: Dict[str, Any], on: Optional[str] = No
     end = effective_end(agreement, version)
     decision = _end_decision(agreement, version)
     out["ends_on"] = decision["ends_on"] if decision else end
+    reminder_days = subject.ending_soon_days
+    if subject.ending_soon_days_key:
+        reminder_days = version["terms"].get(subject.ending_soon_days_key, reminder_days)
+        if type(reminder_days) is not int or reminder_days < 0:
+            raise HTTPException(409, "The recorded reminder needs review.")
     continues = version.get("continuation") == MONTH_TO_MONTH
     if end and day > end:
         if not continues or (decision and day > decision["ends_on"]):
@@ -490,9 +496,9 @@ def state_on(subject: Subject, agreement: Dict[str, Any], on: Optional[str] = No
         start, stop = month_period(_plus(end, 1), day)
         out.update({"period": {"starts_on": start, "ends_on": stop},
                     "continuation_terms": version.get("continuation_terms")})
-        state = ENDING_SOON if decision and _days_until(day, decision["ends_on"]) <= subject.ending_soon_days \
+        state = ENDING_SOON if decision and _days_until(day, decision["ends_on"]) <= reminder_days \
             else CONTINUING
-    elif end and not _renewed(agreement, version) and _days_until(day, end) <= subject.ending_soon_days:
+    elif end and not _renewed(agreement, version) and _days_until(day, end) <= reminder_days:
         state = CONTINUATION_SCHEDULED if continues and not decision else ENDING_SOON
     else:
         state = ACTIVE

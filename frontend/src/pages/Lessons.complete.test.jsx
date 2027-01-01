@@ -93,3 +93,27 @@ test("a rider query parameter opens the schedule sheet for that rider", async ()
   await screen.findByTestId("lesson-complete-l1");
   await waitFor(() => expect(document.querySelector('[data-testid="quick-add-sheet"], [role="dialog"]') || screen.queryByText(/Schedule lesson/)).toBeTruthy());
 });
+
+test("the assigned trainer saves a coverage choice before separately marking delivery", async () => {
+  useAuth.mockReturnValue({ user: { role: "trainer", id: "t1" } });
+  mockLoads([{ ...scheduled, trainer_id: "t1", can_choose_coverage: true }]);
+  const load = api.get.getMockImplementation();
+  const options = [{ source: "allowance", token: "a" }, { source: "package", token: "p" }];
+  let saved = false;
+  api.get.mockImplementation((url, ...args) => url === "/lessons/l1/coverage-choice"
+    ? Promise.resolve({data: {revision: saved ? "v2" : "v1", options, selected: saved ? "package" : null}})
+    : load(url, ...args));
+  api.post.mockImplementation(async (url, body) => {
+    if (url !== "/lessons/l1/coverage-choice") throw new Error("Unexpected write");
+    expect(body).toEqual({revision: "v1", token: "p"});
+    saved = true;
+    return {data: {revision: "v2", options, selected: "package"}};
+  });
+  render(<MemoryRouter><Lessons /></MemoryRouter>);
+  await userEvent.click(await screen.findByRole("button", {name: "Choose coverage"}));
+  await userEvent.selectOptions(await screen.findByLabelText("Coverage for this lesson"), "p");
+  await userEvent.click(screen.getByRole("button", {name: "Save coverage"}));
+  expect(await screen.findByText("Saved coverage: Package credit")).toBeInTheDocument();
+  expect(api.post.mock.calls.map(([url]) => url)).toEqual(["/lessons/l1/coverage-choice"]);
+  expect(screen.getByTestId("lesson-complete-l1")).toBeInTheDocument();
+});

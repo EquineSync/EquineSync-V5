@@ -1,6 +1,7 @@
 """CGP-006 IWP-0002 Guardian/Minor safeguarding V1.1 regression matrix."""
 from __future__ import annotations
 
+import ast
 import asyncio
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -582,12 +583,17 @@ def test_gms_t_039_alternate_sinks_call_central_guard_before_write():
     recurring = _read("backend/routes/recurring_charges.py")
     documents = _read("backend/routes/document_signatures.py")
     assert operations.index("_enforce_guarded_students") < operations.index('insert_quick_record(db,"lessons",doc,session=session)')
-    create_lesson = operations[operations.index("    async def create_lesson("):]
-    assert create_lesson.index("await _prepare_lesson(") < create_lesson.index("await _insert_lesson_fenced(")
-    book_lesson = operations[operations.index("    async def _book_lesson("):]
-    assert book_lesson.index("await _prepare_lesson(") < book_lesson.index("await _insert_lesson_fenced(")
-    prepare = operations[operations.index("    async def _prepare_lesson("):]
-    assert prepare.index("await _enforce_guarded_students(") < prepare.index("        return doc\n")
+    # Limit each check to its own function so a later writer cannot satisfy it.
+    lines = operations.splitlines(keepends=True)
+    functions = {node.name: "".join(lines[node.lineno - 1:node.end_lineno])
+                 for node in ast.walk(ast.parse(operations)) if isinstance(node, ast.AsyncFunctionDef)}
+    for writer in ("create_lesson", "_book_lesson"):
+        body = functions[writer]
+        assert body.index("doc = await _prepare_lesson(") < body.index("await _insert_lesson_fenced(user, doc")
+    prepare = functions["_prepare_lesson"]
+    assert prepare.index("doc = await _validated_lesson_draft(") < prepare.index("return doc")
+    validate = functions["_validated_lesson_draft"]
+    assert validate.index("gate = await _enforce_guarded_students(") < validate.index("return doc")
     # G1 A8: the message sink is core/provider_messaging.compose_message; no route inserts on its own.
     messaging = _read("backend/core/provider_messaging.py")
     assert messaging.index("message_guardian_minor_safeguarding_gate") < messaging.index("db.messages.insert_one")

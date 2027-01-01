@@ -8,6 +8,11 @@ import { barnTime } from "../lib/barnTime";
 const newRequestId = () => globalThis.crypto?.randomUUID?.() || `lesson-request-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const when = (value, zone) => barnTime(value, zone, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const STATUS = { pending: "Waiting for the trainer", approved: "Approved", declined: "Declined", withdrawn: "Withdrawn" };
+const ALLOWANCE_LABELS = new Map([
+  ["available", "Estimated allowance available for this request."],
+  ["exhausted", "Estimated allowance insufficient for this request."],
+  ["unavailable", "Allowance estimate unavailable."],
+]);
 const refusal = (error, fallback) => {
   const detail = error?.response?.data?.detail;
   return detail?.message || (typeof detail === "string" ? detail : fallback);
@@ -212,6 +217,9 @@ export default function LessonRequestsPanel({ riders, onBooked, children }) {
                         : "Your lesson changed since you asked, so this move won't go ahead."}</p>}
                 <p>{riderName(request.rider_id)}{request.trainer_name ? ` with ${request.trainer_name}` : ""}</p>
                 <p>{STATUS[request.status] || request.status}</p>
+                {!busy && request.status === "pending" && (request.kind === "opening" || request.kind === "extra") &&
+                  Number.isInteger(request.version) && ALLOWANCE_LABELS.has(request.allowance_status) &&
+                  <p className="text-sm text-equine-inkMuted">{ALLOWANCE_LABELS.get(request.allowance_status)}</p>}
                 {request.horse_name && <p className="text-sm text-equine-inkMuted">Horse asked for: {request.horse_name}</p>}
                 {request.outside_limits && request.status === "pending" && <p className="text-sm text-equine-inkMuted">This is outside the trainer's usual booking window, so it's theirs to decide.</p>}
                 {request.status === "declined" && request.decision_reason && <p className="text-sm text-equine-inkMuted">{request.decision_reason}</p>}

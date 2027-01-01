@@ -315,8 +315,45 @@ async def family_list(db, user) -> Dict[str, Any]:
         riders.append(rider["id"])
     rows = await db[REQUESTS].find(barn_filter(user, {"rider_id": {"$in": riders}}), {"_id": 0}
                                    ).sort([("created_at", -1), ("id", 1)]).to_list(200)
-    return {"requests": await _with_lesson_states(db, rows, staff=False),
+    views = await _with_lesson_states(db, rows, staff=False)
+    from core import lesson_allowance, training_features
+    if lesson_allowance.on() and training_features.enabled(training_features.LESSON_EXTRAS):
+        await _family_allowance_statuses(db, user, rows, views)
+    return {"requests": views,
             "note": "A request is not a booking. The trainer confirms by booking the lesson."}
+
+
+async def _family_allowance_statuses(db, user, rows, views):
+    from core import lesson_allowance
+
+    requester = user.get("id")
+    if not requester:
+        return
+    candidates = [(row, view) for row, view in zip(rows, views)
+                  if row.get("requested_by_user_id") == requester and row.get("status") == PENDING
+                  and row.get("kind") in {"opening", "extra"} and type(row.get("version")) is int]
+    if not candidates:
+        return
+    rider_ids = sorted({row["rider_id"] for row, _ in candidates})
+    eligible = set(await riders_they_may_ask_for(db, user, rider_ids))
+    reads = {}
+    estimates = {}
+    for row, view in candidates:
+        if row["rider_id"] in eligible:
+            preview = await lesson_allowance.booking_preview(db, user, row, reads=reads)
+            if preview and preview["status"] in {"available", "exhausted", "unavailable"}:
+                estimates[row["id"]] = (row, view, preview["status"])
+    if not estimates:
+        return
+    # A request may settle or the requester may lose access during the allowance reads.
+    query = barn_filter(user, {"id": {"$in": list(estimates)}, "requested_by_user_id": requester,
+                               "status": PENDING})
+    current = await db[REQUESTS].find(query, {"id": 1, "version": 1, "rider_id": 1}).to_list(len(estimates))
+    eligible = set(await riders_they_may_ask_for(db, user, sorted(eligible)))
+    for item in current:
+        row, view, status = estimates[item["id"]]
+        if item.get("version") == row["version"] and item.get("rider_id") == row["rider_id"] and row["rider_id"] in eligible:
+            view["allowance_status"] = status
 
 
 async def withdraw(db, user, booking_request_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -374,6 +411,7 @@ def _require_trainer_or_management(user, row=None) -> None:
 
 
 async def staff_list(db, user, status: str = PENDING) -> Dict[str, Any]:
+    from core import lesson_allowance
     from core.lesson_openings import MANAGEMENT_ROLES
     _require_trainer_or_management(user)
     if status not in (PENDING, APPROVED, DECLINED, WITHDRAWN):
@@ -382,7 +420,15 @@ async def staff_list(db, user, status: str = PENDING) -> Dict[str, Any]:
     if _role(user) not in MANAGEMENT_ROLES:
         query["trainer_user_id"] = user.get("id")
     rows = await db[REQUESTS].find(query, {"_id": 0}).sort([("start_time", 1), ("id", 1)]).to_list(500)
-    return {"requests": await _with_lesson_states(db, rows, staff=True)}
+    views = await _with_lesson_states(db, rows, staff=True)
+    if status == PENDING and _role(user) == "trainer" and lesson_allowance.on():
+        reads = {}
+        for row, view in zip(rows, views):
+            if row.get("kind") in {"opening", "extra"}:
+                preview = await lesson_allowance.booking_preview(db, user, row, reads=reads)
+                if preview is not None:
+                    view["allowance_preview"] = preview
+    return {"requests": views}
 
 
 async def _with_lesson_states(db, rows: List[Dict[str, Any]], *, staff: bool) -> List[Dict[str, Any]]:

@@ -141,7 +141,12 @@ def build_router(*, db, get_current_user, operations_router=None) -> APIRouter:
     async def staff_requests(status: str = "pending", user=Depends(get_current_user)):
         from core import lesson_booking_requests as lbr
         _on()
-        return await lbr.staff_list(db, user, status)
+        result = await lbr.staff_list(db, user, status)
+        if training_features.enabled(training_features.LESSON_EXTRAS) and any(
+            "allowance_preview" in row for row in result["requests"]
+        ):
+            result["show_allowance_estimates"] = True
+        return result
 
     @router.post("/lesson-booking-requests/{booking_request_id}/decision")
     async def decide(booking_request_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):

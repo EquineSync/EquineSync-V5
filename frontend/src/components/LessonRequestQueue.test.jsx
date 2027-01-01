@@ -246,3 +246,32 @@ test("the time names its zone, wherever the screen is", async () => {
   const shown = within(item).getByText(barnTime(row.start_time, undefined, REQUEST_TIME));
   expect(shown.textContent).toContain(zone);
 });
+
+test("the assigned trainer sees the estimate for each request before approval", async () => {
+  const available = { status: "available", remaining_quarters: 8, required_quarters: 4 };
+  const exhausted = { status: "exhausted", remaining_quarters: 0, required_quarters: 4 };
+  const requests = [
+    { ...row, id: "march-5", allowance_preview: available },
+    { ...row, id: "march-6", allowance_preview: exhausted },
+    { ...row, id: "partial", allowance_preview: { ...exhausted, remaining_quarters: 2 } },
+    { ...row, id: "unknown", allowance_preview: { status: "unavailable" } },
+    { ...row, id: "omitted" },
+  ];
+  api.get.mockResolvedValueOnce({ data: { requests, show_allowance_estimates: true } });
+  await showQueue();
+  const first = await screen.findByTestId("lesson-request-march-5");
+  expect(first).toHaveTextContent("Estimated allowance coverage");
+  expect(first).toHaveTextContent("Available for this request. 2 units left. 1 unit needed.");
+  expect(within(first).getByRole("button", { name: "Approve and Book" })).toBeEnabled();
+  expect(screen.getByTestId("lesson-request-march-6")).toHaveTextContent("Insufficient for this request. 0 units left. 1 unit needed.");
+  expect(screen.getByTestId("lesson-request-partial")).toHaveTextContent("Insufficient for this request. 0.5 units left. 1 unit needed.");
+  expect(screen.getByTestId("lesson-request-unknown")).toHaveTextContent("Allowance estimate unavailable.");
+  expect(screen.getByTestId("lesson-request-omitted")).not.toHaveTextContent(/allowance/i);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("an existing preview stays hidden when the display switch is off", async () => {
+  waiting = [{ ...row, allowance_preview: { status: "available", remaining_quarters: 8, required_quarters: 4 } }];
+  await showQueue();
+  expect(await screen.findByTestId("lesson-request-q1")).not.toHaveTextContent(/allowance/i);
+});

@@ -1,5 +1,5 @@
 import React from "react";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import MyLessons from "./MyLessons";
@@ -8,7 +8,7 @@ import { GUARDIAN_NAVIGATION, RIDER_NAVIGATION, OWNER_NAVIGATION, INDIVIDUAL_OWN
 
 let mockUser;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
-jest.mock("../lib/api", () => ({ api: { get: jest.fn(), delete: jest.fn() }, activeBarn: { get: () => null } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), delete: jest.fn(), post: jest.fn() }, activeBarn: { get: () => null } }));
 const data = { riders: [{ id: "rider", name: "My rider" }], lessons: [{ id: "lesson", rider_id: "rider", start_time: "2026-11-02T17:00:00-06:00", duration_min: 45, status: "scheduled", trainer_name: "Taylor" }], allowances: [
   { id: "package", rider_id: "rider", kind: "package_credits", label: "Ten lessons", total: 10, remaining: 7 },
   { id: "contract", rider_id: "rider", kind: "contract_allowance", label: "Weekly program", count: 2, unit: "private lessons", period: "weekly" },
@@ -255,4 +255,50 @@ test("fresh My Lessons stays dormant during discovery and ignores a prior barn's
   await act(async () => replies[0]({ data: [{ consent_id: "f".repeat(64), granted_at: "2026-11-01T00:00:00Z" }] }));
   expect(section()).toBeNull();
   expect(screen.queryByText(/photo consent/i)).toBeNull();
+});
+
+test("guardian approves the exact proposed lesson time while the original stays booked until a fresh read", async () => {
+  mockUser = { id: "guardian", barn_id: "barn-a", role: "parent", minor_status: "adult" };
+  const original = { ...data.lessons[0], start_time: "2026-11-02T09:00:00-06:00" };
+  const review = { lesson_id: original.id, version: "lesson-time-synthetic-v2",
+    start_time: "2026-11-02T11:00:00-06:00", state: "pending" };
+  const approved = { ...review, state: "approved" };
+  const workspace = (start_time, guardian_time_review) => ({
+    data: { ...data, barn_timezone: "America/Chicago", lessons: [{ ...original, start_time, guardian_time_review }] },
+  });
+  pageRead
+    .mockResolvedValueOnce(workspace(original.start_time, review))
+    .mockResolvedValueOnce(workspace(original.start_time, approved))
+    .mockResolvedValueOnce(workspace(review.start_time, approved));
+  let acknowledge;
+  api.post.mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }));
+
+  const user = userEvent.setup();
+  render(view());
+  const card = () => screen.getByRole("region", { name: "Guardian review of lesson time" });
+  const booking = () => within(card().closest("li"));
+  const approve = await screen.findByRole("button", { name: "Approve this lesson time" });
+  expect(booking().getByText(/^Nov.*9:00\sAM CT$/)).toBeInTheDocument();
+  expect(within(card()).getByText(/Proposed lesson time.*11:00\sAM CT/)).toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+
+  await user.click(approve);
+  expect(approve).toBeDisabled();
+  await user.click(approve);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith("/lessons/lesson/guardian-time-review",
+    { version: review.version, start_time: review.start_time, confirm: true },
+    { _expectedUser: "guardian", _expectedBarn: "barn-a" });
+  expect(booking().getByText(/^Nov.*9:00\sAM CT$/)).toBeInTheDocument();
+
+  await act(async () => acknowledge({ data: approved }));
+  await screen.findByText(/Approved lesson time.*11:00\sAM CT/);
+  expect(booking().getByText(/^Nov.*9:00\sAM CT$/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Approve this lesson time" })).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "Refresh lessons" }));
+  await screen.findByText(/Approved lesson time.*11:00\sAM CT/);
+  expect(booking().getByText(/^Nov.*11:00\sAM CT$/)).toBeInTheDocument();
+  expect(pageRead).toHaveBeenCalledTimes(3);
+  expect(api.post).toHaveBeenCalledTimes(1);
 });

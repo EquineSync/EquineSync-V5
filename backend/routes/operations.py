@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 
-from core import care_editor_commands
+from core import care_editor_commands, lesson_time_review
 
 import logging
 from datetime import date, datetime, time, timedelta, timezone
@@ -305,6 +305,11 @@ class LessonSubstitutionIn(BaseModel):
     guardian_guard_scope_reference: Optional[str] = None
     guardian_state_token: Optional[str] = None
     reason: str
+
+
+class LessonCoverageChoiceIn(BaseModel):
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    token: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class LessonCompleteIn(BaseModel):
@@ -807,7 +812,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 row["start_at"] = _barn_start(row["start_time"].strip(), zone)   # _on_local_day kept only strings
         from core import lesson_coverage_safety as coverage
         from core import lesson_outcome
+        from core import lesson_coverage_choice as choice
         for row in rows:
+            if choice.offered(user, row):
+                row["can_choose_coverage"] = True
             row["completion_state"] = await coverage.completion_state(db,user,row)
             row["outcome"] = lesson_outcome.outcome(row, row["completion_state"])  # FF-15-R010 slice 4: derived, no new writes
             condition = await coverage.status(db, user, row)
@@ -1251,7 +1259,35 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # except a lessee's planned ride on the horse (horse_busy, _insert_lesson_in_session).
         return {**clean(doc), "overlaps": overlaps}
 
+    @router.post("/lessons/allowance-preview", dependencies=[Depends(require_capability("training:write", get_current_user))])
+    async def preview_lesson_allowance(body: LessonIn, request: Request, response: Response, user=Depends(get_current_user)):
+        from core import lesson_allowance, training_features
+
+        if not (training_features.enabled(training_features.LESSON_EXTRAS) and lesson_allowance.on()):
+            raise HTTPException(404, "Not found")
+        response.headers.update({"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"})
+        draft = await _validated_lesson_draft(body, request, user, reach=True, action="lesson.allowance_preview")
+        if not draft.get("trainer_id"):
+            return {"allowance_preview": None}
+        candidate = {
+            "trainer_user_id": draft["trainer_id"], "rider_id": draft["rider_id"],
+            "student_profile_id": draft.get("student_profile_id"), "start_time": draft["start_time"],
+        }
+        estimate = await lesson_allowance.booking_preview(db, user, candidate, reads={})
+        if estimate is None:
+            return {"allowance_preview": None}
+        # Staff scheduling needs the disposition of this draft. Shared allowance quantities stay with their own reader.
+        status = estimate.get("status")
+        return {"allowance_preview": {"status": status if status in ("available", "exhausted") else "unavailable"}}
+
     async def _prepare_lesson(body: LessonIn, request: Request, user, *, reach: bool = False) -> Dict[str, Any]:
+        doc = await _validated_lesson_draft(body, request, user, reach=reach, action="lesson.create")
+        from core import lesson_notices
+        if lesson_notices.on():  # C52: owed with the insert (TRAINING_FEATURES=lesson_notices)
+            doc["notice_outbox"] = [lesson_notices.entry("booked", doc["id"], user.get("id"))]
+        return doc
+
+    async def _validated_lesson_draft(body: LessonIn, request: Request, user, *, reach: bool, action: str) -> Dict[str, Any]:
         """create_lesson's checks: the rider and horse records, safety stops, the trainer, and the guardian gate.
         Returns the lesson to insert; nothing is written here. ``reach``: the booking is the writer's own, under
         training:write (POST /lessons), so a delegate's reach is asked (#1780). A group join books as the family and an
@@ -1316,16 +1352,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             scope_reference=guard_scope,
             policy_version="lesson-ready-v1",
             expected_state_token=body.guardian_state_token,
-            action="lesson.create",
+            action=action,
             request=request,
             user=user,
         )
         doc["guardian_guard_scope_reference"] = guard_scope
         doc["guardian_guard_policy_version"] = "lesson-ready-v1"
         doc["guardian_guard_state_token"] = gate.get("state_token")
-        from core import lesson_notices
-        if lesson_notices.on():  # C52: owed with the insert (TRAINING_FEATURES=lesson_notices)
-            doc["notice_outbox"] = [lesson_notices.entry("booked", doc["id"], user.get("id"))]
         return doc
 
     @router.post("/lessons/{lesson_id}/cancel", dependencies=[Depends(require_capability("training:write", get_current_user))])
@@ -1760,6 +1793,59 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                       "message": f"{_busy_wording(busy[0])} Choose another {busy[0]['subject']}."})
         return overlaps
 
+    async def _choice_lesson(user, lesson_id, session=None):
+        from core import lesson_coverage_choice as choice
+        if user.get("role") != "trainer" or not choice.enabled():
+            raise HTTPException(404, "Not found")
+        scope = barn_filter(user, {"id": lesson_id, **lesson_horse_fence(await fenced_horse_ids(db, user))})
+        lesson = await db.lessons.find_one(scope, {"_id": 0}, session=session)
+        if not lesson or not choice.offered(user, lesson):
+            raise HTTPException(404, "Not found")
+        await lesson_reach.require(db, user, lesson)
+        return lesson
+
+    @router.get("/lessons/{lesson_id}/coverage-choice", dependencies=[Depends(require_capability("training:write", get_current_user))])
+    async def read_lesson_coverage_choice(lesson_id: str, response: Response, user=Depends(get_current_user)):
+        from core import lesson_allowance as allowance, lesson_coverage_choice as choice
+        lesson = await _choice_lesson(user, lesson_id)
+        opts, _ = await choice.options(db, user, lesson, await allowance.decide(db, user, lesson))
+        event = await choice.saved_event(db, user, lesson) if lesson.get("coverage_choice_ref") else None
+        current = await _choice_lesson(user, lesson_id)
+        if choice.revision(current) != choice.revision(lesson):
+            raise choice.ChoiceChanged()
+        response.headers["Cache-Control"] = "private, no-store"
+        return choice.view(lesson, opts, choice.selected(event, opts))
+
+    @router.post("/lessons/{lesson_id}/coverage-choice", dependencies=[Depends(require_capability("training:write", get_current_user))])
+    async def save_lesson_coverage_choice(lesson_id: str, body: LessonCoverageChoiceIn, user=Depends(get_current_user)):
+        from core import lesson_allowance as allowance, lesson_coverage_choice as choice, lesson_coverage_safety as coverage
+        await _choice_lesson(user, lesson_id)
+        event_id, now = new_id(), _iso(_now_utc())
+
+        async def save(session):
+            lesson = await _choice_lesson(user, lesson_id, session)
+            if choice.revision(lesson) != body.revision:
+                raise choice.ChoiceChanged()
+            await coverage.bind_authority(db, user, lesson, session)
+            decision = await allowance.decide(db, user, lesson, session)
+            opts, _ = await choice.options(db, user, lesson, decision, session)
+            source = next((name for name, token in opts.items() if token == body.token), None)
+            if source is None:
+                raise choice.ChoiceChanged()
+            await db.lesson_training_events.insert_one({
+                "id": event_id, "barn_id": resolve_barn_id(user), "collection": "lessons", "record_id": lesson_id,
+                "event_type": "lesson.coverage_chosen", "created_at": now, "created_by_user_id": user["id"],
+                "metadata": {"source": source, "token": body.token},
+            }, session=session)
+            updates = {"coverage_choice_ref": event_id, "updated_at": now}
+            result = await db.lessons.update_one(barn_filter(user, {"id": lesson_id, "updated_at": lesson.get("updated_at"),
+                "coverage_choice_ref": lesson.get("coverage_choice_ref")}), {"$set": updates}, session=session)
+            if result.matched_count != 1:
+                raise choice.ChoiceChanged()
+            return choice.view({**lesson, **updates}, opts, source)
+
+        return await coverage.transaction(db, user, user["id"], save)
+
     @router.post("/lessons/{lesson_id}/complete",dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def complete_lesson(lesson_id: str, body: LessonCompleteIn, request: Request, user=Depends(get_current_user)):
         """Mark a lesson delivered and, if the rider has an active trainer
@@ -1823,14 +1909,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             decision = await allowance.decide(db, user, existing, session) if allowance.on() else None
             if decision is not None and decision.state == "review":
                 coverage.reject(user, lesson_id, allowance.REVIEW_CODE, allowance.REVIEW_MESSAGE)
-            purchase = await coverage.purchase_for(db, user, existing, session) if allowance.package_used(decision) else None
+            reviewed_decision = decision
+            if existing.get("coverage_choice_ref"):
+                from core import lesson_coverage_choice as choice
+                decision, purchase = await choice.for_completion(db, user, existing, decision, session)
+            else:
+                purchase = await coverage.purchase_for(db, user, existing, session) if allowance.package_used(decision) else None
             if purchase:
                 if not coverage.protocol_ready():
                     condition=coverage.protocol_review()
                     coverage.reject(user,lesson_id,condition['code'],condition['message'])
                 if coverage.package_hold(purchase):
                     coverage.reject(user,lesson_id,"lesson_package_review_required","Completion not recorded — package status needs review.")
-            if purchase and await coverage.needs_review(db, user, existing, session, decision=decision):
+            if purchase and await coverage.needs_review(db, user, existing, session, decision=reviewed_decision):
                 coverage.reject(user, lesson_id, "lesson_coverage_review_required", coverage.MESSAGE)
             await coverage.bind_authority(db,user,existing,session)
             updates = {"completed": True, "completed_at": completed_at,
@@ -1895,6 +1986,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     # ---------------- Training ----------------
 
+    @router.get("/lessons/{lesson_id}/guardian-time-review")
+    async def guardian_time_review(lesson_id: str, response: Response, user=Depends(get_current_user)):
+        response.headers["Cache-Control"] = "private, no-store"
+        return await lesson_time_review.read(db, user, lesson_id)
+
+    @router.post("/lessons/{lesson_id}/guardian-time-review")
+    async def accept_guardian_time(lesson_id: str, body: lesson_time_review.TimeAssent, user=Depends(get_current_user)):
+        return await lesson_time_review.assent(db, user, lesson_id, body)
+
     @router.post("/lessons/{lesson_id}/reschedule", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def reschedule_lesson(lesson_id: str, body: LessonRescheduleIn, request: Request, user=Depends(get_current_user)):
         """Move a lesson to a new time. Allowed until it is marked complete,
@@ -1924,6 +2024,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         stops = await _staff_move_stop_warnings(user, existing) if to_come else []
         moved = await _move_lesson(scope, existing, start_time=checked["start_time"], duration_min=body.duration_min,
                                    reason=body.reason, user=user, request=request)
+        if moved.get("state") == lesson_time_review.PENDING_REVIEW:
+            return moved
         if checked["warnings"]:
             moved = {**moved, "conflict_warnings": checked["warnings"]}
         return {**moved, "safety_stop_warnings": stops} if stops else moved
@@ -2029,9 +2131,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         at = await lesson_leases.start_at(db, start_time, existing.get("barn_id"))
         ahead = at is None or at > datetime.now(timezone.utc)
 
+        previous_start = await lesson_leases.start_at(db, existing.get("start_time"), existing.get("barn_id"))
+        # A still-incomplete lesson may start in the past. A new future slot
+        # requires the same review as any other move to that slot.
+        future_time_change = ahead and previous_start != at
+
         async def apply(session):
             # The stored identity is authoritative, even when a caller's preflight row is older.
-            current = await db.lessons.find_one(scope, {"_id": 0, "id": 1, "group_opening_id": 1}, session=session)
+            current = await db.lessons.find_one(scope, session=session)
             if current is None:
                 raise HTTPException(409, "This session changed. Review the current record before another action.")
             _require_individual_lesson_move(current)
@@ -2045,14 +2152,41 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     raise HTTPException(409, {"code": "lesson_conflict_review_required",
                                               "message": "This time has a conflict. Resolve it or choose another time; it cannot be overridden.",
                                               "blockers": ["participant_conflict_review_required"]})
-            changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state", "group_opening_id", "group_date")}}, proven_update({"$set": updates}), session=session)
+            review = None
+            change_time = start_time != existing.get("start_time")
+            pending_review = (current.get("guardian_time_review") or {})
+            if future_time_change or (ahead and change_time and pending_review and not pending_review.get("applied")):
+                from core.student_contact_authority import Store
+                review = await lesson_time_review.prepare_move(Store(db, session), current, start_time,
+                    duration_min if duration_min is not None else existing.get("duration_min"),
+                    can_propose=also is None and provenance is None)
+            pending = review is not None and not review.get("applied")
+            changes = dict(updates)
+            if pending:
+                changes = {"guardian_time_review": review}
+            elif review:
+                changes.update(guardian_time_review=review, guardian_guard_policy_version=review["version"],
+                               guardian_guard_scope_reference="lesson:" + lesson_id)
+            elif change_time and current.get("guardian_time_review"):
+                changes["guardian_time_review"] = None
+            reviewed_fields = ("guardian_time_review", "student_profile_id", "location_name", "trainer_user_id",
+                               "status", "cancelled", "completed", "updated_at", "start_time", "duration_min",
+                               "rider_id", "horse_id", "trainer_id", "substitution_state", "substitute_rider_id",
+                               "substitute_trainer_id", "substitute_horse_id", "group_opening_id", "group_date")
+            match = {**scope, **{key: existing.get(key, {"$exists": False}) for key in reviewed_fields}}
+            update = proven_update({"$set": changes}, outcome_state=lesson_time_review.PENDING_REVIEW if pending else None)
+            changed = await db.lessons.update_one(match, update, session=session)
             if changed.matched_count != 1:
                 raise HTTPException(409, "This session changed. Review the current record before another action.")
+            if pending:
+                return {"id": lesson_id, "state": lesson_time_review.PENDING_REVIEW, "start_time": current["start_time"]}
             if also is not None:
                 await also(session)
 
-        await _lesson_transaction(user, subjects, apply,
+        pending = await _lesson_transaction(user, subjects, apply,
                                   unconfirmed="Move not confirmed. Refresh the lesson before trying again.")
+        if pending:
+            return pending
         await _record_lesson_training_event(
             "lessons", lesson_id, "lesson.rescheduled", user,
             {"from": existing.get("start_time"), "to": start_time, "reason": entry["reason"],
@@ -2204,6 +2338,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "package_allocation_reason":None,"lesson_credits_remaining":None,"reopened_at":now,"reopened_by_user_id":user["id"],
                 "reopen_reason":(body.reason or "")[:500] or None,"reopen_request":op_identity.stamp(op,user) or None,"updated_at":now,
                 **(await lesson_notices.reopen_set(db,existing,user["id"],session))}  # C52/D5: a correction only to those told
+            if existing.get("coverage_choice_ref"):
+                updates["coverage_choice_ref"] = None
             changed=await db.lessons.update_one({**scope,"completed":True,"completed_at":existing.get("completed_at"),
                 "updated_at":existing["updated_at"] if "updated_at" in existing else {"$exists":False}},proven_update({"$set":updates}),session=session)
             if changed.matched_count!=1:

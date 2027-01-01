@@ -19,8 +19,30 @@ const refusal = (error, fallback) => {
   return detail?.message || (typeof detail === "string" ? detail : fallback);
 };
 
+function allowanceUnits(quarters) {
+  const units = quarters / 4;
+  return units === 1 ? "1 unit" : `${units} units`;
+}
+
+function AllowanceEstimate({ preview }) {
+  if (!preview) return null;
+  const { status, remaining_quarters, required_quarters } = preview;
+  if (status === "unavailable") return <p>Allowance estimate unavailable.</p>;
+  if (!["available", "exhausted"].includes(status)) return null;
+  if (!Number.isInteger(remaining_quarters) || remaining_quarters < 0 ||
+      !Number.isInteger(required_quarters) || required_quarters <= 0) {
+    return <p>Allowance estimate unavailable.</p>;
+  }
+  return <p className="text-sm mt-2">
+    <strong>Estimated allowance coverage</strong>{" · "}
+    {status === "available" ? "Available" : "Insufficient"} for this request.{" "}
+    {allowanceUnits(remaining_quarters)} left. {allowanceUnits(required_quarters)} needed.
+  </p>;
+}
+
 export default function LessonRequestQueue({ riders = [], horses = [], onBooked }) {
-  const [rows, setRows] = useState(null);
+  const [queue, setQueue] = useState(null);
+  const rows = queue?.requests;
   const [hidden, setHidden] = useState(false);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -30,7 +52,7 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
   // with the same body, so an edit made meanwhile can't turn it into a different request.
   const attempts = useRef({});
   const loads = useRef(0);
-  const { capture, requestConfig, locked } = useOperationalContext(() => { setRows(null); setNotice(null); });
+  const { capture, requestConfig, locked } = useOperationalContext(() => { setQueue(null); setNotice(null); });
   const riderName = (id) => riders.find((rider) => rider.id === id)?.full_name || "A rider";
   const draft = (id) => drafts[id] || {};
   const edit = (id, change) => setDrafts((all) => ({ ...all, [id]: { ...(all[id] || {}), ...change } }));
@@ -44,12 +66,12 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
       const reply = await api.get("/lesson-booking-requests", { ...requestConfig, params: { status: "pending" } });
       if (!latest()) return;
       if (!Array.isArray(reply.data?.requests)) throw new Error("Unavailable");
-      setRows(reply.data.requests);
+      setQueue(reply.data);
     } catch (error) {
       if (!latest()) return;
       const status = error?.response?.status;
       if (status === 403 || status === 404) setHidden(true); // not this person's to answer, or lesson requests are off here
-      else { setRows(null); setFailed(true); }
+      else { setQueue(null); setFailed(true); }
     }
   }, [capture, requestConfig]);
 
@@ -114,6 +136,7 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
               <p className="font-medium">{when(row.start_time)}</p>
               <p>{riderName(row.rider_id)} · {row.duration_min} minutes{row.trainer_name ? ` with ${row.trainer_name}` : ""}</p>
               {row.kind === "extra" && <p className="text-sm text-equine-inkMuted">An extra lesson, outside a published time.</p>}
+              {queue.show_allowance_estimates === true && <AllowanceEstimate preview={row.allowance_preview} />}
               {row.outside_limits && <p className="text-sm text-equine-inkMuted">This is outside the usual booking window, so it's yours to decide.</p>}
               {row.note && <p className="text-sm mt-1">“{row.note}”</p>}
               {row.kind === "reschedule" && row.lesson_duration_min && row.duration_min !== row.lesson_duration_min &&

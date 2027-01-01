@@ -443,3 +443,167 @@ def test_facility_webhook_holds_program_bound_invoice_without_mutation(monkeypat
         assert await db.invoices.find_one({'id': invoice['id']}, {'_id': 0}) == invoice
         assert await db.notifications.count_documents({}) == 0
     asyncio.run(scenario(run, monkeypatch))
+
+
+async def named_rider_fixture(db):
+    for child in ('ada', 'bea'):
+        await db.student_profiles.insert_one({'id': child, 'barn_id': 'barn', 'minor_status': 'minor_13_to_17'})
+        await db.riders.insert_one({'id': child, 'full_name': child.title(), 'barn_id': 'barn',
+                                    'student_profile_id': child, 'minor_status': 'minor_13_to_17'})
+        await db.guardian_links.insert_one({'id': 'link-' + child, 'student_profile_id': child, 'barn_id': 'barn',
+                                            'guardian_user_id': 'guardian', 'status': 'active'})
+
+
+def named_terms(mode, **changes):
+    return terms(payer_user_id='guardian', beneficiary={'kind': 'named_riders', 'rider_ids': ['ada', 'bea'],
+                                                         'allowance_mode': mode}, **changes)
+
+
+@pytest.mark.parametrize('mode', ['shared', 'per_rider'])
+def test_named_riders_payer_reviews_and_accepts_exact_version(monkeypatch, mode):
+    monkeypatch.setenv('TRAINING_FEATURES', 'contract_parties')
+    async def run(c, db, actors, holder):
+        await named_rider_fixture(db)
+        url = '/api/billing/trainer-bindings'
+        body = named_terms(mode)
+        proposal = await c.post(url, json=body)
+        assert proposal.status_code == 200, proposal.text
+        receipt = proposal.json()
+        assert (await c.post(url, json=body)).json() == receipt
+        recovery = await c.get(f"{url}/receipts/{body['request_id']}?operation=named_rider_proposal")
+        assert recovery.json() == receipt
+        opposite = 'per_rider' if mode == 'shared' else 'shared'
+        assert (await c.post(url, json=named_terms(opposite))).status_code == 409
+        identity = receipt['agreement_id']
+        view = f'{url}/agreements/{identity}/versions/1'
+        answer = f'{url}/agreements/{identity}/respond'
+        holder['actor'] = actors['guardian']
+        locators = (await c.get(url + '?include_named_riders=true')).json()['named_rider_versions']
+        assert locators == [{'agreement_id': identity, 'version': 1}]
+        fresh = await c.get(view)
+        assert fresh.status_code == 200 and 'no-store' in fresh.headers['cache-control']
+        pending = fresh.json()
+        assert pending['beneficiary'] == body['beneficiary']
+        assert pending['rider_names'] == ['Ada', 'Bea']
+        assert (pending['allowance_count'], pending['allowance_period'], pending['version']) == (2, 'weekly', 1)
+        reviewed = {'version': 1, 'accept': True, 'confirmed': True, 'source_hash': pending['source_hash']}
+        assert (await c.post(answer, json={**reviewed, 'source_hash': '0' * 64})).status_code == 409
+        assert (await c.post(answer, json={**reviewed, 'version': 2})).status_code == 404
+        for actor in ('facility', 'othertrainer', 'payer'):
+            holder['actor'] = actors[actor]
+            assert (await c.get(view)).status_code == 404
+            assert (await c.post(answer, json=reviewed)).status_code == 404
+        holder['actor'] = actors['guardian']
+        for _ in range(2):
+            assert (await c.post(answer, json=reviewed)).status_code == 200
+        accepted_view = (await c.get(view)).json()
+        assert accepted_view['accepted_by'] == 'guardian'
+        assert accepted_view['accepted_source_hash'] == pending['source_hash']
+        assert accepted_view['beneficiary'] == body['beneficiary']
+        holder['actor'] = actors['trainer']
+        assert (await c.get(view)).json() == accepted_view
+        amended = named_terms(opposite, request_id='named-amendment-002', program_id=receipt['program_id'],
+            agreement_id=identity, effective_from=(date.today() + timedelta(days=7)).isoformat())
+        assert (await c.post(url, json=amended)).json()['version'] == 2
+        assert (await c.get(view)).json() == accepted_view
+        holder['actor'] = actors['guardian']
+        second = (await c.get(view[:-1] + '2')).json()
+        assert second['source_hash'] != pending['source_hash']
+        assert (await c.post(answer, json={**reviewed, 'version': 2})).status_code == 409
+        assert (await c.post(answer, json={**reviewed, 'version': 2, 'source_hash': second['source_hash']})).status_code == 200
+        assert (await c.get(view)).json() == accepted_view
+        assert await db.lesson_allowance_uses.count_documents({}) == await db.invoices.count_documents({}) == 0
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_named_riders_require_both_current_links_and_preserve_scalar_inputs(monkeypatch):
+    monkeypatch.setenv('TRAINING_FEATURES', 'contract_parties')
+    async def run(c, db, actors, holder):
+        await named_rider_fixture(db)
+        url = '/api/billing/trainer-bindings'
+        body = named_terms('shared')
+        invalid = deepcopy(body)
+        invalid['beneficiary']['rider_ids'] = ['ada', 'ada']
+        assert (await c.post(url, json=invalid)).status_code == 422
+        await db.riders.update_one({'id': 'bea'}, {'$set': {'barn_id': 'elsewhere'}})
+        assert (await c.post(url, json=body)).status_code == 409
+        await db.riders.update_one({'id': 'bea'}, {'$set': {'barn_id': 'barn'}})
+        proposal = await c.post(url, json=body)
+        assert proposal.status_code == 200, proposal.text
+        identity = proposal.json()['agreement_id']
+        holder['actor'] = actors['guardian']
+        view = f'{url}/agreements/{identity}/versions/1'
+        version = (await c.get(view)).json()
+        reviewed = {'version': 1, 'accept': True, 'confirmed': True, 'source_hash': version['source_hash']}
+        await db.guardian_links.update_one({'id': 'link-bea'}, {'$set': {'status': 'revoked'}})
+        assert (await c.get(url + '?include_named_riders=true')).json()['named_rider_versions'] == []
+        for response in [await c.get(view), await c.post(f'{url}/agreements/{identity}/respond', json=reviewed)]:
+            assert response.status_code in (403, 404, 409)
+            assert 'Bea' not in response.text and version['source_hash'] not in response.text
+        await db.guardian_links.update_one({'id': 'link-bea'}, {'$set': {'status': 'active'}})
+        assert (await c.get(view)).json()['status'] == 'pending'
+        holder['actor'] = actors['trainer']
+        legacy = await accepted(c, actors, holder, request_id='legacy-request-002')
+        scalar = (await db[tba.AGREEMENTS].find_one({'id': legacy['agreement_id']}))['versions'][0]
+        assert scalar['beneficiary'] == {'kind': 'rider', 'id': 'rider'}
+        assert 'allowance_mode' not in scalar and scalar['accepted_source_hash'] == scalar['source_hash']
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_named_agreement_switch_refuses_without_writes_and_keeps_scalar_working(monkeypatch):
+    async def run(c, db, actors, holder):
+        await named_rider_fixture(db)
+        base = '/api/billing/trainer-bindings'
+        body = named_terms('shared')
+
+        async def snapshot():
+            return {name: await db[name].find({}).sort('_id', 1).to_list(length=None)
+                    for name in await db.list_collection_names()}
+
+        monkeypatch.delenv('TRAINING_FEATURES', raising=False)
+        before = await snapshot()
+        assert (await c.post(base, json=body)).status_code == 404
+        assert await snapshot() == before
+
+        monkeypatch.setenv('TRAINING_FEATURES', 'contract_parties')
+        proposal = await c.post(base, json=body)
+        assert proposal.status_code == 200, proposal.text
+        identity = proposal.json()['agreement_id']
+        version_path = f'{base}/agreements/{identity}/versions/1'
+        holder['actor'] = actors['guardian']
+        reviewed = (await c.get(version_path)).json()
+        answer = {'version': 1, 'accept': True, 'confirmed': True, 'source_hash': reviewed['source_hash']}
+
+        # An unrelated enabled switch must not expose a saved named agreement.
+        monkeypatch.setenv('TRAINING_FEATURES', 'agreement_changes')
+        pending = await snapshot()
+        holder['actor'] = actors['trainer']
+        refused = [
+            await c.post(base, json=body),
+            await c.get(f"{base}/receipts/{body['request_id']}?operation=named_rider_proposal"),
+        ]
+        holder['actor'] = actors['guardian']
+        refused.extend([
+            await c.get(base + '?include_named_riders=true'),
+            await c.get(version_path),
+            await c.post(f'{base}/agreements/{identity}/respond', json=answer),
+        ])
+        for response in refused:
+            assert response.status_code == 404, response.text
+            assert response.json() == {'detail': 'Not found'}
+        assert await snapshot() == pending
+
+        holder['actor'] = actors['trainer']
+        legacy = await accepted(c, actors, holder, request_id='off-scalar-compat-001')
+        assert (await c.get(f"{base}/receipts/off-scalar-compat-001")).json()['agreement_id'] == legacy['agreement_id']
+        holder['actor'] = actors['payer']
+        workspace = (await c.get(base)).json()
+        assert 'named_rider_versions' not in workspace
+        saved = next(row for row in workspace['agreements'] if row['id'] == legacy['agreement_id'])
+        assert saved['versions'][0]['status'] == 'accepted'
+        assert saved['versions'][0]['beneficiary'] == {'kind': 'rider', 'id': 'rider'}
+
+        monkeypatch.setenv('TRAINING_FEATURES', 'contract_parties')
+        holder['actor'] = actors['guardian']
+        assert (await c.get(version_path)).json() == reviewed
+    asyncio.run(scenario(run, monkeypatch))
