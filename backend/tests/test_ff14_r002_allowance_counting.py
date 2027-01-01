@@ -2554,3 +2554,62 @@ def test_unreadable_saved_choice_is_scoped_to_its_booking_period(ctx, monkeypatc
         refused(ctx.complete(lesson), "lesson_coverage_choice_changed")
     assert not ctx.stored(lesson).get("completed")
     assert ctx.uses() == [] and ctx.db.trainer_package_purchases.find_one({"id": purchase})["lesson_credits_remaining"] == 2
+
+
+@pytest.mark.parametrize("mode", ["shared", "per_rider"])
+def test_named_version_usage_and_family_balance_for_two_riders(ctx, monkeypatch, mode):
+    """Both riders have the same payer. The election determines whose weekly units are left."""
+    from core import own_lessons
+    from datetime import date
+
+    class FamilyClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            instant = datetime(2026, 3, 4, 18, tzinfo=timezone.utc)
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(own_lessons, "datetime", FamilyClock)
+    monday = date(2026, 3, 2)
+    other = ctx.key + "-second"
+    ctx.db.riders.insert_one({"id": other, "barn_id": ctx.barn, "account_user_id": ctx.payer,
+                              "full_name": "Second synthetic adult", "trainer_id": ctx.trainer,
+                              "status": "active", "minor_status": "adult", "age": 31})
+    roster = {"kind": "named_riders", "rider_ids": [ctx.rider, other], "allowance_mode": mode}
+    root = "/billing/trainer-bindings"
+    created = ok(ctx.call("POST", root, ctx.proposal(count=2, start=monday.isoformat(), through=None,
+                                                      beneficiary=roster)))
+    identity = created["agreement_id"]
+    path = root + "/agreements/" + identity
+    disclosed = ok(ctx.call("GET", path + "/versions/1", role="rider"))
+    assert disclosed["beneficiary"] == roster and disclosed["payer_user_id"] == ctx.payer
+    ok(ctx.call("POST", path + "/respond", {"version": 1, "accept": True, "confirmed": True,
+            "source_hash": disclosed["source_hash"]}, role="rider"))
+    accepted = ok(ctx.call("GET", path + "/versions/1", role="rider"))
+    assert accepted["accepted_source_hash"] == disclosed["source_hash"] and accepted["accepted_by"] == ctx.payer
+
+    def check_balances(first, second):
+        rows = ok(ctx.call("GET", "/my-lessons", role="rider"))["allowances"]
+        named = [r for r in rows if r["id"] == "contract:" + identity]
+        assert named
+        if mode == "shared":
+            assert {r["current_period"]["remaining_quarters"] for r in named} == {first}
+        else:
+            assert {r["rider_id"]: r["current_period"]["remaining_quarters"] for r in named} == {
+                ctx.rider: first, other: second}
+
+    check_balances(8, 8)
+    lessons = []
+    for rider, hour in ((ctx.rider, 10), (other, 12)):
+        lesson = ctx.lesson(f"{monday.isoformat()}T{hour}:00:00-06:00", rider_id=rider)
+        ok(ctx.complete(lesson))
+        use = one_use(ctx, lesson)
+        assert (use["agreement_id"], use["version"], use["rider_id"], use["unit_quarters"]) == (identity, 1, rider, 4)
+        lessons.append(lesson)
+        if len(lessons) == 1:
+            check_balances(4, 8)
+    check_balances(0 if mode == "shared" else 4, 4)
+    assert len(ctx.uses(agreement_id=identity)) == 2
+
+    ctx.db.riders.update_one({"barn_id": ctx.barn, "id": other}, {"$unset": {"account_user_id": ""}})
+    visible = ok(ctx.call("GET", "/my-lessons", role="rider"))
+    assert other not in str(visible) and lessons[1] not in str(visible)
