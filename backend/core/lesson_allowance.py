@@ -587,8 +587,13 @@ async def _booked_quarters(db, user, request, decision, reads):
     beneficiary = decision.version["beneficiary"]
     kind, subject_id = beneficiary["kind"], beneficiary.get("id")
     # A changed beneficiary could have bookings outside the current subject in this segment.
-    if any(v.get("beneficiary") != beneficiary for v in decision.agreement["versions"]
-           if v.get("status") == "accepted"):
+    accepted = [v for v in decision.agreement["versions"] if v.get("status") == "accepted"]
+    if kind == "named_riders":
+        # The producer keeps the roster fixed. Verify the election at the start of the
+        # segment and at every later version start within it, including a switch back.
+        accepted = [_version_on(accepted, first), *(v for v in accepted
+                    if first.isoformat() < v["effective_from"] and (last is None or v["effective_from"] <= last.isoformat()))]
+    if any(not v or v.get("beneficiary") != beneficiary for v in accepted):
         return None
     rider_filter = subject_id
     if kind == "named_riders":
