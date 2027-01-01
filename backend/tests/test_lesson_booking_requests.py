@@ -594,3 +594,27 @@ def test_a_trainer_record_without_status_fields_is_still_current(client, db, ope
     start = (datetime.now(timezone.utc) + timedelta(days=2)).replace(microsecond=0).isoformat()
     assert ok(extra(client, start, rid="br-extra-nf"))["status"] == "pending"
     assert DAY3.isoformat() in [t["date"] for t in ok(client.get("/api/my-lessons/find-a-time?days=21", headers=h()))["times"]]
+
+
+def test_estimate_display_requires_switch_and_assigned_trainer_preview(client, opening, monkeypatch):
+    from core import lesson_allowance
+
+    async def preview(db, user, request, *, reads):
+        return {"status": "available", "remaining_quarters": 8, "required_quarters": 4}
+
+    monkeypatch.setattr(lesson_allowance, "booking_preview", preview)
+    ok(ask(client, opening))
+    path = "/api/lesson-booking-requests"
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,allowance_counting")
+    previous = ok(client.get(path, headers=h("trainer_br")))
+    assert previous["requests"][0]["allowance_preview"]["status"] == "available"
+    assert "show_allowance_estimates" not in previous
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,allowance_counting,lesson_extras")
+    assert ok(client.get(path, headers=h("trainer_br"))) == {**previous, "show_allowance_estimates": True}
+    for user in ("manager_br", "trainer_2"):
+        other = ok(client.get(path, headers=h(user)))
+        assert "show_allowance_estimates" not in other
+        assert all("allowance_preview" not in row for row in other["requests"])
+    family = ok(client.get("/api/my-lessons/booking-requests", headers=h()))
+    assert "show_allowance_estimates" not in family
+    assert "allowance_preview" not in family["requests"][0]
