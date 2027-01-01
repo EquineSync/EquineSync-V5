@@ -2453,3 +2453,68 @@ def test_changed_package_cannot_replace_the_trainers_choice(ctx, monkeypatch):
     assert ok(c.call("POST", path, {"revision": current["revision"], "token": current["options"][0]["token"]}))["selected"] == "allowance"
     ok(c.complete(lesson))
     assert one_use(c, lesson)["kind"] == "completed"
+
+
+def test_next_booking_preview_follows_saved_source_through_package_completion(ctx, monkeypatch):
+    from core import lesson_booking_requests as requests
+
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",lesson_extras")
+    monkeypatch.setattr(requests, "_now", lambda: datetime(2026, 3, 4, 18, tzinfo=timezone.utc))
+    ctx.agreement(count=1, period="weekly")
+    purchase = ctx.package(credits=2)
+    lesson = ctx.lesson("2026-03-05T10:00:00-06:00")
+    choice_path = f"/lessons/{lesson}/coverage-choice"
+    family_path = "/my-lessons/booking-requests"
+    pending = ok(ctx.call("POST", family_path, {
+        "kind": "extra", "request_id": uuid4().hex, "rider_id": ctx.rider,
+        "trainer_user_id": ctx.trainer, "start_time": "2026-03-06T10:00:00-06:00",
+        "duration_min": 45,
+    }, role="rider"))
+
+    def choose(source):
+        choices = ok(ctx.call("GET", choice_path))
+        token = next(row["token"] for row in choices["options"] if row["source"] == source)
+        result = ok(ctx.call("POST", choice_path, {"revision": choices["revision"], "token": token}))
+        assert result["selected"] == source
+
+    def check_preview(status, booked=None):
+        def pending_row(path, role):
+            rows = ok(ctx.call("GET", path, role=role))["requests"]
+            row, = [row for row in rows if row["id"] == pending["id"]]
+            assert row["version"] == pending["version"]
+            return row
+
+        estimate = pending_row("/lesson-booking-requests", "trainer")["allowance_preview"]
+        assert estimate["status"] == status
+        if booked is None:
+            assert estimate == {"status": "unavailable"}
+        else:
+            assert (estimate["booked_quarters"], estimate["used_quarters"],
+                    estimate["remaining_quarters"]) == (booked, 0, 4 - booked)
+        family = pending_row(family_path, "rider")
+        assert family["allowance_status"] == status and "allowance_preview" not in family
+
+    purchases = ctx.db.trainer_package_purchases
+    check_preview("exhausted", 4)
+    choose("allowance")
+    check_preview("exhausted", 4)
+    choose("package")
+    check_preview("available", 0)
+    assert purchases.find_one({"id": purchase})["lesson_credit_events"] == []
+    assert purchases.find_one({"id": purchase})["lesson_credits_remaining"] == 2
+    assert ctx.uses() == []
+
+    purchases.update_one({"id": purchase}, {"$set": {"status": "depleted", "lesson_credits_remaining": 0}})
+    replacement = ctx.package(credits=2)
+    check_preview("unavailable")
+    assert ctx.complete(lesson).status_code == 409
+    choose("package")
+    check_preview("available", 0)
+    assert purchases.find_one({"id": replacement})["lesson_credits_remaining"] == 2
+    ok(ctx.complete(lesson))
+    check_preview("available", 0)
+    spent = purchases.find_one({"id": replacement})
+    assert spent["lesson_credits_remaining"] == 1
+    assert [entry["lesson_id"] for entry in spent["lesson_credit_events"]] == [lesson]
+    assert purchases.find_one({"id": purchase})["lesson_credit_events"] == []
+    assert ctx.uses() == []
