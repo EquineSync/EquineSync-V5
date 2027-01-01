@@ -2601,7 +2601,10 @@ def test_named_version_usage_and_family_balance_for_two_riders(ctx, monkeypatch,
     lessons = []
     for rider, hour in ((ctx.rider, 10), (other, 12)):
         lesson = ctx.lesson(f"{monday.isoformat()}T{hour}:00:00-06:00", rider_id=rider)
-        ok(ctx.complete(lesson))
+        command = {"request_id": "tr5-complete-" + lesson}
+        for _ in range(2):
+            ok(ctx.call("POST", f"/lessons/{lesson}/complete", command))
+        assert ctx.db.lesson_training_events.count_documents({"event_type": "lesson.completed", "record_id": lesson}) == 1
         use = one_use(ctx, lesson)
         assert (use["agreement_id"], use["version"], use["rider_id"], use["unit_quarters"]) == (identity, 1, rider, 4)
         lessons.append(lesson)

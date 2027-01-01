@@ -169,8 +169,14 @@ async def workspace(db, user):
         {'versions': {'$elemMatch': {'beneficiary.kind': 'rider', 'beneficiary.id': {'$in': rider_ids}}}},
         {'versions': {'$elemMatch': {'beneficiary.kind': 'student', 'beneficiary.id': {'$in': list(student_riders)}}}}
     ]}), {'_id': 0}).to_list(None)
+    named = []
+    if lesson_allowance.on():
+        from core.trainer_named_rider_agreements import COLLECTION
+        named = await db[COLLECTION].find(barn_filter(user, {
+            "versions": {"$elemMatch": {"status": "accepted", "beneficiary.rider_ids": {"$in": rider_ids}}}
+        }), {"_id": 0}).to_list(None)
     zone = None
-    if agreements and lesson_allowance.on():
+    if (agreements or named) and lesson_allowance.on():
         try:
             zone = await lesson_allowance.allowance_zone(db, user)
         except PyMongoError:
@@ -209,6 +215,8 @@ async def workspace(db, user):
             'effective_through': version.get('effective_through'), **({'current_period': period} if period else {}),
             **({'uses': uses, 'source': {'kind': 'agreement', 'name': program.get('name') or 'Training agreement',
                                          'can_open': version['payer_user_id'] == user.get('id')}} if period else {})})
+    if zone and named:
+        allowances.extend(await _named_allowances(db, user, named, rider_ids, day, zone))
     await _name_used_lessons(db, user, allowances, set(rider_ids))
     # A relationship revoked while these reads were pending cannot release old
     # data. This is a read fence, not a transaction or mutation authorization.
@@ -222,6 +230,44 @@ async def workspace(db, user):
     return {'riders': [{'id': r['id'], 'name': r.get('full_name') or 'Rider'} for r in riders if r['id'] in allowed],
         'lessons': [r for r in lesson_rows if r['rider_id'] in allowed],
         'allowances': allowances}
+
+
+async def _named_allowances(db, user, named, rider_ids, day, zone):
+    from core.trainer_named_rider_agreements import COLLECTION
+
+    allowances = []
+    for row in named:
+        accepted = lesson_allowance._accepted(row)
+        if not accepted:
+            continue
+        version = version_at({"versions": accepted}, day.isoformat())
+        if not version or not isinstance(version.get("beneficiary"), dict):
+            continue
+        if not await lesson_allowance.named_terms_current(db, user, row, version, accepted):
+            continue
+        program = await db.trainer_billing_programs.find_one(barn_filter(user, {
+            "id": row["program_id"], "trainer_user_id": row["trainer_user_id"], "status": "active"}))
+        if not program or not await _trainer_current(db, user, row["trainer_user_id"]):
+            continue
+        roster = version["beneficiary"]
+        matched = [rid for rid in roster["rider_ids"] if rid in rider_ids]
+        shared = roster["allowance_mode"] == "shared"
+        projections = []
+        for rid in (matched[:1] if shared else matched):
+            period = await lesson_allowance.current_period(db, user, row, version, day, zone, rider_id=rid)
+            if period is None:
+                continue
+            uses = await _period_uses(db, user, row["id"], period, **lesson_allowance._use_scope(version, rid))
+            projections.append({"id": "contract:" + row["id"], "rider_id": rid, "kind": "contract_allowance",
+                "label": program.get("name") or "Training agreement", "count": version["allowance_count"],
+                "unit": version["allowance_unit"], "period": version["allowance_period"],
+                "effective_from": version["effective_from"], "effective_through": version.get("effective_through"),
+                "current_period": period, "uses": uses, "source": {"kind": "agreement",
+                "name": program.get("name") or "Training agreement", "can_open": version["payer_user_id"] == user["id"]}})
+        latest = await db[COLLECTION].find_one(barn_filter(user, {"id": row["id"]}), {"_id": 0})
+        if latest == row:
+            allowances.extend(projections)
+    return allowances
 
 
 # FF-14-R010 (a): each use of a credit or an allowance, named by its lesson. A use carries only what it was, its units,
@@ -251,12 +297,13 @@ def _package_uses(user, row) -> Dict[str, Any]:
                        **({'purchase_id': row['id']} if can_open else {})}}
 
 
-async def _period_uses(db, user, agreement_id, period):
+async def _period_uses(db, user, agreement_id, period, *, rider_id=None):
     """The current period's uses, or None when they can't be read or no longer add up to its count."""
     if not period:
         return None
     first, last = date.fromisoformat(period['start']), date.fromisoformat(period['end']) if period.get('end') else None
-    uses = await lesson_allowance.period_uses(db, user, agreement_id, first, last)
+    scope = {"rider_id": rider_id} if rider_id is not None else {}
+    uses = await lesson_allowance.period_uses(db, user, agreement_id, first, last, **scope)
     if uses is None or sum(u['quarters'] for u in uses if not u['returned']) != period['used_quarters']:
         return None  # a use was written or returned between the two reads: no list is better than a wrong one
     return uses

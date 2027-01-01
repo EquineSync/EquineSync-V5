@@ -300,7 +300,7 @@ async def allowance_zone(db, user, session=None):
     return barn_clock.zone_for(((await find_barn_doc(store, resolve_barn_id(user))) or {}).get("timezone"))
 
 
-async def open_uses(db, user, agreement_id: str, first: date, last: Optional[date], session=None) -> Optional[int]:
+async def open_uses(db, user, agreement_id: str, first: date, last: Optional[date], session=None, *, rider_id=None) -> Optional[int]:
     """Quarter-units not returned of one allowance: the agreement's uses whose lesson falls on its days, first to last.
 
     A use belongs to the allowance its lesson's date falls in as the agreement reads now, not the one recorded when it
@@ -308,6 +308,8 @@ async def open_uses(db, user, agreement_id: str, first: date, last: Optional[dat
     later that covers a used lesson's date takes that use into its own balance (CodeRabbit on #1642)."""
     dates = {"$gte": first.isoformat(), **({"$lte": last.isoformat()} if last else {})}
     match = barn_filter(user, {"agreement_id": agreement_id, "lesson_date": dates, "state": "used"})
+    if rider_id is not None:
+        match["rider_id"] = rider_id
     # Uses recorded before fractions were introduced each consumed one whole unit.
     groups = db[COLLECTION].aggregate([
         {"$match": match},
@@ -323,13 +325,15 @@ async def open_uses(db, user, agreement_id: str, first: date, last: Optional[dat
 
 
 
-async def period_uses(db, user, agreement_id: str, first: date, last: Optional[date]) -> Optional[List[Dict[str, Any]]]:
+async def period_uses(db, user, agreement_id: str, first: date, last: Optional[date], *, rider_id=None) -> Optional[List[Dict[str, Any]]]:
     """FF-14-R010 (a): each use of one allowance on its days, first to last, returned ones too, oldest lesson first.
 
     Matched as open_uses matches, so the uses not returned add up to its count. None when a use's units can't be read,
     as open_uses answers then: the list is not shown rather than shown wrong."""
     dates = {"$gte": first.isoformat(), **({"$lte": last.isoformat()} if last else {})}
     match = barn_filter(user, {"agreement_id": agreement_id, "lesson_date": dates, "state": {"$in": ["used", "returned"]}})
+    if rider_id is not None:
+        match["rider_id"] = rider_id
     fields = {"_id": 0, "id": 1, "lesson_id": 1, "rider_id": 1, "lesson_date": 1, "kind": 1, "state": 1, "unit_quarters": 1,
               "version": 1}
     out = []
@@ -348,19 +352,60 @@ def _evidenced(version: Dict[str, Any]) -> bool:
                 and version.get("payer_user_id") and version.get("accepted_by") == version.get("payer_user_id"))
 
 
-async def current_period(db, user, row, version, day, zone):
+def _use_scope(version, rider_id):
+    roster = version.get("beneficiary") or {}
+    if roster.get("kind") == "named_riders" and roster["allowance_mode"] == "per_rider":
+        return {"rider_id": rider_id}
+    return {}
+
+
+async def named_terms_current(db, user, row, version, accepted, session=None):
+    """Verify the immutable parties, source and current payer authority using the producer's rules."""
+    from core import trainer_named_rider_agreements as named
+    from core.lesson_coverage_safety import _SessionDB
+
+    roster = version["beneficiary"]
+    ids = roster.get("rider_ids")
+    if (not isinstance(row.get("id"), str) or not row["id"].startswith(named.PREFIX)
+            or not isinstance(row.get("program_id"), str) or not isinstance(ids, list) or len(ids) != 2
+            or not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != 2):
+        return False
+    for item in accepted:
+        beneficiary = item.get("beneficiary") or {}
+        if (not isinstance(beneficiary, dict) or beneficiary.get("kind") != "named_riders"
+                or beneficiary.get("rider_ids") != ids
+                or beneficiary.get("allowance_mode") not in ("shared", "per_rider")
+                or item.get("payer_user_id") != version.get("payer_user_id") or not _evidenced(item)):
+            return False
+        snapshot = {k: v for k, v in item.items() if k not in named._DECISION_FIELDS}
+        if named.tba._terms_hash([row["id"], row["program_id"], snapshot]) != item["source_hash"]:
+            return False
+    store = _SessionDB(db, session) if session is not None else db
+    try:
+        await named._rider_names(store, user, version["payer_user_id"], roster, writing=session is not None)
+    except HTTPException as error:
+        if error.status_code in (403, 404, 409):
+            return False
+        raise
+    return True
+
+
+async def current_period(db, user, row, version, day, zone, *, rider_id=None):
     """Balance for a family-visible, accepted rider or student agreement, in quarter-units."""
     accepted = _accepted(row)
     if not accepted or not _evidenced(version) or _count(version) is None:
         return None
-    if any(v.get("beneficiary") != version.get("beneficiary") or
+    if (version.get("beneficiary") or {}).get("kind") == "named_riders":
+        if rider_id not in version["beneficiary"]["rider_ids"]:
+            return None
+    elif any(v.get("beneficiary") != version.get("beneficiary") or
            v.get("payer_user_id") != version.get("payer_user_id") for v in accepted):
         return None  # A family read cannot aggregate another beneficiary's history.
     start, end = period_bounds(version["allowance_period"], day, version)
     counted, count, first, last = period_count(accepted, version, start, end, day)
     if count is None or not _evidenced(counted):
         return None
-    used = await open_uses(db, user, row["id"], first, last)
+    used = await open_uses(db, user, row["id"], first, last, **_use_scope(version, rider_id))
     if used is None:
         return None
     return {"start": first.isoformat(), "end": last.isoformat() if last else None, "zone": zone.key,
@@ -431,7 +476,12 @@ async def decide(db, user, lesson: Dict[str, Any], session=None, *, booking_read
         db.trainer_billing_agreements.find(barn_filter(user, query), {"_id": 0}, **opts).to_list(MAX_ROWS + 1))
     if len(rows) > MAX_ROWS:
         return REVIEW
-    if group and not rows:
+    from core.trainer_named_rider_agreements import COLLECTION as named_collection
+    named_rows = await _read(booking_reads, ("named_agreements", trainer, group), lambda:
+        db[named_collection].find(barn_filter(user, query), {"_id": 0}, **opts).to_list(MAX_ROWS + 1))
+    if len(rows) + len(named_rows) > MAX_ROWS:
+        return REVIEW
+    if group and not rows and not named_rows:
         return NONE
     rider_id = lesson.get("rider_id")
     if booking_reads is not None and not isinstance(rider_id, str):
@@ -453,7 +503,9 @@ async def decide(db, user, lesson: Dict[str, Any], session=None, *, booking_read
     if student:
         subjects.add(("student", student))
     found = []
-    for row in rows:
+    candidates = [(row, False) for row in rows]
+    candidates.extend((row, True) for row in named_rows)
+    for row, named_row in candidates:
         if row.get("status") is not None and not isinstance(row["status"], str):
             return REVIEW
         if row.get("status") in {"revoked", "declined"}:
@@ -465,15 +517,24 @@ async def decide(db, user, lesson: Dict[str, Any], session=None, *, booking_read
         if version is None or (group and "group_lesson_quarters" not in version):
             continue
         beneficiary = version.get("beneficiary")
-        if (not isinstance(beneficiary, dict) or not isinstance(beneficiary.get("kind"), str)
-                or beneficiary["kind"] not in {"rider", "student", "horse"}):  # a legacy row is a review
-            return REVIEW
-        if beneficiary["kind"] not in COUNTED_KINDS:  # a horse: needs_review's, whatever its id
-            continue
-        if not isinstance(beneficiary.get("id"), str) or not beneficiary["id"]:
-            return REVIEW
-        if (beneficiary["kind"], beneficiary["id"]) not in subjects:
-            continue
+        if named_row:
+            if not isinstance(beneficiary, dict) or not isinstance(beneficiary.get("rider_ids"), list):
+                return REVIEW
+            if rider_id not in beneficiary["rider_ids"]:
+                continue
+            if not await _read(booking_reads, ("named_terms", row.get("id"), version["version"]), lambda:
+                    named_terms_current(db, user, row, version, accepted, session)):
+                return REVIEW
+        else:
+            if (not isinstance(beneficiary, dict) or not isinstance(beneficiary.get("kind"), str)
+                    or beneficiary["kind"] not in {"rider", "student", "horse"}):  # a legacy row is a review
+                return REVIEW
+            if beneficiary["kind"] not in COUNTED_KINDS:  # a horse: needs_review's, whatever its id
+                continue
+            if not isinstance(beneficiary.get("id"), str) or not beneficiary["id"]:
+                return REVIEW
+            if (beneficiary["kind"], beneficiary["id"]) not in subjects:
+                continue
         program = next((p for p in programs if p["id"] == row.get("program_id")), None)
         if not program or program.get("status") != "active" or row.get("trainer_user_id") != trainer:
             return REVIEW
@@ -499,8 +560,9 @@ async def decide(db, user, lesson: Dict[str, Any], session=None, *, booking_read
     rate = version["group_lesson_quarters"] if group else 4
     if group and (type(rate) is not int or rate not in (1, 2)):
         return REVIEW
-    used = await _read(booking_reads, ("used", row["id"], segment_start, segment_end), lambda:
-        open_uses(db, user, row["id"], segment_start, segment_end, session))
+    scope = _use_scope(version, rider_id)
+    used = await _read(booking_reads, ("used", row["id"], segment_start, segment_end, scope.get("rider_id")), lambda:
+        open_uses(db, user, row["id"], segment_start, segment_end, session, **scope))
     if used is None:
         return REVIEW
     return Decision("use" if used + rate <= 4 * count else "none_left", agreement=row, version=version, count_version=counted,
@@ -516,12 +578,15 @@ async def _booked_quarters(db, user, request, decision, reads):
     agreement_id = decision.agreement["id"]
     trainer_id = request["trainer_user_id"]
     beneficiary = decision.version["beneficiary"]
-    kind, subject_id = beneficiary["kind"], beneficiary["id"]
+    kind, subject_id = beneficiary["kind"], beneficiary.get("id")
     # A changed beneficiary could have bookings outside the current subject in this segment.
     if any(v.get("beneficiary") != beneficiary for v in decision.agreement["versions"]
            if v.get("status") == "accepted"):
         return None
     rider_filter = subject_id
+    if kind == "named_riders":
+        subject_id = (agreement_id, request["rider_id"] if beneficiary["allowance_mode"] == "per_rider" else None)
+        rider_filter = request["rider_id"] if subject_id[1] else {"$in": beneficiary["rider_ids"]}
     if kind == "student":
         linked = await _read(reads, ("student_riders", subject_id), lambda: db.riders.find(
             barn_filter(user, {"student_profile_id": subject_id}), {"_id": 0, "id": 1}
@@ -543,8 +608,9 @@ async def _booked_quarters(db, user, request, decision, reads):
     }), {"_id": 0}).limit(501).to_list(501))
     if len(bookings) > 500:
         return None
-    uses = await _read(reads, ("period_uses", agreement_id, first, last), lambda:
-        period_uses(db, user, agreement_id, first, last))
+    scope = _use_scope(decision.version, request["rider_id"])
+    uses = await _read(reads, ("period_uses", agreement_id, first, last, scope.get("rider_id")), lambda:
+        period_uses(db, user, agreement_id, first, last, **scope))
     if uses is None:
         return None
     open_records = [use for use in uses if not use["returned"]]
@@ -653,7 +719,8 @@ async def allocate(db, user, lesson: Dict[str, Any], decision: Decision, kind: s
     use = {"_id": use_id, "id": use_id, "barn_id": resolve_barn_id(user), "agreement_id": row["id"],
            "program_id": row.get("program_id"), "trainer_user_id": row.get("trainer_user_id"),
            "version": version["version"], "count_version": decision.count_version["version"],
-           "beneficiary": {"kind": version["beneficiary"]["kind"], "id": version["beneficiary"]["id"]},
+           "beneficiary": (dict(version["beneficiary"]) if version["beneficiary"]["kind"] == "named_riders"
+                           else {"kind": version["beneficiary"]["kind"], "id": version["beneficiary"]["id"]}),
            "rider_id": lesson.get("rider_id"), "lesson_id": lesson["id"], "lesson_date": decision.day.isoformat(),
            "period": version["allowance_period"], "period_start": decision.start.isoformat(),
            "period_end": decision.end.isoformat() if decision.end else None,
