@@ -12,6 +12,7 @@ import CalendarImport from "../components/CalendarImport";
 import GoogleCalendarSync from "../components/GoogleCalendarSync";
 import LessonOpeningsEditor from "../components/LessonOpeningsEditor";
 import LessonHorseChoices from "../components/LessonHorseChoices";
+import LessonCoverageChoice from "../components/LessonCoverageChoice";
 import LessonActuals from "../components/LessonActuals";
 import LessonImpactReview from "../components/LessonImpactReview";
 import { useLessonReviewScreens } from "../lib/lessonReview";
@@ -691,6 +692,7 @@ const SafetyStopsCard = ({ stops, stopsStatus = "loading", recordFlags = { flags
 // lesson source privately. Agreement/package authority is checked at the domain
 // transaction boundary; the editor never exposes or claims to review terms.
 function LessonDeliveryAction({ lesson, action, refresh, inactive = false }) {
+  const [editingCoverage, setEditingCoverage] = useState(false);
   const [form, setForm] = useState({});
   const [refreshRequired,setRefreshRequired] = useState(false);
   const editor = useFinanceEditor({ adapter:"lesson_completion", subjectId:lesson.id, recordId:lesson.id,
@@ -713,11 +715,21 @@ function LessonDeliveryAction({ lesson, action, refresh, inactive = false }) {
   };
   if(inactive && !editor.pending && !editor.error && !refreshRequired) return null;
   return <div className="space-y-2 max-w-lg" data-testid={`lesson-delivery-${lesson.id}`}>
+    {action === "complete" && !inactive && lesson.can_choose_coverage &&
+      <LessonCoverageChoice lessonId={lesson.id} editor={editor} onEditing={setEditingCoverage}
+        onSaved={async () => {
+          setRefreshRequired(true);
+          const rows = await refresh();
+          const version = await editor.refreshSource(true);
+          if (!version || !rows?.some(row => row.id === lesson.id)) throw new Error("Refresh required");
+          setRefreshRequired(false);
+          setEditingCoverage(false);
+        }} />}
     {review && <p role="status">{review.code === "lesson_coverage_review_required" ? "Completion not recorded — coverage review needed. Ask the assigned trainer to review the included lesson coverage before a purchased credit is used." : typeof review.message === "string" ? review.message : "Completion not recorded — lesson source review needed."}</p>}
     {allocationHeld && <p role="status">Delivery recorded — package use needs review before undo.</p>}
     {refreshRequired && <p role="status">Action recorded — refresh the lesson status before another action.</p>}
     {editor.pending && <p role="status">Result not confirmed. Refresh status to check the saved action; it will not be submitted again.</p>}
-    {!inactive && <button type="button" disabled={editor.disabled || Boolean(review) || allocationHeld || refreshRequired}
+    {!inactive && <button type="button" disabled={editor.disabled || Boolean(review) || allocationHeld || refreshRequired || (lesson.can_choose_coverage && editingCoverage)}
       onClick={()=>editor.execute(action,{target_id:lesson.id,payload:{}})}
       className="btn-secondary text-sm !py-2 !px-3 inline-flex items-center gap-1.5"
       data-testid={`lesson-${action === "complete" ? "complete" : "reopen"}-${lesson.id}`}

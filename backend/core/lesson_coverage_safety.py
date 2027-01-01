@@ -221,7 +221,15 @@ async def status(db,user,lesson):
         # FF-14-R002: the allowance is decided first; the package checks are for a credit the lesson will use.
         decision=await allowance.decide(db,user,lesson) if allowance.on() else None
         if decision is not None and decision.state=='review': return allowance.review()
-        purchase=await purchase_for(db,user,lesson) if allowance.package_used(decision) else None
+        if lesson.get("coverage_choice_ref"):
+            from core import lesson_coverage_choice as choice
+            try:
+                _, purchase = await choice.for_completion(db, user, lesson, decision)
+            except HTTPException as error:
+                if error.detail != choice.changed().detail: raise
+                return error.detail
+        else:
+            purchase=await purchase_for(db,user,lesson) if allowance.package_used(decision) else None
         if purchase:
             if not protocol_ready(): return protocol_review()
             if package_hold(purchase):
