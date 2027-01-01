@@ -1,0 +1,1071 @@
+{
+ "head": "6c723851b3135d8f292cc8c2f08a1494e3a99c62",
+ "controls": [
+  {
+   "id": "C1-a-comment",
+   "file": "backend/core/feed_schedule.py",
+   "old": "AMOUNT_HELD = \"A care",
+   "new": "# planted\nAMOUNT_HELD = \"A care",
+   "test": "care",
+   "what": "a comment",
+   "expect": "passed"
+  },
+  {
+   "id": "C2-a-broken-import-at-the-top",
+   "file": "backend/core/feed_schedule.py",
+   "old": "import math\n",
+   "new": "import math_gone\n",
+   "test": "care",
+   "what": "a broken import",
+   "expect": "not run"
+  },
+  {
+   "id": "C3-real",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    if managed:\n",
+   "new": "    if not managed:\n",
+   "test": "care",
+   "what": "real",
+   "expect": "caught"
+  },
+  {
+   "id": "C4-a-jest-comment",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "const AMOUNT_FIELDS =",
+   "new": "// planted\nconst AMOUNT_FIELDS =",
+   "test": "offer",
+   "what": "a comment",
+   "expect": "passed"
+  },
+  {
+   "id": "C5-an-import-that-exists",
+   "file": "backend/core/feed_schedule.py",
+   "old": "import math\n",
+   "new": "import math\nimport os\n",
+   "test": "care",
+   "what": "an import that exists",
+   "expect": "passed"
+  },
+  {
+   "id": "C6-a-syntax-error-at-module-level",
+   "file": "backend/core/feed_schedule.py",
+   "old": "import math\n",
+   "new": "import math\ndef broken(:\n",
+   "test": "care",
+   "what": "a syntax error at module level",
+   "expect": "not run"
+  },
+  {
+   "id": "C7-a-python-module-syntax-break",
+   "file": "backend/core/feed_schedule.py",
+   "old": "import math\n",
+   "new": "import math\nif :\n",
+   "test": "care",
+   "what": "top-level Python syntax break in the imported module",
+   "expect": "not run"
+  },
+  {
+   "id": "C8-a-jest-component-syntax-break",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "const AMOUNT_FIELDS =",
+   "new": "const = ;\nconst AMOUNT_FIELDS =",
+   "test": "offer",
+   "what": "top-level JSX module syntax break in the imported component",
+   "expect": "not run"
+  }
+ ],
+ "faults": [
+  {
+   "id": "B1-a-care-managed-meal-is-not-held",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    if managed:\n",
+   "new": "    if managed and False:\n",
+   "test": "care",
+   "what": "a meal a care instruction manages takes an amount here"
+  },
+  {
+   "id": "B2-the-care-words-change",
+   "file": "backend/core/feed_schedule.py",
+   "old": "so its amount is changed there.\"",
+   "new": "so it cannot be changed.\"",
+   "test": "care",
+   "what": "the refusal loses its approved words"
+  },
+  {
+   "id": "B3-an-unnamed-feed-takes-an-amount",
+   "file": "backend/core/feed_schedule.py",
+   "old": "        if not meal.get(_type_of(field)):\n            raise HTTPException(422",
+   "new": "        if False:\n            raise HTTPException(422",
+   "test": "unnamed",
+   "what": "an amount is stored for a feed the meal does not name"
+  },
+  {
+   "id": "B4-a-set-amount-is-overwritten",
+   "file": "backend/core/feed_schedule.py",
+   "old": "        if set_amount(meal.get(field)) is not None:\n            if meal[field] != amount:",
+   "new": "        if set_amount(meal.get(field)) is not None:\n            if False:",
+   "test": "set",
+   "what": "an amount already set is replaced"
+  },
+  {
+   "id": "B5-the-meal-write-ignores-what-was-read",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    as_read = {f: meal.get(f) for f in claim}",
+   "new": "    as_read = {}",
+   "test": "meal-race",
+   "what": "an amount set while the save was reading is overwritten"
+  },
+  {
+   "id": "B6-a-missed-meal-write-reads-as-saved",
+   "file": "backend/core/feed_schedule.py",
+   "old": "        if written.matched_count != 1:\n            raise FieldConflict()\n        progress[\"claimed\"] = True",
+   "new": "        if False:\n            raise FieldConflict()\n        progress[\"claimed\"] = True",
+   "test": "mark-race",
+   "what": "a mark write that matched nothing goes on to fill the horses"
+  },
+  {
+   "id": "B7-a-switched-off-horse-keeps-no-amount",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    if _care_marked(row):\n        return\n    key = {\"id\": row[\"id\"]",
+   "new": "    if _care_marked(row) or not row.get(\"active\"):\n        return\n    key = {\"id\": row[\"id\"]",
+   "test": "reach",
+   "what": "a horse switched off the meal gets it back with no amount"
+  },
+  {
+   "id": "B8-a-horse-amount-is-overwritten",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    filled = {f: v for f, v in amounts.items()\n              if f in ids and payload.get(_type_of(f)) == meal.get(_type_of(f)) and set_amount(payload.get(f)) is None}",
+   "new": "    filled = dict(amounts)",
+   "test": "own",
+   "what": "a horse's own amount is replaced by the meal's"
+  },
+  {
+   "id": "B9-a-written-description-is-overwritten",
+   "file": "backend/core/feed_schedule.py",
+   "old": "        if row.get(\"description\") in {ration_text(payload) or None, _text_before_27_dec(payload) or None}:",
+   "new": "        if True:",
+   "test": "own",
+   "what": "a description a person wrote is replaced"
+  },
+  {
+   "id": "B10-the-text-before-27-dec-is-not-known",
+   "file": "backend/core/feed_schedule.py",
+   "old": "{ration_text(payload) or None, _text_before_27_dec(payload) or None}",
+   "new": "{ration_text(payload) or None}",
+   "test": "old-text",
+   "what": "a template made before 27 Dec keeps its old ration text"
+  },
+  {
+   "id": "B11-the-template-write-ignores-what-was-read",
+   "file": "backend/core/feed_schedule.py",
+   "old": "{**key, \"payload_defaults\": row.get(\"payload_defaults\"), \"description\": row.get(\"description\"),",
+   "new": "{**key,",
+   "test": "tpl-race",
+   "what": "a horse template changed while the save was reading it is overwritten"
+  },
+  {
+   "id": "B12-no-feeding-takes-the-amount",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    if not current or not current.get(\"active\") or _care_marked(current):\n        return",
+   "new": "    if True:\n        return",
+   "test": "reach",
+   "what": "the feedings not yet due keep no amount"
+  },
+  {
+   "id": "B13-feedings-left-by-a-stopped-save-stay",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    if not current or not current.get(\"active\") or _care_marked(current):\n        return",
+   "new": "    if not current or not current.get(\"active\") or _care_marked(current) or not filled:\n        return",
+   "test": "left",
+   "what": "saving again does not fill the feedings a stopped save left"
+  },
+  {
+   "id": "B14-a-feeding-with-its-own-amount-takes-the-meals",
+   "file": "backend/core/feed_schedule.py",
+   "old": "\"$and\": [not_yet_due, {\"$or\": [{f\"payload.{field}\": None}, {f\"payload.{field}\": {\"$lte\": 0}}]}]}",
+   "new": "\"$and\": [not_yet_due]}",
+   "test": "person",
+   "what": "a feeding with its own amount is given the meal's"
+  },
+  {
+   "id": "B15-a-feeding-whose-time-has-passed-takes-it",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    not_yet_due = {\"$or\": [{\"window_start\": {\"$gt\": now}}, {\"window_start\": None, \"scheduled_at\": {\"$gt\": now}}]}",
+   "new": "    not_yet_due = {\"$or\": [{\"window_start\": {\"$gt\": \"\"}}, {\"window_start\": None, \"scheduled_at\": {\"$gt\": \"\"}}]}",
+   "test": "window",
+   "what": "a feeding whose window is open or whose time has passed takes the amount"
+  },
+  {
+   "id": "B16-the-meal-is-not-barn-scoped",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    scope = {\"barn_id\": barn_id, \"id\": feed_template_id}\n",
+   "new": "    scope = {\"id\": feed_template_id}\n",
+   "test": "who",
+   "what": "another barn's manager adds an amount to this meal"
+  },
+  {
+   "id": "R1-0-or-less-is-not-refused",
+   "file": "backend/routes/onboarding.py",
+   "old": "        if refusal:\n            raise HTTPException(422, refusal)\n        amounts =",
+   "new": "        if False:\n            raise HTTPException(422, refusal)\n        amounts =",
+   "test": "refused",
+   "what": "an amount of 0 is stored"
+  },
+  {
+   "id": "R2-nothing-sent-reads-as-saved",
+   "file": "backend/routes/onboarding.py",
+   "old": "        if not amounts:\n",
+   "new": "        if False:\n",
+   "test": "refused",
+   "what": "a save with no amount answers as saved"
+  },
+  {
+   "id": "R3-other-fields-are-ignored",
+   "file": "backend/routes/onboarding.py",
+   "old": "    model_config = ConfigDict(extra=\"forbid\")\n    hay_lbs: Optional[FiniteFloat] = None\n    grain_lbs: Optional[FiniteFloat] = None\n\n\nclass InventoryIn",
+   "new": "    hay_lbs: Optional[FiniteFloat] = None\n    grain_lbs: Optional[FiniteFloat] = None\n\n\nclass InventoryIn",
+   "test": "refused",
+   "what": "a field other than the amounts is accepted"
+  },
+  {
+   "id": "R4-anyone-adds-an-amount",
+   "file": "backend/routes/onboarding.py",
+   "old": "        require_setup_role(user)  # as creating or deleting a meal",
+   "new": "        pass  # as creating or deleting a meal",
+   "test": "who",
+   "what": "a trainer or groom adds an amount"
+  },
+  {
+   "id": "J1-add-amount-shows-on-every-meal",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "AMOUNT_FIELDS.filter(([key]) => r[key.replace(\"_lbs\", \"_type\")] && !isSetFeedAmount(r[key]));",
+   "new": "AMOUNT_FIELDS.filter(([key]) => !isSetFeedAmount(r[key]));",
+   "test": "offer",
+   "what": "Add Amount shows on a meal that names no feed"
+  },
+  {
+   "id": "J2-the-form-shows-every-amount",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "{cfg.amounts(it).map(([key, label]) => (",
+   "new": "{AMOUNT_FIELDS.map(([key, label]) => (",
+   "test": "form",
+   "what": "the form asks for an amount that is already set"
+  },
+  {
+   "id": "J3-a-blank-field-is-sent",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "      if (!value) continue;",
+   "new": "      if (!value) { payload[key] = null; continue; }",
+   "test": "blank",
+   "what": "a field left blank is sent as no amount"
+  },
+  {
+   "id": "J4-0-is-sent",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "      if (Number(value) <= 0) {",
+   "new": "      if (Number(value) < 0) {",
+   "test": "zero",
+   "what": "an amount of 0 is sent"
+  },
+  {
+   "id": "J5-less-than-0-is-sent",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "      if (Number(value) <= 0) {",
+   "new": "      if (Number(value) <= -10) {",
+   "test": "minus",
+   "what": "an amount below 0 is sent"
+  },
+  {
+   "id": "J6-the-saved-words-change",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "const AMOUNT_SAVED = \"Amount saved. It shows on this meal's feed tasks from the next feeding.\";",
+   "new": "const AMOUNT_SAVED = \"Added\";",
+   "test": "form",
+   "what": "the save is announced without its approved words"
+  },
+  {
+   "id": "J7-the-list-is-not-reloaded",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "      toast.success(AMOUNT_SAVED);\n      await load();\n",
+   "new": "      toast.success(AMOUNT_SAVED);\n",
+   "test": "form",
+   "what": "the saved meal still reads amount not set"
+  },
+  {
+   "id": "J8-save-with-nothing-typed",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "disabled={!amountReady(it)}",
+   "new": "disabled={false}",
+   "test": "form",
+   "what": "Save Amount works with nothing typed"
+  },
+  {
+   "id": "J9-a-refusal-closes-the-form",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "      amountRefocus.current = true; setAmountError(message);",
+   "new": "      amountRefocus.current = true; setAmountError(message); closeAmount(it);",
+   "test": "keep",
+   "what": "a refusal closes the form, so the amount cannot be saved again"
+  },
+  {
+   "id": "J10-the-unknown-failure-words-change",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "  || \"That could not be saved. Try again.\";",
+   "new": "  || \"\";",
+   "test": "keep",
+   "what": "an unknown failure shows no words"
+  },
+  {
+   "id": "J11-cancel-keeps-the-form",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "onClick={() => closeAmount(it)} className=\"btn-secondary min-h-[44px]\"",
+   "new": "onClick={() => {}} className=\"btn-secondary min-h-[44px]\"",
+   "test": "cancel",
+   "what": "Cancel does not close the form"
+  },
+  {
+   "id": "J12-other-lists-offer-add-amount",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "{cfg.amounts?.(it).length > 0 && amountFor !== it.id && (",
+   "new": "{amountFor !== it.id && (",
+   "test": "other",
+   "what": "Add Amount shows on a location"
+  },
+  {
+   "id": "M1-the-meal-takes-its-amount-first",
+   "file": "backend/core/feed_schedule.py",
+   "old": "            {\"$set\": {AMOUNT_FILL: carrying, AMOUNT_FILL_IDS: save_ids, \"updated_at\": iso(now_utc())}})",
+   "new": "            {\"$set\": {**claim, AMOUNT_FILL: carrying, AMOUNT_FILL_IDS: save_ids, \"updated_at\": iso(now_utc())}})",
+   "test": "stopped",
+   "what": "a save that stops part way leaves the meal reading its amount, so Add Amount is gone"
+  },
+  {
+   "id": "M2-the-mark-is-never-cleared",
+   "file": "backend/core/feed_schedule.py",
+   "old": "        else:\n            op[\"$unset\"] = {AMOUNT_FILL: \"\"}",
+   "new": "        else:\n            pass",
+   "test": "again",
+   "what": "a finished save leaves the meal marked"
+  },
+  {
+   "id": "M3-another-amount-is-carried-over-the-mark",
+   "file": "backend/core/feed_schedule.py",
+   "old": "        elif field in pending and pending[field] != amount:",
+   "new": "        elif False:",
+   "test": "carrying",
+   "what": "a different amount is taken while another save carries one"
+  },
+  {
+   "id": "M4-the-mark-write-ignores-the-mark-it-read",
+   "file": "backend/core/feed_schedule.py",
+   "old": "{**scope, **as_read, AMOUNT_FILL: meal.get(AMOUNT_FILL), AMOUNT_FILL_IDS: meal.get(AMOUNT_FILL_IDS)},",
+   "new": "{**scope, **as_read, AMOUNT_FILL_IDS: meal.get(AMOUNT_FILL_IDS)},",
+   "test": "mark-race",
+   "what": "a save that read the meal before another marked it overwrites that mark"
+  },
+  {
+   "id": "M5-a-missed-last-write-reads-as-saved",
+   "file": "backend/core/feed_schedule.py",
+   "old": "        if written.matched_count != 1:\n            raise FieldConflict()\n        progress[\"meal_updated\"] = True",
+   "new": "        if False:\n            raise FieldConflict()\n        progress[\"meal_updated\"] = True",
+   "test": "last-write",
+   "what": "a last meal write that matched nothing answers as saved"
+  },
+  {
+   "id": "P1-a-feeding-is-written-whole",
+   "file": "backend/core/feed_schedule.py",
+   "old": "        fill = {f\"payload.{field}\": tpl[field], \"updated_at\": now}",
+   "new": "        fill = {\"payload\": dict(tpl), \"updated_at\": now}",
+   "test": "changed-meanwhile",
+   "what": "a feeding's other changes are lost when it takes the amount"
+  },
+  {
+   "id": "P2-a-horse-off-the-feed-takes-it",
+   "file": "backend/core/feed_schedule.py",
+   "old": "if f in ids and payload.get(_type_of(f)) == meal.get(_type_of(f)) and set_amount(payload.get(f)) is None}",
+   "new": "if f in ids and set_amount(payload.get(f)) is None}",
+   "test": "off-feed",
+   "what": "a horse taken off the feed on its own template gets the amount"
+  },
+  {
+   "id": "T1-a-moved-feeding-keeps-no-amount",
+   "file": "backend/core/feed_schedule.py",
+   "old": "\"template_id\": row[\"id\"], \"status\": \"scheduled\",\n",
+   "new": "\"template_id\": row[\"id\"], \"status\": \"scheduled\", care_recurrence.EXCEPTION_FIELD: None,\n",
+   "test": "moved",
+   "what": "a feeding moved on its own keeps amount not set"
+  },
+  {
+   "id": "T2-a-feeding-done-meanwhile-takes-it",
+   "file": "backend/core/feed_schedule.py",
+   "old": "\"template_id\": row[\"id\"], \"status\": \"scheduled\",\n",
+   "new": "\"template_id\": row[\"id\"],\n",
+   "test": "done-meanwhile",
+   "what": "a feeding done while the save runs is changed"
+  },
+  {
+   "id": "D1-the-template-write-ignores-its-description",
+   "file": "backend/core/feed_schedule.py",
+   "old": "\"payload_defaults\": row.get(\"payload_defaults\"), \"description\": row.get(\"description\"),\n",
+   "new": "\"payload_defaults\": row.get(\"payload_defaults\"),\n",
+   "test": "desc-race",
+   "what": "a description written while the save was reading is overwritten"
+  },
+  {
+   "id": "K1-the-template-write-ignores-a-new-care-binding",
+   "file": "backend/core/feed_schedule.py",
+   "old": "\"description\": row.get(\"description\"),\n             AMOUNT_FILL_IDS: row.get(AMOUNT_FILL_IDS), \"care_instruction_binding_id\": {\"$exists\": False}}, op)",
+   "new": "\"description\": row.get(\"description\"),\n             AMOUNT_FILL_IDS: row.get(AMOUNT_FILL_IDS)}, op)",
+   "test": "bind-race",
+   "what": "a template a care instruction took while the save was reading is changed"
+  },
+  {
+   "id": "K2-a-switched-off-care-template-is-filled",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    if _care_marked(row):\n        return\n    key = {\"id\": row[\"id\"]",
+   "new": "    if False:\n        return\n    key = {\"id\": row[\"id\"]",
+   "test": "care-off",
+   "what": "a switched-off template a care instruction manages takes the amount"
+  },
+  {
+   "id": "V1-no-new-revision",
+   "file": "backend/core/feed_schedule.py",
+   "old": "        if revisions:\n            op[\"$inc\"] = {\"revision\": 1}",
+   "new": "        if False:\n            op[\"$inc\"] = {\"revision\": 1}",
+   "test": "revision",
+   "what": "a filled template is not a new revision"
+  },
+  {
+   "id": "A1-a-stopped-save-reads-as-a-success",
+   "file": "backend/routes/onboarding.py",
+   "old": "outcome=\"success\" if finished else \"failed\",",
+   "new": "outcome=\"success\",",
+   "test": "stopped",
+   "what": "the audit row of a save that stopped part way says success"
+  },
+  {
+   "id": "A2-a-stopped-save-leaves-no-row",
+   "file": "backend/routes/onboarding.py",
+   "old": "            if any(progress.values()):\n",
+   "new": "            if finished:\n",
+   "test": "stopped",
+   "what": "a save that stopped part way leaves no audit row"
+  },
+  {
+   "id": "A3-a-save-that-did-nothing-leaves-a-row",
+   "file": "backend/routes/onboarding.py",
+   "old": "            if any(progress.values()):\n",
+   "new": "            if True:\n",
+   "test": "stopped",
+   "what": "a save again that finds nothing to do still writes an audit row"
+  },
+  {
+   "id": "J13-a-transport-message-is-shown",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "const amountFailure = (failure) => refusal(failure, null)",
+   "new": "const amountFailure = (failure) => refusal(failure, failure?.message)",
+   "test": "words-500",
+   "what": "a failure with no words shows the transport message"
+  },
+  {
+   "id": "J14-the-client-s-own-words-are-dropped",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "  || ((failure?.notSent || failure?.refusedOnReturn) && typeof failure.message === \"string\" && failure.message)",
+   "new": "  || (false && failure.message)",
+   "test": "words-not-sent",
+   "what": "a request the client never sent shows the general words, not its own"
+  },
+  {
+   "id": "J15-the-carried-amount-is-not-filled-in",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "    setAmountForm(carriedAmounts(it));",
+   "new": "    setAmountForm({});",
+   "test": "prefill",
+   "what": "a save that stopped part way opens with no amount filled in"
+  },
+  {
+   "id": "J16-a-second-press-sends-again",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "    if (amountGate.current || editor.disabled) return;",
+   "new": "    if (editor.disabled) return;",
+   "test": "double",
+   "what": "a second press while saving sends the amount again"
+  },
+  {
+   "id": "J17-the-form-takes-no-focus",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "    if (amountFor) { amountFormRef.current?.querySelector(\"input\")?.focus(); return; }",
+   "new": "    if (amountFor) return;",
+   "test": "focus",
+   "what": "opening the form leaves focus on the gone button"
+  },
+  {
+   "id": "J18-cancel-drops-focus",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "    to?.focus();\n  }, [amountFor]);",
+   "new": "  }, [amountFor]);",
+   "test": "focus",
+   "what": "Cancel leaves focus nowhere"
+  },
+  {
+   "id": "J19-add-amount-names-no-meal",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "onClick={() => openAmount(it)}\n                  aria-describedby={`${kind}-row-${it.id}`}\n",
+   "new": "onClick={() => openAmount(it)}\n",
+   "test": "focus",
+   "what": "Add Amount does not say which meal it is for"
+  },
+  {
+   "id": "K4-feedings-take-the-template-as-first-read",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    # Read again just before the feedings, written or not, so they take the template as it is now.\n    current = await db.task_templates.find_one(key, {\"_id\": 0})",
+   "new": "    # Read again just before the feedings, written or not, so they take the template as it is now.\n    current = await db.task_templates.find_one(key, {\"_id\": 0}) if filled else row",
+   "test": "template-now",
+   "what": "with nothing to write, feedings take the template as this save first read it"
+  },
+  {
+   "id": "K5-a-care-instructions-template-is-filled",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    if not current or not current.get(\"active\") or _care_marked(current):\n        return",
+   "new": "    if not current or not current.get(\"active\"):\n        return",
+   "test": "care-after-read",
+   "what": "feedings of a template a care instruction took after the read are given the amount"
+  },
+  {
+   "id": "K6-a-horses-own-amount-reaches-its-feedings",
+   "file": "backend/core/feed_schedule.py",
+   "old": "                or tpl.get(field) != amounts[field]):",
+   "new": "                ):",
+   "test": "own-feedings",
+   "what": "a horse with its own amount has it written into feedings this save did not make"
+  },
+  {
+   "id": "H2-a-horse-on-another-feed-with-the-same-amount-takes-it",
+   "file": "backend/core/feed_schedule.py",
+   "old": "or tpl.get(kind) != meal.get(kind) or set_amount",
+   "new": "or set_amount",
+   "test": "other-hay-own",
+   "what": "a horse whose own template names another feed has this save's amount written into its feedings"
+  },
+  {
+   "id": "J28-focus-carries-into-the-next-form",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "setAmountFor(it.id); setAmountError(\"\"); amountRefocus.current = false;",
+   "new": "setAmountFor(it.id); setAmountError(\"\");",
+   "test": "next-form-focus",
+   "what": "after a refusal closes the form, a check in the next form opened moves focus"
+  },
+  {
+   "id": "W1-a-feeding-whose-window-opened-before-its-time-takes-it",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    not_yet_due = {\"$or\": [{\"window_start\": {\"$gt\": now}}, {\"window_start\": None, \"scheduled_at\": {\"$gt\": now}}]}",
+   "new": "    not_yet_due = {\"scheduled_at\": {\"$gt\": now}}",
+   "test": "window-early",
+   "what": "a feeding Today shows as due, its window opened before its time, takes the amount"
+  },
+  {
+   "id": "W2-a-feeding-with-no-window-never-takes-it",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    not_yet_due = {\"$or\": [{\"window_start\": {\"$gt\": now}}, {\"window_start\": None, \"scheduled_at\": {\"$gt\": now}}]}",
+   "new": "    not_yet_due = {\"window_start\": {\"$gt\": now}}",
+   "test": "no-window",
+   "what": "a feeding with no window is not given the amount before its time"
+  },
+  {
+   "id": "W3-a-feeding-with-no-window-takes-it-after-its-time",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    not_yet_due = {\"$or\": [{\"window_start\": {\"$gt\": now}}, {\"window_start\": None, \"scheduled_at\": {\"$gt\": now}}]}",
+   "new": "    not_yet_due = {\"$or\": [{\"window_start\": {\"$gt\": now}}, {\"window_start\": None}]}",
+   "test": "no-window",
+   "what": "a feeding with no window takes the amount after its time has passed"
+  },
+  {
+   "id": "H1-a-horse-on-another-hay-takes-it",
+   "file": "backend/core/feed_schedule.py",
+   "old": "if f in ids and payload.get(_type_of(f)) == meal.get(_type_of(f)) and set_amount(payload.get(f)) is None}",
+   "new": "if f in ids and payload.get(_type_of(f)) and set_amount(payload.get(f)) is None}",
+   "test": "other-hay",
+   "what": "a horse whose template names another hay is given this meal's amount"
+  },
+  {
+   "id": "V2-refilled-feedings-keep-an-old-revision",
+   "file": "backend/core/feed_schedule.py",
+   "old": "        if revisions:\n            # Filled,",
+   "new": "        if False:\n            # Filled,",
+   "test": "stopped-revision",
+   "what": "feedings a stopped save left keep the revision they were made from"
+  },
+  {
+   "id": "V3-a-moved-feeding-takes-the-new-revision",
+   "file": "backend/core/feed_schedule.py",
+   "old": "{**lacking, **care_recurrence.replaceable_filter()}",
+   "new": "{**lacking}",
+   "test": "rev-feedings",
+   "what": "a feeding moved on its own loses the revision it was moved under"
+  },
+  {
+   "id": "G1-only-the-first-amount-reaches-the-feedings",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    for field in amounts:\n        kind = _type_of(field)",
+   "new": "    for field in list(amounts)[:1]:\n        kind = _type_of(field)",
+   "test": "grain-both",
+   "what": "of two amounts, only the first reaches the feedings"
+  },
+  {
+   "id": "S1-the-saves-second-reading-is-dropped",
+   "file": "backend/core/feed_schedule.py",
+   "old": "    for _ in range(3):   # read again",
+   "new": "    for _ in range(1):   # read again",
+   "test": "switched-after-read",
+   "what": "a horse switched on after the save read the meal's horses is not given the amount"
+  },
+  {
+   "id": "S2-the-switch-does-not-read-the-meal-again",
+   "file": "backend/core/feed_schedule.py",
+   "old": "        await _take_amount_added_meanwhile(db, barn_id=barn_id, feed_template=feed_template, task_template_id=tpl[\"id\"])",
+   "new": "        pass",
+   "test": "switch-carries",
+   "what": "a horse switched on while a save finishes does not take the amount it carries"
+  },
+  {
+   "id": "S3-an-amount-the-meal-took-meanwhile-is-not-taken",
+   "file": "backend/core/feed_schedule.py",
+   "old": "and (f in pending or (set_amount(feed_template.get(f)) is None and set_amount(meal.get(f)) is not None))}",
+   "new": "and f in pending}",
+   "test": "switch-read-before",
+   "what": "a horse switched on by a switch that read the meal before a whole save gets no amount"
+  },
+  {
+   "id": "S4-the-switch-makes-feedings-from-its-first-read",
+   "file": "backend/core/feed_schedule.py",
+   "old": "            tpl = await db.task_templates.find_one({\"id\": existing[\"id\"]}, {\"_id\": 0}) or {**existing, \"active\": True}",
+   "new": "            tpl = {**existing, \"active\": True}",
+   "test": "switched-back-on",
+   "what": "a horse switched back on makes its feedings from the template as it first read it"
+  },
+  {
+   "id": "R5-a-missed-write-is-not-retried",
+   "file": "backend/core/feed_schedule.py",
+   "old": "            if attempt == 2:\n                raise\n            row = await",
+   "new": "            if attempt == 0:\n                raise\n            row = await",
+   "test": "tpl-race",
+   "what": "a horse template changed after the save read it refuses the save"
+  },
+  {
+   "id": "R6-three-misses-are-not-refused",
+   "file": "backend/core/feed_schedule.py",
+   "old": "            if attempt == 2:\n                raise\n            row = await",
+   "new": "            if attempt == 3:\n                raise\n            row = await",
+   "test": "every-try",
+   "what": "a template that changes on every try is skipped and the save reads as finished"
+  },
+  {
+   "id": "Z1-an-amount-stored-as-0-reads-as-set",
+   "file": "backend/core/feed_schedule.py",
+   "old": "        if set_amount(meal.get(field)) is not None:",
+   "new": "        if meal.get(field) is not None:",
+   "test": "zero-stored",
+   "what": "a meal stored with its amount as 0 refuses an amount"
+  },
+  {
+   "id": "J20-an-unreadable-list-closes-the-form",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "if (current() && list && !(now && cfg.amounts(now).length))",
+   "new": "if (current() && !(now && cfg.amounts(now).length))",
+   "test": "unreadable-list",
+   "what": "a refusal whose list cannot be read again closes the form"
+  },
+  {
+   "id": "J21-a-refusal-leaves-focus-on-save",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "      amountRefocus.current = true; setAmountError(message);",
+   "new": "      setAmountError(message);",
+   "test": "refusal-focus",
+   "what": "after a refusal, focus is not given back to the form"
+  },
+  {
+   "id": "J22-a-check-moves-focus",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "    if (!amountFor || !amountError || amountBusy || !amountRefocus.current) return;",
+   "new": "    if (!amountFor || !amountError || amountBusy) return;",
+   "test": "check-focus",
+   "what": "a check on this screen moves focus away from the field being typed in"
+  },
+  {
+   "id": "J23-another-saves-amount-is-not-shown",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "        else if (current() && now?.[AMOUNT_FILL]) setAmountForm(typed => ({ ...typed, ...carriedAmounts(now) }));",
+   "new": "        else if (false) setAmountForm(typed => ({ ...typed, ...carriedAmounts(now) }));",
+   "test": "carried-after-refusal",
+   "what": "after a refusal, the form keeps an amount another save now refuses"
+  },
+  {
+   "id": "J24-the-fields-are-not-named-by-their-meal",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": " aria-labelledby={`${kind}-row-${it.id}`}",
+   "new": "",
+   "test": "named-fields",
+   "what": "the amount fields do not say which meal they are for"
+  },
+  {
+   "id": "J25-a-meal-given-its-amount-meanwhile-keeps-the-form",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "{ closeAmount(it); toast.error(message); }",
+   "new": "{ toast.error(message); }",
+   "test": "given-meanwhile",
+   "what": "a meal given its amount by someone else meanwhile keeps the form open"
+  },
+  {
+   "id": "J26-every-409-closes-the-form",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "if (current() && list && !(now && cfg.amounts(now).length))",
+   "new": "if (current() && list)",
+   "test": "still-needs",
+   "what": "a meal that still needs its amount after a refusal closes the form"
+  },
+  {
+   "id": "J27-focus-after-a-save-goes-nowhere",
+   "file": "frontend/src/components/onboarding/CrudStep.jsx",
+   "old": "amountReturn.current = [`${kind}-add-amount-${it.id}`, `${kind}-remove-${it.id}`];",
+   "new": "amountReturn.current = [`${kind}-add-amount-${it.id}`];",
+   "test": "focus-next",
+   "what": "after a save, focus is lost, since Add Amount has gone"
+  },
+  {
+   "id": "K7-numerically-equal-independent-amount-is-treated-as-a-resume",
+   "file": "backend/core/feed_schedule.py",
+   "old": "        if (field not in ids or (current.get(AMOUNT_FILL_IDS) or {}).get(field) != ids[field]\n                or not tpl.get(kind)",
+   "new": "        if (not tpl.get(kind)",
+   "test": "left",
+   "what": "an independently set equal ration fills still-blank occurrences during another save"
+  }
+ ],
+ "tests": {
+  "reach": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_the_amount_reaches_the_meal_every_horse_template_and_the_feedings_not_yet_due"
+  },
+  "care": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_meal_a_care_instruction_manages_is_refused_with_its_words_and_nothing_changes"
+  },
+  "set": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_set_amount_is_never_changed_here"
+  },
+  "unnamed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_an_amount_for_a_feed_the_meal_does_not_name_is_refused"
+  },
+  "refused": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_an_amount_of_0_or_less_or_none_at_all_is_refused"
+  },
+  "again": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_saving_the_same_amount_again_finishes_a_save_that_stopped_and_then_changes_nothing"
+  },
+  "left": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_feedings_left_from_a_save_that_stopped_after_the_template_take_the_amount"
+  },
+  "own": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_horse_template_with_its_own_amount_or_a_written_description_keeps_them"
+  },
+  "old-text": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_template_made_before_27_dec_has_its_own_ration_text_rewritten"
+  },
+  "who": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_only_barn_management_adds_an_amount"
+  },
+  "meal-race": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_an_amount_set_while_this_save_was_reading_is_not_overwritten"
+  },
+  "tpl-race": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_horse_template_changed_while_this_save_was_reading_it_is_read_again_and_keeps_its_amount"
+  },
+  "offer": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "only a meal with a named feed whose amount is not set offers Add Amount"
+  },
+  "form": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "the form shows only the missing amounts, sends only the ones filled in, and says when they show"
+  },
+  "blank": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "a field left blank is not sent, so that amount stays not set"
+  },
+  "zero": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "an amount of 0 is refused before anything is sent"
+  },
+  "minus": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "an amount of -2 is refused before anything is sent"
+  },
+  "keep": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "a refusal shows the server's words and keeps the form, so the same amount can be saved again"
+  },
+  "cancel": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "Cancel closes the form without sending anything"
+  },
+  "other": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "other setup lists offer no Add Amount"
+  },
+  "stopped": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_save_that_stops_part_way_leaves_the_meal_not_set_and_marked_and_saving_again_finishes_it"
+  },
+  "carrying": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_another_amount_while_a_save_is_carrying_one_is_refused"
+  },
+  "person": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_feeding_a_person_changed_keeps_its_change"
+  },
+  "off-feed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_horse_taken_off_the_feed_on_its_own_template_is_not_given_its_amount"
+  },
+  "moved": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_feeding_moved_on_its_own_takes_the_amount_where_it_is"
+  },
+  "desc-race": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_horse_template_whose_description_changed_while_this_save_was_reading_keeps_it_and_takes_the_amount"
+  },
+  "bind-race": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_horse_template_a_care_instruction_took_while_this_save_was_reading_is_left_as_it_is"
+  },
+  "care-off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_switched_off_template_a_care_instruction_manages_is_left_as_it_is"
+  },
+  "revision": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_each_horse_template_it_fills_is_a_new_revision_when_revisions_are_kept"
+  },
+  "mark-race": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_save_that_read_the_meal_before_another_save_marked_it_changes_nothing"
+  },
+  "last-write": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_meal_whose_mark_changed_before_its_last_write_is_not_reported_as_saved"
+  },
+  "words-500": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "a server failure with no words shows the app's words"
+  },
+  "words-not-sent": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "a request the client never sent shows the app's words"
+  },
+  "prefill": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "a save that stopped part way opens with the amount it was carrying, so saving again finishes it"
+  },
+  "double": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "a second press while the amount is saving sends nothing more"
+  },
+  "focus": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "the form takes focus on its first field, names its meal, and Cancel gives focus back to Add Amount"
+  },
+  "changed-meanwhile": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_feeding_changed_while_this_save_runs_keeps_the_change_and_the_save_finishes"
+  },
+  "done-meanwhile": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_feeding_done_while_this_save_runs_is_not_changed_and_the_save_finishes"
+  },
+  "other-hay": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_horse_template_that_names_another_hay_is_not_given_this_meals_amount"
+  },
+  "window-early": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_feeding_whose_window_opened_before_its_time_keeps_what_it_has"
+  },
+  "no-window": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_feeding_with_no_window_is_due_at_its_time"
+  },
+  "window": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_feeding_whose_window_has_opened_or_whose_time_has_passed_keeps_what_it_has"
+  },
+  "rev-feedings": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_feedings_of_the_revision_it_replaces_take_the_new_one_and_one_kept_from_before_keeps_its_own"
+  },
+  "stopped-revision": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_feedings_left_by_a_save_that_stopped_take_the_revision_the_template_has_now"
+  },
+  "grain-both": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_grain_amount_and_both_amounts_reach_each_feeding_one_amount_at_a_time"
+  },
+  "switched-after-read": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_horse_switched_on_after_this_save_read_the_meals_horses_is_given_the_amount"
+  },
+  "switch-carries": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_horse_switched_on_while_this_save_finishes_takes_the_amount_it_carries"
+  },
+  "switch-read-before": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_horse_switched_on_by_a_switch_that_read_the_meal_before_a_whole_save_takes_the_amount"
+  },
+  "switched-back-on": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_horse_switched_back_on_around_a_whole_save_makes_its_feedings_from_its_template_as_it_is"
+  },
+  "every-try": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_horse_template_that_changes_on_every_try_is_refused_as_changed_after_three"
+  },
+  "template-now": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_feedings_take_the_template_as_it_is_now_not_as_this_save_first_read_it"
+  },
+  "care-after-read": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_horse_template_a_care_instruction_took_after_this_save_read_it_keeps_its_feedings"
+  },
+  "other-hay-own": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_horse_on_another_hay_with_the_same_amount_of_its_own_keeps_its_feedings_as_made"
+  },
+  "own-feedings": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_horse_with_its_own_amount_keeps_its_feedings_as_they_were_made"
+  },
+  "next-form-focus": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "after a refusal closes the form, a check in the next form opened leaves focus in the field being typed in"
+  },
+  "zero-stored": {
+   "runner": "pytest",
+   "file": "backend/tests/test_feed_amount_add.py",
+   "name": "test_a_meal_stored_before_27_dec_with_its_amount_as_0_takes_one"
+  },
+  "refusal-focus": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "after a refusal, focus goes back to the form's first field"
+  },
+  "check-focus": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "a check on this screen leaves focus in the field being typed in"
+  },
+  "carried-after-refusal": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "after a refusal, the form takes the amount another save is now carrying to the meal"
+  },
+  "unreadable-list": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "a refusal whose list cannot be read again keeps the form and what was typed"
+  },
+  "named-fields": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "the amount fields are named by their meal's row, so a screen reader says which meal they are for"
+  },
+  "given-meanwhile": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "a meal given an amount by someone else meanwhile closes the form, says why, and shows the meal as it is"
+  },
+  "still-needs": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "a meal that still needs its amount after a refusal keeps the form, its words and the list as it is now"
+  },
+  "focus-next": {
+   "runner": "jest",
+   "file": "src/components/onboarding/CrudStep.addAmount.test.jsx",
+   "name": "after a save, focus moves to the row's next control, since Add Amount has gone"
+  }
+ },
+ "jest_files": [
+  "src/components/onboarding/CrudStep.addAmount.test.jsx"
+ ],
+ "pytest_files": [
+  "backend/tests/test_feed_amount_add.py"
+ ]
+}
