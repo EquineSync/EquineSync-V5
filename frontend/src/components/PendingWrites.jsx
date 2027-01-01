@@ -35,7 +35,10 @@ const keyText = (x) => {
 
 const heldText = (x) => {
   if (locked(x)) return x.keyRefused || x.keyWait ? keyText(x) : "its details cannot be opened until this device has its key again";
-  return isTurnout(x) ? "original outcome needs confirmation" : "a matching record exists; staff will review";
+  if (isTurnout(x)) return "original outcome needs confirmation";
+  // FF-39-R006 D5: a held daily-check change is not a duplicate; the check was edited after it was made.
+  return x.result?.kind === "daily_check_amend" ? "the check was edited after you made this change; staff will review"
+    : "a matching record exists; staff will review";
 };
 
 // A refusal is described by what is known: current access refused it, and an

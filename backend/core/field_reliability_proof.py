@@ -263,7 +263,7 @@ WORKFLOW_ROWS: tuple[dict[str, str], ...] = (
     {
         "workflow": "Daily care check",
         "current_state": "queued_write",
-        "source": "WS-D4: POST/PATCH daily-checks take client_write_id; a repeat returns the original row; a queued same-window match is held for review; a late amendment is audited.",
+        "source": "WS-D4: POST/PATCH daily-checks take client_write_id; a repeat returns the original row; a queued same-window match is held for review; a late amendment is held for that review (FF-39-R006 D5).",
         "launch_gate": "Queued retry with idempotency and duplicate review (FD-2026-09-20-06); never a cached read.",
         "privacy": "horse care",
     },

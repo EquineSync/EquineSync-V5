@@ -917,10 +917,14 @@ if _specialist_incidents.enabled():
     ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # WS-D4 field reliability (FD-2026-09-20-06): staff review of queued writes
-# held on arrival as duplicates (routes/sync_conflicts.py).
+# held on arrival as duplicates (routes/sync_conflicts.py). A held daily-check
+# change a reviewer applies goes through the horse ledger's own amendment
+# path, which fills this table when its router is built below (FF-39-R006 D5).
+held_change_appliers = {}
 api_router.include_router(build_sync_conflicts_router(
     db=db,
     get_current_user=get_current_user,
+    held_change_appliers=held_change_appliers,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # G1 WS-E care: missed care and stall rest (routes/care_lifecycle.py).
@@ -1563,7 +1567,7 @@ api_router.include_router(build_docusign_platform_router(db=db, get_current_user
 # `dependencies=PRODUCT_FACILITY_DEPS` would silently disable the gate —
 # `test_get_ledger_disabled_facility_gate_applies` guards against that.
 api_router.include_router(
-    build_horse_ledger_router(db=db, get_current_user=get_current_user),
+    build_horse_ledger_router(db=db, get_current_user=get_current_user, held_change_appliers=held_change_appliers),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 

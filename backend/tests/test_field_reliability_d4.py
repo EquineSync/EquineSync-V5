@@ -193,8 +193,9 @@ def test_same_horse_medication_window_becomes_a_review_conflict_not_a_second_rec
 # ---------------------------------------------------------------- property 1
 
 def test_queued_write_is_never_silently_lost(client, world):
-    """The server side of the property: a late queued amendment still lands
-    (last write wins) and leaves an audit row naming the fields; a queued
+    """The server side of the property: a late queued amendment is held for
+    staff review and the newer edit stands (FF-39-R006 D5, which replaced last
+    write wins; test_daily_check_change_hold.py covers the review); a queued
     dose that arrives after its slot was voided is refused with a reason,
     never replayed; a permission failure carries a plain reason. The
     device side (unsent state shown, retried, surfaced on a permanent
@@ -209,22 +210,23 @@ def test_queued_write_is_never_silently_lost(client, world):
     a1 = client.patch(f"/api/horse-ledger/{hid}/daily-checks/{check_id}", json={"notes": "topped up"}, headers=world["mgr"])
     assert a1.status_code == 200
     server_amended_at = db.horse_daily_check_logs.find_one({"id": check_id})["amended_at"]
-    # a queued amendment from before that lands late: applied, audited by field name only
+    # a queued amendment from before that lands late: held for review by field name, the newer edit stands
     late_key = _cwid()
     a2 = client.patch(f"/api/horse-ledger/{hid}/daily-checks/{check_id}",
                       json={"status": "needs_attention", "notes": "bucket cracked", "client_write_id": late_key,
                             "queued_at": _iso(_now() - timedelta(hours=1))}, headers=world["groom"])
-    assert a2.status_code == 200, a2.text
+    assert a2.status_code == 202, a2.text
+    assert a2.json()["kind"] == "daily_check_amend" and a2.json()["differences"] == ["notes", "status"]
+    assert "bucket" not in a2.text
     row = db.horse_daily_check_logs.find_one({"id": check_id})
-    assert row["status"] == "needs_attention" and row["notes"] == "bucket cracked" and row["amended_at"] > server_amended_at
-    audit = db.audit_log.find_one({"action": "daily_check.late_write", "resource_id": check_id})
-    assert audit and sorted(audit["metadata"]["fields"]) == ["notes", "status"] and "bucket" not in str(audit)
-    # the same late amendment retried is a no-op
+    assert row["status"] == "ok" and row["notes"] == "topped up" and row["amended_at"] == server_amended_at
+    # the same late amendment retried meets the same review, and nothing is written
     a3 = client.patch(f"/api/horse-ledger/{hid}/daily-checks/{check_id}",
                       json={"status": "needs_attention", "notes": "bucket cracked", "client_write_id": late_key,
                             "queued_at": _iso(_now() - timedelta(hours=1))}, headers=world["groom"])
-    assert a3.status_code == 200 and a3.json()["duplicate"] is True
-    assert db.audit_log.count_documents({"action": "daily_check.late_write", "resource_id": check_id}) == 1
+    assert a3.status_code == 202 and a3.json()["sync_conflict_id"] == a2.json()["sync_conflict_id"]
+    assert db.sync_conflicts.count_documents({"incoming_client_write_id": late_key}) == 1
+    assert db.audit_log.count_documents({"action": "daily_check.late_write", "resource_id": check_id}) == 0
     # a queued dose after a void is refused with a reason
     slot = _iso(_now().replace(microsecond=0))
     given = client.post("/api/medication-logs", json={"medication_id": mid, "scheduled_time": slot, "status": "given"}, headers=world["mgr"])

@@ -1224,7 +1224,8 @@ class RecoveryStore:
         their check with the command's id is on the ledger (staff writing it from the duplicate review records it so,
         routes/sync_conflicts._write_held_daily_check) or its amendment is recorded on the check; ``not_confirmed``
         where it went to that review and is not on the ledger (still held, the existing record kept, or the check it
-        wrote is not here); otherwise ``not_saved``: not on the ledger now. It reads only; nothing is recorded."""
+        wrote is not here), or for an amendment, where it is held for review as a change that arrived after a newer
+        edit; otherwise ``not_saved``: not on the ledger now. It reads only; nothing is recorded."""
         command = snapshot.get("submission") if isinstance(snapshot, dict) else None
         if not isinstance(command, dict) or not isinstance(command.get("id"), str) or not command["id"]:
             fail(409, "held_check_not_held", "This check holds no sent action. Open the form to continue.")
@@ -1238,7 +1239,14 @@ class RecoveryStore:
                 "_id": 0, "last_amend_client_write_id": 1, "applied_amend_client_write_ids": 1})
             applied = (check or {}).get("applied_amend_client_write_ids") or []
             recorded = bool(check) and (check.get("last_amend_client_write_id") == command_id or command_id in applied)
-            return "saved" if recorded else "not_saved"
+            if recorded:
+                return "saved"
+            # FF-39-R006 D5: a change that arrived after a newer edit is held for staff review, not applied.
+            from core import field_reliability as fr
+            review = await self.db[fr.SYNC_CONFLICTS].find_one(
+                {"barn_id": barn, "kind": "daily_check_amend", "incoming_client_write_id": command_id,
+                 "queued_by_user_id": user["id"]}, {"_id": 1})
+            return "not_saved" if review is None else "not_confirmed"
         if await checks.find_one({"barn_id": barn, "client_write_id": command_id, "checked_by_user_id": user["id"]},
                                  {"_id": 1}):
             return "saved"

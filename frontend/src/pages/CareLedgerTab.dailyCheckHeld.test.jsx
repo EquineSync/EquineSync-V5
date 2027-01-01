@@ -160,6 +160,19 @@ test("an amendment's exit asks by the amendment's own context", async () => {
     subject_id: "horse", record_id: "check", source_version: "2026-12-19T10:00:00Z", clear: false });
 });
 
+// FF-39-R006 D5: an amendment is held for review when it arrived after a newer edit to the check, not as a duplicate.
+test("an amendment held for review says it arrived after a newer edit", async () => {
+  retired.mockReturnValue(true);
+  api.post.mockResolvedValue({ data: { change: "not_confirmed", cleared: false } });
+  render(<DailyCheckDrawer horseId="horse" mode="amend" check={AMEND_CHECK} onClose={jest.fn()} onSaved={jest.fn()} />);
+  await act(async () => { lastOptions().onRestore(AMEND_HELD); });
+  await userEvent.click(screen.getByRole("button", { name: "Check Recorded Check" }));
+  expect(await screen.findByText("Not confirmed: this change went to staff review because the check was edited after "
+    + "you made it. Check the ledger before you amend it again. Clearing the held check leaves the ledger as it is."))
+    .toBeInTheDocument();
+  expect(screen.queryByText(ANSWERS.not_confirmed)).toBeNull();
+});
+
 // The review of b3144825: what the drawer says and does around the exit.
 test("an amendment's held check names its own button, Save Amendment", async () => {
   retired.mockReturnValue(true);

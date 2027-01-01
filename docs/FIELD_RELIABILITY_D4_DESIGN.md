@@ -8,12 +8,12 @@ Status: **built 22 September 2026** (server: `core/field_reliability.py`, `route
 
 ## Rule for joining the queue
 
-A write joins the queue only if all four hold: it is a field action a groom or manager performs standing next to a horse; a delayed write is safe (nothing downstream acts on it within the retry window); the server can make it idempotent on a client-supplied id; and a late write can be resolved by last-write-wins with an audit row. Anything a person, a payment or a legal record depends on stays online-only.
+A write joins the queue only if all four hold: it is a field action a groom or manager performs standing next to a horse; a delayed write is safe (nothing downstream acts on it within the retry window); the server can make it idempotent on a client-supplied id; and a late write can be held for staff review (FF-39-R006 D5; G1 resolved it by last-write-wins with an audit row). Anything a person, a payment or a legal record depends on stays online-only.
 
 | Write | Route | Joins the queue | Why | Server change |
 | --- | --- | --- | --- | --- |
 | Daily care check | `POST /horse-ledger/{horse_id}/daily-checks` | **Yes** | The field write; already linked to a task id | Accept `client_write_id`; return the existing row on a repeat (200, `duplicate: true`) |
-| Daily check amendment | `PATCH /horse-ledger/{horse_id}/daily-checks/{check_id}` | **Yes** | Same screen, same person; last write wins with `daily_check.amended` audit carrying the prior payload hash | `client_write_id` on the patch; version stamp compared, never blocking |
+| Daily check amendment | `PATCH /horse-ledger/{horse_id}/daily-checks/{check_id}` | **Yes** | Same screen, same person; a change made before the check's newer edit is held for staff review (FF-39-R006 D5) | `client_write_id` on the patch; version stamp compared, never blocking |
 | Feed and medication administration notes | `POST /medication-logs`; feed task completion notes | **Yes, notes only** | Recording that a dose was given is the field act; a conflict is two people logging the same dose, resolved by the schedule-conflict rule that already exists (`allow_schedule_conflict`) | `client_write_id`; a queued log that lands after a void is refused, not replayed |
 | Incident note (initial report) | `POST /incidents` | **Yes, create only** | A groom must be able to record an incident with no signal; escalation and follow-up stay online | `client_write_id`; severity and escalation untouched by the queue |
 | Owner request (owner side) | owner-portal request create | No (G9, FD-2026-09-20-06) | Not a staff field write; instead a failed send is shown to the owner with a retry button, never dropped silently | none now |
@@ -30,7 +30,7 @@ A queued medication or feed note is checked on arrival against notes for the sam
 
 ## Conflict rule for amendments
 
-Last write wins on the server for amendments only. Every queued write that lands over a newer server state adds an audit row (`<record>.late_write`) with the client id, the queued-at time and the field names that changed, never the values. No merge UI in G1.
+FF-39-R006 D5 replaced G1's last write wins for the daily-check amendment. A queued amendment made before the check's newer edit (made from a base, null for a check never amended, that is not the check's current one; for a client that sends no base, queued before the check last changed) is held as a `daily_check_amend` row in `sync_conflicts` and changes nothing; barn management keeps the check as it is or applies the change, which then goes through the ledger's own amendment path, is recorded as the reviewer's, and is refused if the check was edited after the hold or already carries a later change by the same person. A person's own changes, sent in the order they were made, still apply, unless a reviewer applied the earlier one; one that lands over a newer server stamp adds an audit row (`<record>.late_write`) with the client id, the queued-at time and the field names that changed, never the values.
 
 ## Tests
 

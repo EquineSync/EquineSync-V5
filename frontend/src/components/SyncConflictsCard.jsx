@@ -12,7 +12,11 @@ import ReadProblem from "./ReadProblem";
 import SignInAgain from "./SignInAgain";
 import WidgetReadNote from "./WidgetReadNote";
 
-const KIND_LABEL = { daily_check: "Daily check", medication_log: "Medication note", incident: "Incident report" };
+const KIND_LABEL = { daily_check: "Daily check", medication_log: "Medication note", incident: "Incident report",
+  daily_check_amend: "Daily check change" };
+// FF-39-R006 D5: a change to one check that arrived after a newer edit. It is kept out or applied to that check; there is
+// no second record, so "both were real" is not a decision for it (core/field_reliability.decisions_for).
+const isChange = (c) => c.kind === "daily_check_amend";
 // A label only for a kind of its own, never one every object inherits ("__proto__"); else the kind as it came.
 const kindLabel = (kind) => (Object.prototype.hasOwnProperty.call(KIND_LABEL, kind) ? KIND_LABEL[kind] : kind);
 const RESOLVER_ROLES = new Set(["admin", "barn_owner", "barn_manager"]);  // barn_scope.is_barn_management
@@ -51,9 +55,14 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for Re
         <div className="label-eyebrow">{title}</div>
         {items.length > 0 && <span className="text-sm text-equine-inkMuted" data-testid="sync-conflicts-count">{items.length}</span>}
       </div>
-      {items.length > 0 && (
+      {items.some((c) => !isChange(c)) && (
         <p className="text-sm text-equine-inkMuted mb-3">
           These field notes arrived while a matching record already existed. They were not saved twice; choose what to keep.
+        </p>
+      )}
+      {items.some(isChange) && (
+        <p className="text-sm text-equine-inkMuted mb-3" data-testid="sync-conflicts-change-intro">
+          These daily check changes arrived after a newer edit to the same check. They were not applied; choose what to keep.
         </p>
       )}
       {read.status === "failed" && !read.rows && (
@@ -79,7 +88,14 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for Re
                         className="min-h-9 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/25 px-3 py-1.5 rounded">
                   {c.incoming_written_id ? "Noted, Keep Both" : "Keep Existing"}
                 </button>
-                {!c.incoming_written_id && (
+                {isChange(c) && (
+                  <button type="button" disabled={busy === c.id} onClick={() => resolve(c.id, "write_incoming")}
+                          data-testid={`sync-conflict-apply-${c.id}`}
+                          className="min-h-9 text-sm tracking-[0.06em] uppercase border border-equine-lilac/40 text-equine-ink px-3 py-1.5 rounded">
+                    Apply This Change
+                  </button>
+                )}
+                {!c.incoming_written_id && !isChange(c) && (
                   <button type="button" disabled={busy === c.id} onClick={() => resolve(c.id, "both_distinct")}
                           data-testid={`sync-conflict-both-${c.id}`}
                           className="min-h-9 text-sm tracking-[0.06em] uppercase border border-equine-lilac/40 text-equine-ink px-3 py-1.5 rounded">

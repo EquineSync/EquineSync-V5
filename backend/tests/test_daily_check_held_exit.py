@@ -171,6 +171,22 @@ def test_a_held_amendment_is_answered_after_the_check_changed(where):
     _private_words_absent(asked, cleared)
 
 
+@pytest.mark.parametrize("whose, change", [("mine", "not_confirmed"), ("theirs", "not_saved")])
+def test_an_amendment_held_for_review_after_a_newer_edit_is_not_confirmed(whose, change):
+    """FF-39-R006 D5: an amendment that arrived after a newer edit is held for staff review and was not applied. Only
+    this person's review under the command's id counts."""
+    c, db, actor, _ = _held(AMEND, AMENDMENT)
+    check = next(r for r in db.horse_daily_check_logs.rows if r["id"] == "check")
+    check.update(amended_at="2026-12-20T07:30:00Z", last_amend_client_write_id="amend-later",
+                 applied_amend_client_write_ids=["amend-later"])
+    db.sync_conflicts.rows.append({"id": "conflict-3", "barn_id": "barn", "kind": "daily_check_amend", "status": "open",
+                                   "existing_id": "check", "incoming_client_write_id": "amend-one",
+                                   "queued_by_user_id": actor["id"] if whose == "mine" else "another-person"})
+    asked = _ask(c, AMEND)
+    assert asked.status_code == 200 and asked.json() == {"change": change, "cleared": False}, asked.text
+    _private_words_absent(asked)
+
+
 def test_the_held_exit_still_refuses_someone_who_may_not_amend_the_check():
     c, db, actor, _ = _held(AMEND, AMENDMENT)
     check = next(r for r in db.horse_daily_check_logs.rows if r["id"] == "check")

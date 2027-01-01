@@ -40,6 +40,72 @@ test("a groom sees the held note but no decision buttons", async () => {
   expect(api.get).toHaveBeenCalledWith("/sync-conflicts", { params: { status: "open", horse_id: "h1" } });
 });
 
+// FF-39-R006 D5: a daily-check change that arrived after a newer edit is held, not applied. It is one record's change,
+// so the decisions are to keep the check as it is or to apply the change; "both were real" is not one of them.
+const heldChange = { id: "sc_2", kind: "daily_check_amend", item_label: "water", differences: ["notes", "status"],
+  queued_at: "2026-12-27T07:00:00Z", incoming_written_id: null };
+
+test("a held daily-check change is named as one, and a barn manager can apply it", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [heldChange], count: 1 } }).mockResolvedValueOnce({ data: { items: [], count: 0 } });
+  api.post.mockResolvedValueOnce({ data: { status: "resolved" } });
+  render(<SyncConflictsCard />);
+  const row = await screen.findByTestId("sync-conflict-sc_2");
+  expect(row).toHaveTextContent("Daily check change · water");
+  expect(row).toHaveTextContent("Held, not written. Differs in: notes, status.");
+  expect(within(row).getByTestId("sync-conflict-keep-sc_2")).toHaveTextContent("Keep Existing");
+  expect(within(row).queryByTestId("sync-conflict-both-sc_2")).toBeNull();
+  fireEvent.click(within(row).getByRole("button", { name: "Apply This Change" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/sync-conflicts/sc_2/resolve", { decision: "write_incoming" }));
+  await waitFor(() => expect(screen.queryByTestId("sync-conflicts-card")).toBeNull());
+});
+
+test("a held duplicate still offers Both Were Real, and no Apply This Change", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [held, heldChange], count: 2 } });
+  render(<SyncConflictsCard />);
+  const row = await screen.findByTestId("sync-conflict-sc_1");
+  expect(within(row).getByTestId("sync-conflict-both-sc_1")).toHaveTextContent("Both Were Real, Save It");
+  expect(within(row).queryByRole("button", { name: "Apply This Change" })).toBeNull();
+});
+
+test("a list of held changes is not described as duplicates", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [heldChange], count: 1 } });
+  render(<SyncConflictsCard />);
+  expect(await screen.findByTestId("sync-conflicts-change-intro")).toHaveTextContent(
+    "These daily check changes arrived after a newer edit to the same check. They were not applied; choose what to keep.");
+  expect(screen.queryByText(/arrived while a matching record already existed/)).toBeNull();
+});
+
+test("a list with duplicates and changes describes both", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [held, heldChange], count: 2 } });
+  render(<SyncConflictsCard />);
+  expect(await screen.findByTestId("sync-conflicts-change-intro")).toBeInTheDocument();
+  expect(screen.getByText(/arrived while a matching record already existed/)).toBeInTheDocument();
+});
+
+test("a held change the server will not apply keeps its row and shows why", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValueOnce({ data: { items: [heldChange], count: 1 } });
+  const why = "A later change by the same person is already on this check, so this older change cannot be applied. Choose Keep Existing.";
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: why } } });
+  render(<SyncConflictsCard />);
+  const row = await screen.findByTestId("sync-conflict-sc_2");
+  fireEvent.click(within(row).getByRole("button", { name: "Apply This Change" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(why);
+  expect(screen.getByTestId("sync-conflict-sc_2")).toBeInTheDocument();
+});
+
+test("a groom sees a held change but cannot apply it", async () => {
+  useAuth.mockReturnValue({ user: { role: "groom" } });
+  api.get.mockResolvedValueOnce({ data: { items: [heldChange], count: 1 } });
+  render(<SyncConflictsCard />);
+  expect(await screen.findByTestId("sync-conflict-readonly-sc_2")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Apply This Change" })).toBeNull();
+});
+
 test("nothing renders when nothing is held", async () => {
   useAuth.mockReturnValue({ user: { role: "admin" } });
   api.get.mockResolvedValueOnce({ data: { items: [], count: 0 } });
