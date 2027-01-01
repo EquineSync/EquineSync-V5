@@ -566,15 +566,15 @@ async def _booked_quarters(db, user, request, decision, reads):
         candidate = await decide(db, user, lesson, booking_reads=reads)
         if candidate.state == "review":
             return None
+        if lesson.get("coverage_choice_ref"):
+            try:
+                candidate, purchase = await lesson_coverage_choice.for_completion(db, user, lesson, candidate)
+            except lesson_coverage_choice.ChoiceChanged:
+                return None
+            if purchase is not None:
+                continue
         if (candidate.agreement and candidate.agreement["id"] == agreement_id
                 and candidate.segment_start == first and candidate.segment_end == last):
-            if lesson.get("coverage_choice_ref"):
-                try:
-                    _, purchase = await lesson_coverage_choice.for_completion(db, user, lesson, candidate)
-                except lesson_coverage_choice.ChoiceChanged:
-                    return None
-                if purchase is not None:
-                    continue
             booked += candidate.unit_quarters
     return booked
 
