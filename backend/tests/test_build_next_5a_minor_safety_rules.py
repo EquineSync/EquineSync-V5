@@ -153,7 +153,7 @@ def test_audit_safe_metadata_omits_private_minor_fields():
         "birthdate": "2014-01-01",
         "notes": "Sensitive notes",
     }
-    gate = student_workflow_gate(student, [], workflow=WORKFLOW_LESSON_READY)
+    gate = student_workflow_gate(student, [], workflow=WORKFLOW_LESSON_READY, as_of=date(2026, 6, 22))
 
     metadata = audit_safe_minor_metadata(
         student=student,

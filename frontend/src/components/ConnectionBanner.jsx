@@ -54,7 +54,7 @@ export default function ConnectionBanner() {
           <div className="flex-1 space-y-1">
             {!connected && (
               <p>
-                You are offline. Task completions, daily checks and incident reports you save here wait on this device
+                You are offline. Task completions and skips, daily checks and incident reports you save here wait on this device
                 {waiting > 0 ? ` (${waiting} waiting to sync)` : ""} and are sent when the connection returns. Anything else needs a connection.
                 {isNativeShell() ? "" : " Keep this page open: reloading or opening another page needs a connection."}
               </p>

@@ -65,12 +65,15 @@ test("a saved item never holds the badge up or adds to its count", () => {
 });
 
 
-test("keyboard users can reopen the last task receipt until it expires", async () => {
+test.each([
+  ["task_complete", "Evening feed"],
+  ["task_skip", "task skip"],
+])("keyboard users can reopen the last %s receipt until it expires", async (kind, label) => {
   jest.useFakeTimers();
   try {
     const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
     const listeners = new Set();
-    const task = { id: "task", kind: "task_complete", state: "queued", meta: { label: "Evening feed" } };
+    const task = { id: "task", kind, state: "queued", meta: kind === "task_skip" ? { task_id: "task-1" } : { label } };
     let rows = [task];
     subscribe.mockImplementation(fn => {
       listeners.add(fn);
@@ -88,9 +91,9 @@ test("keyboard users can reopen the last task receipt until it expires", async (
       rows = [{ ...task, state: "synced", syncedAt: new Date().toISOString() }];
       listeners.forEach(update => update(rows));
     });
+    expect(screen.getByRole("button", { name: "Saved to EquineSync" })).toBe(toggle);
     expect(toggle).toHaveFocus();
-    expect(toggle).toHaveAccessibleName("Saved to EquineSync");
-    expect(screen.getByTestId("sync-header-items-list")).toHaveTextContent("Evening feed");
+    expect(screen.getByTestId("sync-header-items-list")).toHaveTextContent(label);
     await user.keyboard("{Escape}");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(toggle).toHaveFocus();

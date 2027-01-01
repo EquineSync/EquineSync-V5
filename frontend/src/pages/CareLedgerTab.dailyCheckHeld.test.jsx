@@ -8,7 +8,7 @@ import userEvent from "@testing-library/user-event";
 jest.mock("../context/AuthContext", () => ({
   useAuth: () => ({ user: { id: "staff", barn_id: "barn", role: "barn_manager" } }) }));
 jest.mock("../lib/api", () => ({ api: { post: jest.fn(), get: jest.fn() } }));
-jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), subscribe: () => () => {}, retired: jest.fn(),
+jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), subscribe: () => () => {}, retired: jest.fn(), prepareDailyCheckKey: jest.fn(),
   SUBMISSION_RETIRED: "submission_retired" }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), message: jest.fn() } }));

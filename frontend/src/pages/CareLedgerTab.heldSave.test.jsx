@@ -11,7 +11,7 @@ if (!globalThis.crypto?.randomUUID) Object.defineProperty(globalThis, "crypto", 
 let mockActor = { id: "planner", barn_id: "barn", role: "trainer" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => "barn" } }));
-jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), subscribe: () => () => {} }));
+jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), prepareDailyCheckKey: jest.fn(), subscribe: () => () => {} }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
 jest.mock("../components/OwnerReadsHint", () => () => null);
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() } }));
@@ -83,3 +83,21 @@ test.each([["a trainer with no plan authority", "trainer", false], ["a barn mana
     expect(probes()).toEqual([]);
     expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument();
   });
+
+// FF-39-R003: the staff view asks for this horse's daily-check key while the page is open, so a check recorded after
+// the connection drops can still be stored encrypted.
+test("the staff view asks for the horse's daily-check key as the page opens", async () => {
+  const { prepareDailyCheckKey } = require("../lib/writeQueue");
+  show({ held: () => Promise.reject({ response: { status: 404, data: { detail: { code: "recovery_not_found" } } } }) });
+  await screen.findByTestId("horse-ledger-section-daily_checks");
+  expect(prepareDailyCheckKey).toHaveBeenCalledWith("h1");
+});
+
+test("the staff view asks for the key again when the connection comes back", async () => {
+  const { prepareDailyCheckKey } = require("../lib/writeQueue");
+  show({ held: () => Promise.reject({ response: { status: 404, data: { detail: { code: "recovery_not_found" } } } }) });
+  await screen.findByTestId("horse-ledger-section-daily_checks");
+  prepareDailyCheckKey.mockClear();
+  window.dispatchEvent(new Event("online"));
+  expect(prepareDailyCheckKey).toHaveBeenCalledWith("h1");
+});

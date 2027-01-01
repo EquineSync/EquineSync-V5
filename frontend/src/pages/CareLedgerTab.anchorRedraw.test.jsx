@@ -7,7 +7,7 @@ if (!globalThis.crypto?.randomUUID) Object.defineProperty(globalThis, "crypto", 
 const mockQueueListeners = [];
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "staff", barn_id: "barn", role: "barn_manager" } }) }));
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => "barn" } }));
-jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), subscribe: (fn) => { mockQueueListeners.push(fn); return () => {}; } }));
+jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), prepareDailyCheckKey: jest.fn(), subscribe: (fn) => { mockQueueListeners.push(fn); return () => {}; } }));
 import { api } from "../lib/api";
 import CareLedgerTab from "./CareLedgerTab";
 
