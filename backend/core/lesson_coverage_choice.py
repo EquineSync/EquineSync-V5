@@ -30,10 +30,11 @@ def revision(lesson):
     return digest([lesson["id"], lesson.get("updated_at"), lesson.get("coverage_choice_ref")])
 
 
-def changed():
-    return HTTPException(409, {"code": "lesson_coverage_choice_changed",
-                               "message": "Review the current lesson coverage before recording delivery.",
-                               "effect": "not_recorded"})
+class ChoiceChanged(HTTPException):
+    def __init__(self):
+        super().__init__(409, {"code": "lesson_coverage_choice_changed",
+                              "message": "Review the current lesson coverage before recording delivery.",
+                              "effect": "not_recorded"})
 
 
 async def options(db, user, lesson, decision, session=None, *, only=None):
@@ -79,7 +80,7 @@ async def for_completion(db, user, lesson, decision, session=None):
     choices, purchase = await options(db, user, lesson, decision, session, only=requested)
     source = selected(event, choices)
     if source is None:
-        raise changed()
+        raise ChoiceChanged()
     if source == "allowance":
         return decision, None
     # A selected credit supersedes an available allowance for this lesson. Keep a genuine exhaustion outcome.
