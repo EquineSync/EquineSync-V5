@@ -2623,3 +2623,51 @@ def test_named_version_usage_and_family_balance_for_two_riders(ctx, monkeypatch,
     ctx.db.riders.update_one({"barn_id": ctx.barn, "id": other}, {"$unset": {"account_user_id": ""}})
     visible = ok(ctx.call("GET", "/my-lessons", role="rider"))
     assert other not in str(visible) and lessons[1] not in str(visible)
+
+
+def test_later_week_booking_preview_uses_amended_per_rider_election(ctx, monkeypatch):
+    from zoneinfo import ZoneInfo
+
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",contract_parties,lesson_extras")
+    barn_zone = ZoneInfo(ZONE)
+    today = datetime.now(barn_zone).date()
+    start = today + timedelta(days=14 - today.weekday())  # future Monday for the amendment
+    second = ctx.key + "-second"
+    ctx.db.riders.insert_one({"id": second, "barn_id": ctx.barn, "account_user_id": ctx.payer,
+                              "full_name": "Second synthetic adult", "trainer_id": ctx.trainer,
+                              "status": "active", "minor_status": "adult", "age": 31})
+    root = "/billing/trainer-bindings"
+    receipt = None
+    for number, mode, effective in ((1, "shared", start - timedelta(days=14)), (2, "per_rider", start)):
+        roster = {"kind": "named_riders", "rider_ids": sorted([ctx.rider, second]), "allowance_mode": mode}
+        terms = ctx.proposal(count=1, start=effective.isoformat(), through=None, beneficiary=roster)
+        if receipt:
+            terms.update({k: receipt[k] for k in ("program_id", "agreement_id")})
+        receipt = ok(ctx.call("POST", root, terms))
+        path = root + "/agreements/" + receipt["agreement_id"]
+        version = ok(ctx.call("GET", f"{path}/versions/{number}", role="rider"))
+        assert version["beneficiary"] == roster and version["payer_user_id"] == ctx.payer
+        ok(ctx.call("POST", path + "/respond", {"version": number, "accept": True, "confirmed": True,
+                "source_hash": version["source_hash"]}, role="rider"))
+
+    def at(day, hour):
+        return datetime.combine(day, datetime.min.time(), barn_zone).replace(hour=hour).isoformat()
+
+    ctx.lesson(at(start, 9), rider_id=second)
+    family_path = "/my-lessons/booking-requests"
+    requests = {}
+    for rider in (ctx.rider, second):
+        row = ok(ctx.call("POST", family_path, {"kind": "extra", "request_id": uuid4().hex, "rider_id": rider,
+                     "trainer_user_id": ctx.trainer, "start_time": at(start + timedelta(days=1), 10),
+                     "duration_min": 45}, role="rider"))
+        requests[rider] = row["id"]
+    staff = {r["id"]: r for r in ok(ctx.call("GET", "/lesson-booking-requests"))["requests"]}
+    family = {r["id"]: r for r in ok(ctx.call("GET", family_path, role="rider"))["requests"]}
+    for rider, status, booked in ((ctx.rider, "available", 0), (second, "exhausted", 4)):
+        key = requests[rider]
+        assert staff[key]["allowance_preview"] == {
+            "status": status, "period_start": start.isoformat(), "period_end": (start + timedelta(days=6)).isoformat(),
+            "timezone": ZONE, "total_quarters": 4, "used_quarters": 0, "required_quarters": 4,
+            "booked_quarters": booked, "remaining_quarters": 4 - booked}
+        assert family[key]["allowance_status"] == status and "allowance_preview" not in family[key]
+    assert ctx.uses() == []
