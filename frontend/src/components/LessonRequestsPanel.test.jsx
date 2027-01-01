@@ -244,3 +244,44 @@ test("times that cannot be loaded say so and can be retried", async () => {
   await user.click(screen.getByRole("button", { name: "Try Again" }));
   expect(await screen.findByText("Your Requests")).toBeInTheDocument();
 });
+
+test("a family sees only the allowance estimate returned for its current pending request version", async () => {
+  times = [];
+  const own = { ...pending, kind: "opening", version: 7 };
+  const sibling = { ...own, kind: "extra", id: "q2", rider_id: "r2" };
+  requests = [{ ...own, allowance_status: "available" }, sibling];
+  const user = await openPanel();
+  const ownRow = () => within(screen.getByTestId("lesson-request-q1"));
+  const siblingRow = () => screen.getByTestId("lesson-request-q2");
+  const refresh = async () => {
+    const toggle = screen.getByRole("button", { name: "Find a lesson time" });
+    await user.click(toggle);
+    await user.click(toggle);
+    await screen.findByText("Your Requests");
+  };
+  expect(ownRow().getByText("Estimated allowance available for this request.")).toBeVisible();
+  expect(siblingRow()).not.toHaveTextContent(/allowance/i);
+  for (const [status, words] of [
+    ["exhausted", "Estimated allowance insufficient for this request."],
+    ["unavailable", "Allowance estimate unavailable."],
+  ]) {
+    requests = [{ ...own, allowance_status: status }, sibling];
+    await refresh();
+    expect(ownRow().getByText(words)).toBeVisible();
+    expect(siblingRow()).not.toHaveTextContent(/allowance/i);
+  }
+
+  requests = [{ ...own, version: 8 }, sibling];
+  await refresh();
+  expect(screen.getByTestId("lesson-request-q1")).not.toHaveTextContent(/allowance/i);
+  expect(api.post).not.toHaveBeenCalled();
+  requests = [{ ...own, version: 9, status: "withdrawn" }, sibling];
+  api.post.mockResolvedValueOnce({ data: {} });
+  await user.click(ownRow().getByRole("button", { name: "Withdraw Request" }));
+  expect(await screen.findByText("Withdrawn")).toBeVisible();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith("/my-lessons/booking-requests/q1/withdraw",
+    { request_id: expect.any(String), version: 8 }, expect.anything());
+  expect(screen.getByTestId("lesson-request-q1")).not.toHaveTextContent(/allowance/i);
+  expect(siblingRow()).not.toHaveTextContent(/allowance/i);
+});
