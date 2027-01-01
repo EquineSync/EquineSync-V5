@@ -717,7 +717,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
           )}
           {past.length > 0 && (
             <details className="mt-3">
-              <summary className={`text-sm ${muted} cursor-pointer`}>Ended access ({past.length})</summary>
+              <summary className={`text-sm ${muted} cursor-pointer`}>Ended Access ({past.length})</summary>
               <ul className="space-y-2 mt-2">{past.map((g, i) => <React.Fragment key={g.id || `elsewhere-${i}`}>{GrantRow({ grant: g, showActions: false })}</React.Fragment>)}</ul>
             </details>
           )}
@@ -755,7 +755,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       {openRemovals.length > 0 && <ul className="space-y-2">{openRemovals.map((r, i) => <React.Fragment key={r.id || `elsewhere-${i}`}>{RemovalRow({ row: r })}</React.Fragment>)}</ul>}
       {closedRemovals.length > 0 && (
         <details className="mt-3">
-          <summary className={`text-sm ${muted} cursor-pointer`}>Past requests ({closedRemovals.length})</summary>
+          <summary className={`text-sm ${muted} cursor-pointer`}>Past Requests ({closedRemovals.length})</summary>
           <ul className="space-y-2 mt-2">{closedRemovals.map((r, i) => <React.Fragment key={r.id || `elsewhere-${i}`}>{RemovalRow({ row: r })}</React.Fragment>)}</ul>
         </details>
       )}

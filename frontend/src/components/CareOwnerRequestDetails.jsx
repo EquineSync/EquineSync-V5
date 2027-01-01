@@ -77,7 +77,7 @@ export function RequestMessages({ state, viewerId }) {
   if (state.state === "loading") return <p role="status" className="text-sm">Loading messages…</p>;
   if (state.state === "failed") return <p role="alert" className="text-sm text-equine-clay">{state.text}</p>;
   if (!state.items.length) return <p className="text-sm text-equine-inkMuted">No messages about this request yet.</p>;
-  return <ul className="space-y-2 text-sm" aria-label="Messages about this request">{state.items.map(m => <li key={m.id} className="border-l-2 border-equine-hairline pl-3">
+  return <ul className="space-y-2 text-sm" aria-label="Messages About This Request">{state.items.map(m => <li key={m.id} className="border-l-2 border-equine-hairline pl-3">
     <p className="text-sm text-equine-inkMuted">{m.from_user_id === viewerId ? "You" : m.from_name || "Someone in the barn"}{m.created_at ? ` · ${fmtDateTime(m.created_at)}` : ""}</p>
     <p className="whitespace-pre-wrap break-words">{m.body}</p>
   </li>)}</ul>;

@@ -77,7 +77,7 @@ test("a closed request reads why, and the panel hides while off or says when loa
   mockUser = { id: "owner-1", role: "horse_owner" };
   listing([{ ...requested, id: "sa_3", status: "lease_ended" }], { owner: true });
   const first = render(<ShowApprovalsPanel horseId="h1" />);
-  await userEvent.click(await screen.findByText(/Earlier requests/));
+  await userEvent.click(await screen.findByText(/Earlier Requests/));
   expect(screen.getByTestId("show-approval-sa_3")).toHaveTextContent("closed: the lease ended");
   expect(screen.queryByTestId("show-approval-approve-sa_3")).not.toBeInTheDocument();
   first.unmount();

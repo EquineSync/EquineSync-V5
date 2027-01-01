@@ -412,7 +412,7 @@ export default function ProviderDirectoryListingCard() {
 
       {versions.length > 0 && (
         <details className="mt-4" data-testid="provider-directory-history">
-          <summary className={`${SMALL} cursor-pointer`}>Every version ({versions.length})</summary>
+          <summary className={`${SMALL} cursor-pointer`}>Every Version ({versions.length})</summary>
           <ul className="space-y-2 mt-2">
             {versions.map((row) => {
               const [rowTone, rowLabel] = labelOf(VERSION_STATUS, row.status);

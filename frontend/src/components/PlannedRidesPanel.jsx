@@ -183,7 +183,7 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
       {upcoming.length > 0 && <ul className="space-y-2" data-testid="planned-rides-upcoming">{upcoming.map(row)}</ul>}
       {past.length > 0 && (
         <details className="mt-3 text-sm">
-          <summary>Earlier and cancelled rides ({past.length})</summary>
+          <summary>Earlier and Cancelled Rides ({past.length})</summary>
           <ul className="space-y-2 mt-2" data-testid="planned-rides-past">{past.map(row)}</ul>
         </details>
       )}

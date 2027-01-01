@@ -112,7 +112,7 @@ test("a ride the lease's end cancelled says so, not just cancelled", async () =>
   const own = { ...upcoming, id: "pr_8", status: "cancelled", cancelled_reason: null, short_notice: false };
   listing([ended, own], false);
   render(<PlannedRidesPanel horseId="h1" />);
-  await userEvent.click(await screen.findByText(/Earlier and cancelled rides/));
+  await userEvent.click(await screen.findByText(/Earlier and Cancelled Rides/));
   expect(screen.getByTestId("planned-ride-pr_9")).toHaveTextContent("Cancelled: the lease ended");
   expect(screen.getByTestId("planned-ride-pr_8")).not.toHaveTextContent("the lease ended");
   expect(screen.getByTestId("planned-ride-pr_8")).toHaveTextContent("cancelled");

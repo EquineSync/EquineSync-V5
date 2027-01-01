@@ -38,14 +38,14 @@ beforeEach(() => {
 afterEach(() => click.mockRestore());
 
 const openSettings = async () => {
-  await userEvent.click(await screen.findByText("Report settings"));
+  await userEvent.click(await screen.findByText("Report Settings"));
 };
 
 test("switch off: no settings controls, no saved-settings read, and downloads send what they always did", async () => {
   mockGets({ settings: null });
   render(<ReportFamilyDownloads />);
   await userEvent.click(await screen.findByRole("button", { name: "Download Finance PDF" }));
-  expect(screen.queryByText("Report settings")).toBeNull();
+  expect(screen.queryByText("Report Settings")).toBeNull();
   expect(screen.queryByText("Saved Report Settings")).toBeNull();
   expect(api.get.mock.calls.map(([url]) => url)).toEqual(["/reports/families"]);
   expect(api.post.mock.calls[0][1]).toEqual({ format: "pdf" });
@@ -53,7 +53,7 @@ test("switch off: no settings controls, no saved-settings read, and downloads se
 
 test("switch on with nothing chosen: the download request is unchanged", async () => {
   render(<ReportFamilyDownloads />);
-  await screen.findByText("Report settings");
+  await screen.findByText("Report Settings");
   await userEvent.click(screen.getByRole("button", { name: "Download Finance Excel" }));
   expect(api.post.mock.calls[0][1]).toEqual({ format: "xlsx" });
 });
@@ -167,7 +167,7 @@ test("a family this account cannot read has no settings controls", async () => {
     ? { items: [{ key: "finance", label: "Finance", readable: false, sources: SOURCES }], settings: SETTINGS } : { items: [] } }));
   render(<ReportFamilyDownloads />);
   expect(await screen.findByText("No sources available to this account.")).toBeInTheDocument();
-  expect(screen.queryByText("Report settings")).toBeNull();
+  expect(screen.queryByText("Report Settings")).toBeNull();
 });
 
 test("an incomplete choice holds every download, not only preview and save", async () => {

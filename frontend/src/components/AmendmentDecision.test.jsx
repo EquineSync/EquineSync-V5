@@ -49,8 +49,8 @@ test("the change says what changes, when, the changed lines and both texts", asy
   const lines = screen.getByRole("list", { name: "Lines that change" });
   expect(within(lines).getByText("Removed: 1. Board is due on the 1st.")).toBeInTheDocument();
   expect(within(lines).getByText("Added: 1. Board is due on the 5th.")).toBeInTheDocument();
-  expect(screen.getByText("The text you signed (version 1)")).toBeInTheDocument();
-  expect(screen.getByText("The proposed text (version 2)")).toBeInTheDocument();
+  expect(screen.getByText("The Text You Signed (Version 1)")).toBeInTheDocument();
+  expect(screen.getByText("The Proposed Text (Version 2)")).toBeInTheDocument();
 });
 
 test("texts that can't be compared line by line here are shown whole, and it says so", async () => {
@@ -407,9 +407,9 @@ test("a guardian reads that any of the child's guardians may decide, and that a 
   await review(GUARDIAN);
   expect(screen.getByText("Any of the child's guardians may decide this change, and the first decision counts.")).toBeInTheDocument();
   expect(screen.getByText("It would take effect Dec 24, 2026, or the day a guardian signs the updated agreement if that's later.")).toBeInTheDocument();
-  expect(screen.getByText("The text signed (version 1)")).toBeInTheDocument();
+  expect(screen.getByText("The Text Signed (Version 1)")).toBeInTheDocument();
   expect(screen.getByText(/Nothing changes until a guardian signs the updated agreement\./)).toBeInTheDocument();
-  expect(screen.queryByText(/you sign/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/you sign/i)).not.toBeInTheDocument();
 });
 
 test("with sending live, a guardian reads that each guardian is sent it and the first signature counts", async () => {

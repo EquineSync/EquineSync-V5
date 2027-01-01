@@ -4,7 +4,7 @@ import useCareRead from "../hooks/useCareRead";
  * OwnerCareLedger — Phase HorseOps-1E.
  *
  * Calm, owner-facing filtered view of a horse's care ledger plus the
- * "Ask the barn" follow-up flow. Backend is authoritative on every
+ * "Ask the Barn" follow-up flow. Backend is authoritative on every
  * owner-safe projection; this component never decides what an owner
  * may see.
  *
@@ -93,19 +93,19 @@ const REQUEST_TYPES = [
   { value: "other",               label: "Other" },
 ];
 // FF-11-R002 (lead, B12): while Request a change shows, care changes and services are asked for there, so Ask the
-// barn keeps only a question and other. Its route still takes every type; requests already sent stay listed.
+// Barn keeps only a question and other. Its route still takes every type; requests already sent stay listed.
 const ASKED_WITH_CHANGE_REQUESTS = new Set(["care_follow_up", "appointment_request"]);
 // Who the services read may say a reader asks as (FF-11-R002), and the page's state before Request a change answers.
 const ASKERS = new Set(["owner", "lessee"]);
 const NO_CHANGE_REQUESTS = { list: null, asking: null };
 
-// The list of requests sent with Ask the barn says what it holds while a second list (change requests) sits beside it.
+// The list of requests sent with Ask the Barn says what it holds while a second list (change requests) sits beside it.
 // Off, it keeps today's words.
 const AskTheBarnWords = createContext(null);
 const ASK_THE_BARN_WORDS = {
   title: "Barn Requests",
-  note: "Showing up to 10 recent requests sent with Ask the barn for this horse.",
-  empty: "No recent requests sent with Ask the barn were returned for this horse.",
+  note: "Showing up to 10 recent requests sent with Ask the Barn for this horse.",
+  empty: "No recent requests sent with Ask the Barn were returned for this horse.",
 };
 
 const CONTACT_OPTIONS = [
@@ -252,7 +252,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const [canShare, setCanShare] = useState(false);   // FF-07-R009: this person can share (the ledger access panel says)
   const [shareTarget, setShareTarget] = useState(false);   // and there is something for a Share Passport link to land on
   // FF-11-R002: what Request a change's reads said (its list, and who the services read says this reader asks as). Ask
-  // the barn drops the two types Request a change asks for exactly where Request a change shows to this reader.
+  // the Barn drops the two types Request a change asks for exactly where Request a change shows to this reader.
   const [changeRequests, setChangeRequests] = useState(NO_CHANGE_REQUESTS);
   const changeRequestsOn = ASKERS.has(changeRequests.asking);
 
@@ -463,7 +463,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         data-testid="owner-request-ask-button"
         className="min-h-11 w-full sm:w-auto text-sm tracking-[0.06em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-5 py-2.5 rounded"
       >
-        Ask the barn
+        Ask the Barn
       </button>}
 
       {!purpose && <>
@@ -939,7 +939,7 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
             data-testid="owner-request-submit"
             className="min-h-11 text-sm tracking-[0.06em] uppercase bg-equine-silver/15 hover:bg-equine-silver/25 text-equine-silver border border-equine-silver/25 px-5 py-2 rounded disabled:opacity-40"
           >
-            {saving ? "Working…" : submission ? "Check saved request" : "Send"}
+            {saving ? "Working…" : submission ? "Check Saved Request" : "Send"}
           </button>
         </footer>
       </div>
@@ -1008,7 +1008,7 @@ export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailabilit
     })();
   }, [horseId, refreshVersion, retry, capture, requestConfig]);
   const tell = useRef(onAvailability); tell.current = onAvailability;
-  // The parent narrows Ask the barn by what this shows: Request a change shows only with the list, and an open form keeps its asker.
+  // The parent narrows Ask the Barn by what this shows: Request a change shows only with the list, and an open form keeps its asker.
   const shown = list.state === "on" ? (formOpen ? formAs : asking) : null;
   useEffect(() => { tell.current?.({ list: list.state, asking: shown }); }, [list.state, shown]);
 
@@ -1311,15 +1311,15 @@ function OwnerChangeRequestRow({ item, horseId, scope, askRefused = false, onRep
     <CareOwnerRequestDetails item={item} audience="owner" mine={mine} />
     {error && <p role="alert" className="text-sm text-equine-clay">{error}</p>}
     <div className="flex flex-wrap gap-2">
-      {mayWithdraw && !confirming && <button type="button" className="btn-secondary min-h-11" onClick={() => { setError(""); setConfirming(true); }}>Withdraw request</button>}
-      {mine && !asLessee && <button type="button" className="btn-secondary min-h-11" onClick={messages ? hide : show}>{messages ? "Hide messages" : "Messages about this request"}</button>}
+      {mayWithdraw && !confirming && <button type="button" className="btn-secondary min-h-11" onClick={() => { setError(""); setConfirming(true); }}>Withdraw Request</button>}
+      {mine && !asLessee && <button type="button" className="btn-secondary min-h-11" onClick={messages ? hide : show}>{messages ? "Hide Messages" : "Messages About This Request"}</button>}
     </div>
     {mine && asLessee && <p className="text-sm text-equine-inkMuted" data-testid="owner-change-request-messages-held">Messages about a lessee's request are not available yet. The owner is told of the request and of each change.</p>}
     {mayWithdraw && confirming && <div role="group" aria-label="Withdraw this request" className="space-y-2">
       <p className="text-sm">Withdrawing closes this request for good. The barn sees it as withdrawn.</p>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className="btn-primary min-h-11" disabled={busy || scope.locked} onClick={withdraw}>{busy ? "Withdrawing…" : "Yes, withdraw it"}</button>
-        <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => setConfirming(false)}>Keep it</button>
+        <button type="button" className="btn-primary min-h-11" disabled={busy || scope.locked} onClick={withdraw}>{busy ? "Withdrawing…" : "Yes, Withdraw It"}</button>
+        <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => setConfirming(false)}>Keep It</button>
       </div>
     </div>}
     {messages && <div className="space-y-2">

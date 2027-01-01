@@ -113,7 +113,7 @@ function ItemEditor({ jobId, item, horseId, onChangeHorse }) {
     {receipt && <p role="status">Care report recorded now; actual care time was not inferred. <Link to={`/horses/${encodeURIComponent(horseId)}?tab=care`}>Open the horse’s Care Ledger</Link></p>}
     {preview && !editor.pending && <div className="mt-3 space-y-2">
       <p><strong>{preview.horse.name}</strong>: {kindLabel(preview.candidate)}</p><blockquote>{preview.candidate.source_quote}</blockquote>
-      <details><summary>Current planned care — not a completion record</summary><CarePlanSnapshot plan={preview.planned} /></details>
+      <details><summary>Current Planned Care — Not a Completion Record</summary><CarePlanSnapshot plan={preview.planned} /></details>
       {preview.already_recorded ? <p role="status">This candidate already has a saved care record. Do not record it again.</p> : <>
         <label className="flex items-start gap-2"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} />I reviewed this exact passage, the selected horse and current instructions. Record this report now; the actual care time is unspecified. No medication administration or task completion.</label>
         <button type="button" className="btn-primary" disabled={!consent || editor.disabled || reading || form.reviewedOutputVersion !== preview.output_version || baseVersion !== preview.source_version}
