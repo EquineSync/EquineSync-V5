@@ -17,7 +17,7 @@ from core import horse_life_facts as life
 from core.horse_scope import account_horse_read_filter, horse_read_filter
 from core.leasee_grants import may_write_as_owner
 from core.permissions import has_capability
-from core.provider_access import is_provider_user, require_provider_horse_access
+from core.provider_access import grant_horse_filter, is_provider_user, provider_grants
 
 
 class LifeFactIn(BaseModel):
@@ -93,9 +93,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horses/{horse_id}/identity-capabilities")
     async def identity_capabilities(horse_id: str, user=Depends(get_current_user)):
         if is_provider_user(user):
-            await require_provider_horse_access(db, user, horse_id)
-            # Capability decisions use the stored ownership fields within the active barn.
-            scope = horse_read_filter(user, {"id": horse_id})
+            grants = await provider_grants(db, user)
+            if not any(grant.get("horse_id") == horse_id for grant in grants):
+                raise HTTPException(404, "Horse not found")
+            # Both scopes must match the stored horse used for the capability decision.
+            scope = {"$and": [
+                grant_horse_filter(grants, horse_id),
+                horse_read_filter(user, {"id": horse_id}),
+            ]}
         else:
             scope = await account_horse_read_filter(db, user, extra={"id": horse_id})
         horse = await db.horses.find_one(scope, {"_id": 0})
