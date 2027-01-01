@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { activeBarn, api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import GuardianTimeReview from "../components/GuardianTimeReview";
 import LessonPreparation from "../components/LessonPreparation";
 import PracticePhotoConsents from "../components/PracticePhotoConsents";
 import PracticeList from "../components/PracticeList";
@@ -123,6 +124,9 @@ function MyLessonsWorkspace() {
                     {lesson && data.cancellable_rider_ids?.includes(rider.id) && <LessonCancel lesson={lesson} requestConfig={requestConfig} onChanged={refresh} />}
                     {lesson && data.movable_rider_ids?.includes(rider.id) && <LessonMove lesson={lesson} riderId={rider.id} zone={data.barn_timezone}
                       requestConfig={requestConfig} onChanged={refresh} />}
+                    {lesson?.guardian_time_review && <GuardianTimeReview key={lesson.guardian_time_review.version}
+                      review={lesson.guardian_time_review} zone={data.barn_timezone}
+                      capture={capture} requestConfig={requestConfig} onChanged={refresh} />}
                     {lesson && <LessonPreparation lessonId={lesson.id} zone={data.barn_timezone} />}
                   </li>;
                 })}

@@ -310,6 +310,8 @@ function LessonsWorkspace() {
                     No package credit was used for this late cancel: the package needed review when the lesson was cancelled.</p>}
                 {lateUse && <LateCancelReturn key={lateUse.id} lesson={l} use={lateUse} scope={scope} refresh={load} />}
                 {lateCredit && <LateCancelReturn key={`credit-${l.package_credit_event_id}`} lesson={l} credit scope={scope} refresh={load} />}
+                {!inactive && !l.completed && l.guardian_time_review?.start_time && !l.guardian_time_review.applied &&
+                  <p>Proposed time for guardian review: {fmtDate(l.guardian_time_review.start_time)} · {fmtTime(l.guardian_time_review.start_time)}. The original time is booked.</p>}
                 {underStop && <StatusPill tone="critical" data-testid={`lesson-safety-stop-badge-${l.id}`}>safety stop</StatusPill>}
                 <StatusPill tone={inactive ? "critical" : l.completed && !["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "success" : "info"}>{inactive ? "cancelled" : l.completed ? ["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "delivery recorded · package use needs review" : "done" : l.completion_review ? l.completion_review.code === "lesson_coverage_review_required" ? "completion not recorded · coverage review needed" : "completion not recorded · review needed" : "scheduled"}</StatusPill>
                 {prepOffered && !inactive && !l.completed && <LessonPrep lessonId={l.id} />}
@@ -469,6 +471,10 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
   const editor = useFinanceEditor({ adapter: "lesson_action", subjectId: `${action.lesson.id}:${action.type}`, recordId: action.lesson.id, form: privateForm,
     emptyForm: { reason: "", substituteTrainerId: "", substituteRiderId: action.lesson.rider_id || "", substituteHorseId: action.lesson.horse_id || "", newStart: toLocalInput(action.lesson.start_time), newDuration: String(action.lesson.duration_min || 60), stopSubject: action.lesson.horse_id ? "horse" : "rider" },
     setForm: value => { setReason(value.reason); setSubstituteTrainerId(value.substituteTrainerId); setSubstituteRiderId(value.substituteRiderId); setSubstituteHorseId(value.substituteHorseId); setNewStart(value.newStart); setNewDuration(value.newDuration); setStopSubject(value.stopSubject); }, label: "Lesson change", onSuccess: (result) => {
+      if (result?.state === "guardian_time_review_required") {
+        toast.info("Guardian review requested. The original time is still booked. Reschedule after approval.");
+        return onSubmit();
+      }
       // Founder 2026-10-31T13:33Z: when availability cannot be confirmed the move goes ahead, with a warning.
       if (Array.isArray(result?.conflict_warnings) && result.conflict_warnings.length) {
         toast.warning("Lesson moved. Some participants' availability could not be confirmed; check the schedule.");

@@ -223,3 +223,108 @@ def test_a_failed_availability_read_warns_saves_the_move_and_is_logged(client, d
     with caplog.at_level("WARNING"):
         assert move(client, start=at(12)).status_code == 200  # missing data alone warns but is not logged as a failure
     assert not any("participant availability" in r.getMessage() for r in caplog.records)
+
+
+@pytest.fixture
+def recorded_guardian_approval(db):
+    from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
+
+    guardian = "guardian_rs"
+    db.users.insert_one({"id": guardian, "role": "parent", "barn_id": BARN, "status": "active",
+                         "role_status": "active", "account_status": "active", "email_verified": True,
+                         "minor_status": "adult", "email": "guardian_rs@example.test"})
+    db.guardian_links.insert_one({"id": "g-rs", "barn_id": BARN, "student_profile_id": "s_minor",
+                                 "guardian_user_id": guardian, "status": "active", "consent_status": "granted",
+                                 "authority_scopes": ["LESSON_PARTICIPATION"]})
+    old = {"id": "v1-rs", "guardian_user_id": guardian, "barn_id": BARN, "student_profile_id": "s_minor",
+           "workflow": WORKFLOW_LESSON_READY, "scope_reference": student_workflow_scope("s_minor", WORKFLOW_LESSON_READY),
+           "policy_version": "lesson-ready-v1", "status": "granted", "version": 1}
+    db.guardian_workflow_consents.insert_one(old)
+    return guardian, old
+
+
+@pytest.mark.parametrize("elapsed", [False, True], ids=["upcoming-original", "elapsed-original"])
+def test_guardian_reviews_exact_revised_time_of_same_future_lesson(client, db, recorded_guardian_approval, elapsed):
+    guardian, old = recorded_guardian_approval
+    if elapsed:
+        db.lessons.update_one({"id": "l_minor"}, {"$set": {"start_time": at(9, day=DAY - timedelta(days=4))}})
+
+    def lesson():
+        return db.lessons.find_one({"id": "l_minor"})
+    original = lesson()["start_time"]
+    revised = at(11, day=DAY + timedelta(days=1))
+    url = "/api/lessons/l_minor/guardian-time-review"
+    headers = h(guardian, "parent")
+    result = move(client, "l_minor", revised)
+    assert result.status_code == 200, result.text
+    assert result.json() == {"id": "l_minor", "state": "guardian_time_review_required", "start_time": original}
+    assert lesson()["start_time"] == original
+    pending = client.get(url, headers=headers).json()
+    assert pending["state"] == "pending" and pending["start_time"] == revised
+    answer = {"version": pending["version"], "start_time": revised, "confirm": True}
+    for change in ({"version": "lesson-ready-v1"}, {"start_time": at(12, day=DAY + timedelta(days=1))}):
+        assert client.post(url, headers=headers, json={**answer, **change}).status_code == 409
+    assert client.get(url, headers=h()).status_code == 404
+    assert client.get(url, headers=headers).json()["state"] == "pending"
+    assert move(client, "l_minor", revised).json()["state"] == "guardian_time_review_required"
+    assert lesson()["start_time"] == original
+    assert client.post(url, headers=headers, json=answer).status_code == 200
+    assert client.get(url, headers=headers).json() == {**pending, "state": "approved"}
+    moved = move(client, "l_minor", revised)
+    assert moved.status_code == 200 and lesson()["start_time"] == revised
+    assert lesson()["guardian_guard_policy_version"] == pending["version"]
+    receipt = db.guardian_workflow_consents.find_one({"policy_version": pending["version"]})
+    assert (receipt["scope_reference"], receipt["reviewed_start_time"], receipt["granted_by_user_id"]) == (
+        "lesson:l_minor", revised, guardian)
+    family = client.get("/api/lessons", headers=headers)
+    assert family.status_code == 200, family.text
+    row = next(item for item in family.json() if item["id"] == "l_minor")
+    assert row["start_time"] == revised and row["guardian_time_review"] == {**pending, "state": "approved"}
+    assert db.guardian_workflow_consents.find_one({"id": old["id"]}) == old
+    assert client.get(url, headers=headers).json()["state"] == "approved"
+
+
+def test_interrupted_reschedule_receipt_recovers_its_original_pending_outcome(
+        client, db, recorded_guardian_approval, monkeypatch):
+    from core.editor_commands import COLLECTION
+    from motor.motor_asyncio import AsyncIOMotorCollection
+
+    guardian, _ = recorded_guardian_approval
+    lesson_id = "l_minor"
+    start = at(11, day=DAY + timedelta(days=1))
+    immediate = command(client, lesson_id, "rs-pending-normal", start)
+    assert immediate.status_code == 200, immediate.text
+    expected = immediate.json()["result"]
+    assert expected == {"ok": True, "id": lesson_id, "state": "guardian_time_review_required"}
+
+    # Simulate interruption after the lesson transaction and before the outer receipt is sealed.
+    request_id = "rs-pending-interrupted"
+    original_update = AsyncIOMotorCollection.update_one
+    intercepted = []
+
+    async def interrupt_final_ack(collection, query, update, *args, **kwargs):
+        if collection.name == COLLECTION and update.get("$set", {}).get("result") == expected:
+            intercepted.append(query["_id"])
+            return None
+        return await original_update(collection, query, update, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncIOMotorCollection, "update_one", interrupt_final_ack)
+        interrupted = command(client, lesson_id, request_id, start)
+    assert interrupted.status_code == 409 and interrupted.json()["detail"]["code"] == "editor_receipt_pending"
+    claim = db[COLLECTION].find_one({"request_id": request_id})
+    assert intercepted == [claim["_id"]] and claim["state"] == "pending"
+
+    # The guardian assents and a different command moves the lesson before the original receipt is recovered.
+    url = f"/api/lessons/{lesson_id}/guardian-time-review"
+    headers = h(guardian, "parent")
+    proposal = client.get(url, headers=headers).json()
+    assert client.post(url, headers=headers, json={
+        "version": proposal["version"], "start_time": start, "confirm": True}).status_code == 200
+    moved = command(client, lesson_id, "rs-applied-later", start)
+    assert moved.status_code == 200 and "state" not in moved.json()["result"], moved.text
+    receipt = client.get("/api/editor-commands/lesson_action/reschedule/" + request_id, headers=h())
+    assert receipt.status_code == 200 and receipt.json()["result"] == expected, receipt.text
+    assert db[COLLECTION].find_one({"_id": claim["_id"]})["reconciled_from_domain_proof"] is True
+    lesson = db.lessons.find_one({"id": lesson_id})
+    assert lesson["start_time"] == start and len(lesson["reschedule_history"]) == 1

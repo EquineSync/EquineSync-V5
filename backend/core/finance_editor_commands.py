@@ -14,10 +14,13 @@ def stamp_creation(row):
     if proof: row["editor_proofs"] = [dict(proof)]
     return row
 
-def proven_update(update):
+def proven_update(update, *, outcome_state=None):
     proof = CURRENT_COMMAND.get()
     if not proof: return update
-    return {**update, "$push": {**update.get("$push", {}), "editor_proofs": dict(proof)}}
+    marker = dict(proof)
+    if outcome_state is not None:
+        marker["outcome_state"] = outcome_state
+    return {**update, "$push": {**update.get("$push", {}), "editor_proofs": marker}}
 
 def assert_source_record(collection, row):
     expected = EXPECTED_SOURCE.get()
@@ -287,6 +290,21 @@ def _register_action(router, db, get_current_user, adapter, action, route):
         if adapter=='provider_finance' and action=='confirm_logo':
             from core.recovery_attachments import bind_current_provider_logo
             await bind_current_provider_logo(db,user,request_id)
+        if adapter == 'lesson_action' and action == 'reschedule':
+            from core.lesson_time_review import PENDING_REVIEW
+            # A later command may have applied or replaced this proposal. Recover the
+            # original command outcome from its own atomically recorded lesson proof.
+            marker = {'$elemMatch': {'request_id': request_id, 'actor_id': user['id'],
+                                     'adapter': adapter, 'action': action}}
+            lesson = await db.lessons.find_one(barn_filter(user, {
+                'id': context['record_id'], 'editor_proofs': marker}),
+                {'_id': 0, 'id': 1, 'editor_proofs': marker})
+            if not lesson:
+                return None
+            result = {'ok': True, 'id': lesson['id']}
+            if lesson['editor_proofs'][0].get('outcome_state') == PENDING_REVIEW:
+                result['state'] = PENDING_REVIEW
+            return await completed(result)
         if adapter == 'lesson_completion':
             # An inserted outer receipt or a lone lesson proof is not enough.
             # The exact domain event and any exact allocation/restore evidence
