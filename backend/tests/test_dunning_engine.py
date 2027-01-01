@@ -648,7 +648,8 @@ def test_dispatcher_sends_dunning_email_and_pulls_queue():
 
     async def fake_send(**kwargs):
         sent.append(kwargs)
-        return {"status": "dev_logged", "dev": True}
+        # A real send's answer: since FF-29-R007 PR 2, "dev_logged" reached nobody and is recorded as such.
+        return {"status": "sent", "id": "msg-dunning-1", "dev": False}
 
     async def _run():
         return await dispatcher.run_subscription_email_pass(db, {"send": fake_send})
