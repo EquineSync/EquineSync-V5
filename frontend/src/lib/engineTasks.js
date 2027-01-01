@@ -39,7 +39,7 @@ const todayBounds = () => {
 };
 
 /** Window into engine tasks for one or more categories on a given date. */
-export const useEngineTasksToday = (categories, { confirmedOnly = false, withEarlierOpen = false } = {}) => {
+export const useEngineTasksToday = (categories, { confirmedOnly = false, withEarlierOpen = false, barnToday = false } = {}) => {
   const cats = useMemo(
     () => (Array.isArray(categories) ? categories : [categories]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -69,11 +69,11 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false, withEar
     const current = capture(); if (!current()) return;
     setLoading(true);
     try {
-      const { start, end } = todayBounds();
+      const { start, end } = barnToday ? {} : todayBounds();
+      const dayQuery = barnToday ? "barn_today=true"
+        : `start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`;
       const fetched = await Promise.all(
-        cats.map((c) =>
-          api.get(`/tasks?category=${c}&start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`, requestConfig)
-        ),
+        cats.map((c) => api.get(`/tasks?category=${c}&${dayQuery}`, requestConfig)),
       );
       const merged = [];
       fetched.forEach((r) => merged.push(...(r.data.items || [])));
@@ -107,7 +107,7 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false, withEar
     } finally {
       if (current()) setLoading(false);
     }
-  }, [cats, capture, requestConfig, confirmedOnly, withEarlierOpen]);
+  }, [cats, capture, requestConfig, confirmedOnly, withEarlierOpen, barnToday]);
 
   useEffect(() => { reload(); }, [reload]);
 

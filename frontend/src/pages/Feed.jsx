@@ -64,7 +64,7 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
 
 export default function Feed() {
   const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews, instructionReviewCheck } =
-    useEngineTasksToday(["feed"]);
+    useEngineTasksToday(["feed"], { barnToday: true });
   const buckets = bucketByTimeOfDay(tasks);
   // Returned status is a record, not proof of the amount fed or a full outcome.
   const recordedComplete = tasks.filter((t) => t.status === "completed").length;
