@@ -2822,3 +2822,87 @@ def test_guardian_time_move_requires_new_package_choice_before_single_delivery(c
         assert ok(ctx.call("POST", path + "/complete", command))["completed"] is True
         effects(1)
         committed_balance(1)
+
+
+def test_staff_package_choice_releases_named_rider_reservation_and_spends_once(ctx, monkeypatch):
+    from core import lesson_booking_requests, own_lessons
+
+    now = datetime(2026, 3, 4, 18, tzinfo=timezone.utc)
+
+    class FamilyClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(own_lessons, "datetime", FamilyClock)
+    monkeypatch.setattr(lesson_booking_requests, "_now", lambda: now)
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",contract_parties,lesson_extras")
+    other = ctx.key + "-second"
+    ctx.db.riders.insert_one({"id": other, "barn_id": ctx.barn, "account_user_id": ctx.payer,
+                              "full_name": "Second synthetic adult", "trainer_id": ctx.trainer,
+                              "status": "active", "minor_status": "adult", "age": 31})
+    roster = {"kind": "named_riders", "rider_ids": sorted([ctx.rider, other]), "allowance_mode": "per_rider"}
+    root = "/billing/trainer-bindings"
+    terms = ctx.proposal(count=2, start="2026-03-02", through=None, beneficiary=roster)
+    agreement = ok(ctx.call("POST", root, terms))["agreement_id"]
+    path = root + "/agreements/" + agreement
+    reviewed = ok(ctx.call("GET", path + "/versions/1", role="rider"))
+    assert reviewed["beneficiary"] == roster and reviewed["payer_user_id"] == ctx.payer
+    ok(ctx.call("POST", path + "/respond", {"version": 1, "accept": True, "confirmed": True,
+            "source_hash": reviewed["source_hash"]}, role="rider"))
+    purchase = ctx.package(credits=2)
+    lesson = ctx.lesson("2026-03-05T10:00:00-06:00")
+    draft = {"rider_id": ctx.rider, "trainer_id": ctx.trainer,
+             "start_time": "2026-03-06T10:00:00-06:00", "duration_min": 45}
+    pending = ok(ctx.call("POST", "/my-lessons/booking-requests", {
+        "kind": "extra", "request_id": uuid4().hex, "rider_id": ctx.rider,
+        "trainer_user_id": ctx.trainer, "start_time": draft["start_time"], "duration_min": 45,
+    }, role="rider"))
+
+    def check_staff_estimate(booked):
+        assert ok(ctx.call("POST", "/lessons/allowance-preview", draft)) == {"allowance_preview": {"status": "available"}}
+        rows = ok(ctx.call("GET", "/lesson-booking-requests"))["requests"]
+        row, = [row for row in rows if row["id"] == pending["id"]]
+        assert row["version"] == pending["version"]
+        assert row["allowance_preview"] == {
+            "period_start": "2026-03-02", "period_end": "2026-03-08", "timezone": ZONE,
+            "status": "available", "total_quarters": 8, "required_quarters": 4,
+            "used_quarters": 0, "booked_quarters": booked, "remaining_quarters": 8 - booked,
+        }
+
+    def check_family_balances(credits):
+        rows = ok(ctx.call("GET", "/my-lessons", role="rider"))["allowances"]
+        named = [row for row in rows if row["id"] == "contract:" + agreement]
+        assert sorted(row["rider_id"] for row in named) == roster["rider_ids"]
+        for row in named:
+            period = row["current_period"]
+            assert (period["start"], period["end"]) == ("2026-03-02", "2026-03-08")
+            assert (period["used_quarters"], period["remaining_quarters"]) == (0, 8)
+        package_row, = [row for row in rows if row["id"] == "package:" + purchase]
+        assert (package_row["rider_id"], package_row["remaining"]) == (ctx.rider, credits)
+
+    check_staff_estimate(4)
+    check_family_balances(2)
+    choice_path = f"/lessons/{lesson}/coverage-choice"
+    offered = ok(ctx.call("GET", choice_path))
+    options = {row["source"]: row["token"] for row in offered["options"]}
+    assert offered["selected"] is None and set(options) == {"allowance", "package"}
+    ok(ctx.call("POST", choice_path, {"revision": offered["revision"], "token": options["package"]}))
+    assert ok(ctx.call("GET", choice_path))["selected"] == "package"
+    assert not ctx.stored(lesson).get("completed")
+    purchases = ctx.db.trainer_package_purchases
+    saved = purchases.find_one({"id": purchase})
+    assert (saved["lesson_credits_remaining"], saved["lesson_credit_events"]) == (2, [])
+    assert not ctx.uses()
+    check_staff_estimate(0)
+    check_family_balances(2)
+
+    command = {"request_id": "complete-" + ctx.key}
+    for _ in range(2):
+        assert ok(ctx.call("POST", f"/lessons/{lesson}/complete", command))["completed"] is True
+        debited = purchases.find_one({"id": purchase})
+        assert debited["lesson_credits_remaining"] == 1
+        assert [event["lesson_id"] for event in debited["lesson_credit_events"]] == [lesson]
+        assert ctx.db.lesson_training_events.count_documents({"record_id": lesson, "event_type": "lesson.completed"}) == 1
+        assert not ctx.uses()
+        check_family_balances(1)
