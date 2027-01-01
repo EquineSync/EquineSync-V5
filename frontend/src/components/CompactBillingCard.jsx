@@ -33,17 +33,21 @@ export default function CompactBillingCard() {
         if (!valid(data, barnId)) throw new Error("Invalid billing summary");
         if (current) setResult({ context, data });
       })
-      .catch(() => { if (current) setResult({ context, error: true }); });
+      .catch((error) => {
+        if (current) setResult({ context, status: error?.response?.status === 403 ? "denied" : "failed" });
+      });
     return () => { current = false; };
   }, [allowed, barnId, context, attempt]);
   if (!allowed) return null;
   const current = result?.context === context ? result : null;
   const data = current?.data;
+  const denied = current?.status === "denied";
   return (
     <section className="rounded-2xl border border-equine-hairline bg-equine-surface p-6" aria-labelledby="compact-billing-heading" data-testid="compact-billing-card">
       <h2 id="compact-billing-heading" className="font-display text-2xl text-equine-ink">Billing</h2>
       {!current && <p className="mt-3 text-sm" role="status">Loading your balance…</p>}
-      {current?.error && <div className="mt-3" role="alert"><p>Your balance is unavailable.</p><button className="btn-secondary mt-2" onClick={() => setAttempt((n) => n + 1)}>Try Again</button></div>}
+      {denied && <p className="mt-3 text-sm" role="alert">Billing is not available on this account.</p>}
+      {current?.status === "failed" && <div className="mt-3" role="alert"><p>Your balance is unavailable.</p><button className="btn-secondary mt-2" onClick={() => setAttempt((n) => n + 1)}>Try Again</button></div>}
       {data?.status === "review_required" && <div className="mt-3 text-sm"><p>Some bills need review before a balance can be shown. Open Billing for details.</p>{data.reconciliation?.map((r, index) => <p key={`${r.invoice_id}:${index}`} className="mt-2">{r.reason} {r.next_action}</p>)}</div>}
       {data?.status === "ready" && <>
         <p className="mt-2 text-sm text-equine-inkMuted">{data.facility_name}</p>
@@ -58,7 +62,7 @@ export default function CompactBillingCard() {
           </div>
         ))}
       </>}
-      <Link to="/my-bills" className="btn-secondary inline-flex mt-4">View Bills</Link>
+      {!denied && <Link to="/my-bills" className="btn-secondary inline-flex mt-4">View Bills</Link>}
     </section>
   );
 }

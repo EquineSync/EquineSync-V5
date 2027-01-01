@@ -1574,13 +1574,20 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                          categories: Optional[str] = None,
                          open_only: bool = False,
                          order: Optional[str] = None,
-                         limit: int = 200):
+                         limit: int = 200,
+                         barn_today: bool = False):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
         q: Dict[str, Any] = {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id}
         if task_id:
             q["id"] = task_id
-        if start or end:
+        now = now_utc()
+        if barn_today:
+            if start is not None or end is not None:
+                raise HTTPException(400, "barn_today cannot be combined with start or end.")
+            day_start, day_end = local_day_bounds(now, await barn_zone(db, barn_id))
+            q["scheduled_at"] = {"$gte": iso(day_start), "$lt": iso(day_end)}
+        elif start or end:
             q["scheduled_at"] = {}
             if start:
                 q["scheduled_at"]["$gte"] = start
@@ -1613,7 +1620,6 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         fence = await fence_clause(db, user, "linked_horse_ids", barn_id)
         if fence:
             q = {"$and": [q, fence]}
-        now = now_utc()
         urgent = order == "urgency" and open_only
         if urgent:
             # The database keeps milliseconds, so the rank and the derived status share a `now` floored to them.

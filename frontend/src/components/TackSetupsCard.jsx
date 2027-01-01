@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card } from "./Primitives";
+import useWidgetRead, { isRow, isText } from "../hooks/useWidgetRead";
+import ReadProblem from "./ReadProblem";
+import SignInAgain from "./SignInAgain";
 
 // FF-25-R001/R003 (FACILITY_FEATURES=tack_setups), QR-084: saved setups for
 // one horse, any number of items, each with where it is kept. Riders a setup
@@ -98,13 +101,25 @@ export function TackSetupsCard({ horseId }) {
   );
 }
 
+const pickSharedSetups = data => Array.isArray(data) && data.every(row =>
+  isRow(row) && typeof row.name === "string" && isText(row.horse_name) && isText(row.activity)
+  && Array.isArray(row.items) && row.items.every(item => item && typeof item.label === "string"
+    && isText(item.storage) && isText(item.adjustment_notes))) ? data : null;
+const pickCapability = data => typeof data?.enabled === "boolean" ? data : null;
+
 export function SharedTackSetupsCard() {
-  const [rows, setRows] = useState(null);
-  useEffect(() => {
-    api.get("/tack-setups/capabilities").then((r) => {
-      if (r.data?.enabled) api.get("/tack-setups/shared").then((x) => setRows(x.data || [])).catch(() => setRows(null));
-    }).catch(() => setRows(null));
-  }, []);
+  const [capability] = useWidgetRead("/tack-setups/capabilities", pickCapability);
+  return capability.rows?.enabled === true ? <SharedTackSetupList /> : null;
+}
+
+function SharedTackSetupList() {
+  const [read, retry] = useWidgetRead("/tack-setups/shared", pickSharedSetups);
+  if (read.status === "signedOut") return <SignInAgain testid="shared-tack-setups" />;
+  if (read.status === "failed") return (
+    <ReadProblem kind="failed" what="Shared tack setups" testid="shared-tack-setups"
+      onRetry={retry} retrying={read.retrying} />
+  );
+  const rows = read.rows;
   if (!rows || rows.length === 0) return null;
   return (
     <Card hover={false} className="mb-6" data-testid="shared-tack-setups">
