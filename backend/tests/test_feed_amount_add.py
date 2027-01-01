@@ -235,16 +235,29 @@ def test_feedings_left_from_a_save_that_stopped_after_the_template_take_the_amou
     db = _db()
     client = _client(MANAGER, db)
     _on(client, "horse-1")
-    _meal(db)[MARK] = {"hay_lbs": 5}   # the template was written, then the save stopped before the feedings
-    _meal(db)[FILL_IDS] = {"hay_lbs": "interrupted-save"}
-    _template(db, "horse-1")["payload_defaults"]["hay_lbs"] = 5
-    _template(db, "horse-1")[FILL_IDS] = {"hay_lbs": "interrupted-save"}
     _on(client, "horse-2")
-    _template(db, "horse-2")["payload_defaults"]["hay_lbs"] = 5   # independently set to the same amount
-    independent = deepcopy(_tasks(db, "horse-2"))
-    assert any(t["payload"]["hay_lbs"] is None and _not_yet_due(t, iso(now_utc())) for t in independent)
+    resumed = _template(db, "horse-1")
+    independent_template = _template(db, "horse-2")
+    independent_template["payload_defaults"]["hay_lbs"] = 5   # independently set before the meal save
+
+    save_ids = {"hay_lbs": "interrupted-save"}
+    _meal(db)[MARK] = {"hay_lbs": 5}   # stopped before updating any feeding
+    _meal(db)[FILL_IDS] = save_ids
+    resumed["payload_defaults"]["hay_lbs"] = 5
+    resumed[FILL_IDS] = save_ids
+
+    assert resumed[FILL_IDS] == _meal(db)[FILL_IDS]
+    assert FILL_IDS not in independent_template
+    for template in (resumed, independent_template):
+        assert template["payload_defaults"]["hay_type"] == "Timothy"
+        assert template["payload_defaults"]["hay_lbs"] == 5
     now = iso(now_utc())
-    upcoming = sorted((t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)), key=lambda t: t["scheduled_at"])
+    independent = deepcopy(_tasks(db, "horse-2"))
+    independent_upcoming = [t for t in independent if _not_yet_due(t, now)]
+    upcoming = sorted((t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)),
+                      key=lambda t: t["scheduled_at"])
+    assert len(upcoming) >= 2 and independent_upcoming
+    assert all(t["payload"]["hay_lbs"] is None for t in upcoming + independent_upcoming)
     upcoming[1]["payload"]["hay_lbs"] = 8   # then a person set an amount on one feeding
     ids = sorted(t["id"] for t in upcoming)
 
