@@ -510,7 +510,7 @@ async def decide(db, user, lesson: Dict[str, Any], session=None, *, booking_read
 
 
 async def _booked_quarters(db, user, request, decision, reads):
-    from core import barn_clock, lesson_coverage_safety
+    from core import barn_clock, lesson_coverage_choice, lesson_coverage_safety
 
     first, last = decision.segment_start, decision.segment_end
     agreement_id = decision.agreement["id"]
@@ -568,6 +568,13 @@ async def _booked_quarters(db, user, request, decision, reads):
             return None
         if (candidate.agreement and candidate.agreement["id"] == agreement_id
                 and candidate.segment_start == first and candidate.segment_end == last):
+            if lesson.get("coverage_choice_ref"):
+                try:
+                    _, purchase = await lesson_coverage_choice.for_completion(db, user, lesson, candidate)
+                except lesson_coverage_choice.ChoiceChanged:
+                    return None
+                if purchase is not None:
+                    continue
             booked += candidate.unit_quarters
     return booked
 
