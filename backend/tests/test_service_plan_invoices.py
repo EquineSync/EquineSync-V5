@@ -130,6 +130,99 @@ def test_a_pause_bills_as_agreed(monkeypatch):
         _scenario(monkeypatch, check, schedule=schedule)
 
 
+# --- A reduced charge bills the lower of it and the period's price (FF-46-R006 Q60, approved 28 Dec 2026) -------------
+CAPPED = "billed at the plan's price, which is lower than the reduced pause charge of $80.00"
+
+
+def _paused(on, price_cents=9000, **changes):
+    pause = {"charges": "reduced", "reduced_price_cents": 8000, "starts_on": "2026-09-15", "returns_on": "2026-12-31"}
+    return _terms(on, state="paused", pause=pause, price_cents=price_cents, **changes)
+
+
+async def _billed(db):
+    rows = sorted(await db.provider_invoices.find({}, {"_id": 0}).to_list(None), key=lambda r: r["period_key"])
+    return [(r["period_key"], r["total"], r["items"][0]["description"]) for r in rows]
+
+
+def test_a_reduced_charge_bills_the_lower_of_it_and_the_period_price():
+    assert spi.period_amount_cents(_paused("2026-10-15", 9000)) == 8000   # below the price: the reduced charge
+    assert spi.period_amount_cents(_paused("2026-10-15", 8000)) == 8000
+    assert spi.period_amount_cents(_paused("2026-10-15", 7500)) == 7500   # the price is lower: the price
+    assert spi.period_amount_cents(_paused("2026-10-15", None)) is None   # a price of nothing bills nothing
+    assert spi.period_amount_cents(_paused("2026-10-15", 0)) is None
+    other = dict(_paused("2026-10-15", 7500)["pause"], charges="paused")
+    assert spi.period_amount_cents(_terms("2026-10-15", state="paused", pause=other, price_cents=7500)) is None
+    other["charges"] = "continue"
+    assert spi.period_amount_cents(_terms("2026-10-15", state="paused", pause=other, price_cents=7500)) == 7500
+
+
+def test_a_reduced_charge_below_the_price_is_billed_and_named_as_before(monkeypatch):
+    for price in (9000, 8000):
+        async def check(db, run, state):
+            await run(date(2026, 10, 15))
+            [(_, total, line)] = await _billed(db)
+            assert total == 80.0 and line.endswith(": reduced pause charge of $80.00") and CAPPED not in line
+        _scenario(monkeypatch, check, schedule=lambda on, price=price: _paused(on, price))
+
+
+def test_a_price_agreed_below_the_reduced_charge_is_billed_instead(monkeypatch):
+    """A: the 9000 plan's pause at 8000, then a version at 7500 that governs the paused periods."""
+    async def check(db, run, state):
+        await run(date(2026, 10, 15))
+        await run(date(2026, 11, 15))
+        billed = await _billed(db)
+        assert [(k, t) for k, t, _ in billed] == [("2026-10-15", 75.0), ("2026-11-15", 75.0)]
+        assert all(line.endswith(": " + CAPPED) for _, _, line in billed)
+    _scenario(monkeypatch, check, schedule=lambda on: _paused(on, 7500, version=2, terms_ref="ref_v2"))
+
+
+def test_a_price_drop_inside_the_pause_bills_from_its_period_and_leaves_earlier_invoices(monkeypatch):
+    """A2: the pause from 15 Sep at 8000; a version at 7500 governs from 15 Oct."""
+    def schedule(on):
+        return _paused(on, 7500, version=2, terms_ref="ref_v2") if on >= "2026-10-15" else _paused(on, 9000)
+
+    async def check(db, run, state):
+        await run(date(2026, 9, 15))
+        await run(date(2026, 10, 15))
+        await run(date(2026, 9, 20))   # the first period again, after the drop
+        billed = await _billed(db)
+        assert [(k, t) for k, t, _ in billed] == [("2026-09-15", 80.0), ("2026-10-15", 75.0)]
+        assert billed[0][2].endswith(": reduced pause charge of $80.00") and billed[1][2].endswith(": " + CAPPED)
+    _scenario(monkeypatch, check, schedule=schedule)
+
+
+def test_a_continuation_below_the_reduced_charge_bills_its_price_after_the_clipped_last_term_period(monkeypatch):
+    """B: the term at 9000 ends 20 Oct during a pause at 8000; the month-to-month continuation at 7000 starts 21 Oct."""
+    def schedule(on):
+        if on >= "2026-10-21":
+            return _paused(on, 7000, anchor="2026-10-21", term_ends_on=None)
+        return _paused(on, 9000, term_ends_on="2026-10-20")
+
+    async def check(db, run, state):
+        for day in (date(2026, 9, 15), date(2026, 10, 15), date(2026, 10, 21), date(2026, 11, 21)):
+            await run(day)
+        billed = await _billed(db)
+        assert [(k, t) for k, t, _ in billed] == [("2026-09-15", 80.0), ("2026-10-15", round(8000 * 6 / 31) / 100),
+                                                  ("2026-10-21", 70.0), ("2026-11-21", 70.0)]
+        assert billed[1][2].endswith("to the term's end on 2026-10-20: reduced pause charge of $15.48")
+        assert billed[2][2].endswith(": " + CAPPED) and billed[3][2].endswith(": " + CAPPED)
+    _scenario(monkeypatch, check, schedule=schedule)
+
+
+def test_a_clipped_last_term_period_clips_the_lower_amount(monkeypatch):
+    def schedule(on):
+        if on >= "2026-10-21":
+            return _paused(on, 7000, anchor="2026-10-21", term_ends_on=None)
+        return _paused(on, 7500, version=2, terms_ref="ref_v2", term_ends_on="2026-10-20")
+
+    async def check(db, run, state):
+        await run(date(2026, 10, 15))
+        [(_, total, line)] = await _billed(db)
+        assert total == round(7500 * 6 / 31) / 100
+        assert line.endswith("to the term's end on 2026-10-20: " + CAPPED)
+    _scenario(monkeypatch, check, schedule=schedule)
+
+
 def test_an_end_stops_later_periods_and_leaves_past_invoices(monkeypatch):
     async def check(db, run, state):
         await run(date(2026, 10, 15))
