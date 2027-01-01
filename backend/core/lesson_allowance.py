@@ -352,6 +352,11 @@ def _evidenced(version: Dict[str, Any]) -> bool:
                 and version.get("payer_user_id") and version.get("accepted_by") == version.get("payer_user_id"))
 
 
+def named_allowances_on():
+    from core import training_features
+    return on() and training_features.enabled(training_features.CONTRACT_PARTIES)
+
+
 def _use_scope(version, rider_id):
     roster = version.get("beneficiary") or {}
     if roster.get("kind") == "named_riders" and roster["allowance_mode"] == "per_rider":
@@ -476,9 +481,11 @@ async def decide(db, user, lesson: Dict[str, Any], session=None, *, booking_read
         db.trainer_billing_agreements.find(barn_filter(user, query), {"_id": 0}, **opts).to_list(MAX_ROWS + 1))
     if len(rows) > MAX_ROWS:
         return REVIEW
-    from core.trainer_named_rider_agreements import COLLECTION as named_collection
-    named_rows = await _read(booking_reads, ("named_agreements", trainer, group), lambda:
-        db[named_collection].find(barn_filter(user, query), {"_id": 0}, **opts).to_list(MAX_ROWS + 1))
+    named_rows = []
+    if named_allowances_on():
+        from core.trainer_named_rider_agreements import COLLECTION as named_collection
+        named_rows = await _read(booking_reads, ("named_agreements", trainer, group), lambda:
+            db[named_collection].find(barn_filter(user, query), {"_id": 0}, **opts).to_list(MAX_ROWS + 1))
     if len(rows) + len(named_rows) > MAX_ROWS:
         return REVIEW
     if group and not rows and not named_rows:

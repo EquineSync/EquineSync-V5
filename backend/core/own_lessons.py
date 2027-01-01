@@ -170,7 +170,7 @@ async def workspace(db, user):
         {'versions': {'$elemMatch': {'beneficiary.kind': 'student', 'beneficiary.id': {'$in': list(student_riders)}}}}
     ]}), {'_id': 0}).to_list(None)
     named = []
-    if lesson_allowance.on():
+    if lesson_allowance.named_allowances_on():
         from core.trainer_named_rider_agreements import COLLECTION
         named = await db[COLLECTION].find(barn_filter(user, {
             "versions": {"$elemMatch": {"status": "accepted", "beneficiary.rider_ids": {"$in": rider_ids}}}

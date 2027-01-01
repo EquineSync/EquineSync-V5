@@ -2570,6 +2570,7 @@ def test_named_version_usage_and_family_balance_for_two_riders(ctx, monkeypatch,
 
     monkeypatch.setattr(own_lessons, "datetime", FamilyClock)
     monday = date(2026, 3, 2)
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",contract_parties")
     other = ctx.key + "-second"
     ctx.db.riders.insert_one({"id": other, "barn_id": ctx.barn, "account_user_id": ctx.payer,
                               "full_name": "Second synthetic adult", "trainer_id": ctx.trainer,
@@ -2597,6 +2598,12 @@ def test_named_version_usage_and_family_balance_for_two_riders(ctx, monkeypatch,
             assert {r["rider_id"]: r["current_period"]["remaining_quarters"] for r in named} == {
                 ctx.rider: first, other: second}
 
+    monkeypatch.setenv("TRAINING_FEATURES", ON)
+    assert all(r["id"] != "contract:" + identity for r in ok(ctx.call("GET", "/my-lessons", role="rider"))["allowances"])
+    off_lesson = ctx.lesson("2026-03-02T08:00:00-06:00")
+    ok(ctx.complete(off_lesson))
+    assert not ctx.uses(lesson_id=off_lesson)
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",contract_parties")
     check_balances(8, 8)
     lessons = []
     for rider, hour in ((ctx.rider, 10), (other, 12)):
