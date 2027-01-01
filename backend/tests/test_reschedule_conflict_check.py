@@ -223,3 +223,42 @@ def test_a_failed_availability_read_warns_saves_the_move_and_is_logged(client, d
     with caplog.at_level("WARNING"):
         assert move(client, start=at(12)).status_code == 200  # missing data alone warns but is not logged as a failure
     assert not any("participant availability" in r.getMessage() for r in caplog.records)
+
+
+def test_guardian_reviews_exact_revised_time_of_same_future_lesson(client, db):
+    from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
+
+    guardian = "guardian_rs"
+    db.users.insert_one({"id": guardian, "role": "parent", "barn_id": BARN, "status": "active",
+                         "role_status": "active", "account_status": "active", "email_verified": True,
+                         "minor_status": "adult", "email": "guardian_rs@example.test"})
+    db.guardian_links.insert_one({"id": "g-rs", "barn_id": BARN, "student_profile_id": "s_minor",
+                                 "guardian_user_id": guardian, "status": "active", "consent_status": "granted",
+                                 "authority_scopes": ["LESSON_PARTICIPATION"]})
+    old = {"id": "v1-rs", "guardian_user_id": guardian, "barn_id": BARN, "student_profile_id": "s_minor",
+           "workflow": WORKFLOW_LESSON_READY, "scope_reference": student_workflow_scope("s_minor", WORKFLOW_LESSON_READY),
+           "policy_version": "lesson-ready-v1", "status": "granted", "version": 1}
+    db.guardian_workflow_consents.insert_one(old)
+    def lesson():
+        return db.lessons.find_one({"id": "l_minor"})
+    original = lesson()["start_time"]
+    revised = at(11, day=DAY + timedelta(days=1))
+    url = "/api/lessons/l_minor/guardian-time-review"
+    headers = h(guardian, "parent")
+    result = move(client, "l_minor", revised)
+    assert result.status_code == 409 and result.json()["detail"]["code"] == "guardian_time_review_required"
+    assert lesson()["start_time"] == original
+    pending = client.get(url, headers=headers).json()
+    assert pending["state"] == "pending" and pending["start_time"] == revised
+    answer = {"version": pending["version"], "start_time": revised, "confirm": True}
+    for change in ({"version": "lesson-ready-v1"}, {"start_time": at(12, day=DAY + timedelta(days=1))}):
+        assert client.post(url, headers=headers, json={**answer, **change}).status_code == 409
+    assert client.get(url, headers=h()).status_code == 404
+    assert client.get(url, headers=headers).json()["state"] == "pending"
+    assert client.post(url, headers=headers, json=answer).status_code == 200
+    assert client.get(url, headers=headers).json() == {**pending, "state": "approved"}
+    moved = move(client, "l_minor", revised)
+    assert moved.status_code == 200 and lesson()["start_time"] == revised
+    assert lesson()["guardian_guard_policy_version"] == pending["version"]
+    assert db.guardian_workflow_consents.find_one({"id": old["id"]}) == old
+    assert client.get(url, headers=headers).json()["state"] == "approved"
