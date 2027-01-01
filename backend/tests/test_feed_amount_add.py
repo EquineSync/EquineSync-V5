@@ -876,8 +876,19 @@ def test_a_horse_switched_back_on_around_a_whole_save_makes_its_feedings_from_it
         return await real(*args, **kwargs)
     monkeypatch.setattr(care_lifecycle, "clear_plan_deleted_stamp", whole_save_meanwhile)
 
+    template_id = _template(db, "horse-2")["id"]
+    assert _template(db, "horse-2")["payload_defaults"]["hay_lbs"] is None
+    materialize = TaskEngine.materialize_template
+    materialized_inputs = []
+
+    async def record_materialization(engine, template):
+        materialized_inputs.append((template["id"], template["payload_defaults"]["hay_lbs"], template["revision"]))
+        return await materialize(engine, template)
+
+    monkeypatch.setattr(TaskEngine, "materialize_template", record_materialization)
     _on(client, "horse-2")
 
+    assert materialized_inputs == [(template_id, 5, 4)]
     assert saved and _template(db, "horse-2")["payload_defaults"]["hay_lbs"] == 5
     assert _template(db, "horse-2")["revision"] == 4
     now = iso(now_utc())
