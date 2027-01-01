@@ -14,6 +14,8 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+from copy import deepcopy
+
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -34,6 +36,7 @@ A3_HAY = "Hay (lbs) must be more than 0. Leave it blank if you don't know the am
 A11 = "A care instruction manages this meal for at least one horse, so its amount is changed there."
 STALE = "The setup source changed while saving."
 MARK = "amount_fill_pending"
+FILL_IDS = "amount_fill_ids"
 
 
 def _db(**meal) -> _DB:
@@ -233,7 +236,13 @@ def test_feedings_left_from_a_save_that_stopped_after_the_template_take_the_amou
     client = _client(MANAGER, db)
     _on(client, "horse-1")
     _meal(db)[MARK] = {"hay_lbs": 5}   # the template was written, then the save stopped before the feedings
+    _meal(db)[FILL_IDS] = {"hay_lbs": "interrupted-save"}
     _template(db, "horse-1")["payload_defaults"]["hay_lbs"] = 5
+    _template(db, "horse-1")[FILL_IDS] = {"hay_lbs": "interrupted-save"}
+    _on(client, "horse-2")
+    _template(db, "horse-2")["payload_defaults"]["hay_lbs"] = 5   # independently set to the same amount
+    independent = deepcopy(_tasks(db, "horse-2"))
+    assert any(t["payload"]["hay_lbs"] is None and _not_yet_due(t, iso(now_utc())) for t in independent)
     now = iso(now_utc())
     upcoming = sorted((t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)), key=lambda t: t["scheduled_at"])
     upcoming[1]["payload"]["hay_lbs"] = 8   # then a person set an amount on one feeding
@@ -245,6 +254,8 @@ def test_feedings_left_from_a_save_that_stopped_after_the_template_take_the_amou
     kept = {t["id"]: t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)}
     assert sorted(kept) == ids   # filled where they are, not re-made
     assert [kept[t["id"]]["payload"]["hay_lbs"] for t in upcoming] == [5, 8] + [5] * (len(upcoming) - 2)
+    assert _tasks(db, "horse-2") == independent
+    assert FILL_IDS not in _template(db, "horse-2")
 
 
 def test_a_horse_template_with_its_own_amount_or_a_written_description_keeps_them(monkeypatch):
@@ -918,6 +929,8 @@ def test_feedings_left_by_a_save_that_stopped_take_the_revision_the_template_has
     template.update({"revision": 4, "payload_defaults": {**template["payload_defaults"], "hay_lbs": 5},
                      "description": "5 lb Timothy"})   # the save that stopped wrote it and made revision 4
     _meal(db)[MARK] = {"hay_lbs": 5}
+    _meal(db)[FILL_IDS] = {"hay_lbs": "interrupted-save"}
+    template[FILL_IDS] = {"hay_lbs": "interrupted-save"}
     now = iso(now_utc())
     upcoming = [t for t in _tasks(db, "horse-1") if _not_yet_due(t, now)]
     for task in upcoming:
@@ -1030,6 +1043,8 @@ def test_feedings_take_the_template_as_it_is_now_not_as_this_save_first_read_it(
     template.update({"revision": 4, "payload_defaults": {**template["payload_defaults"], "hay_lbs": 5},
                      "description": "5 lb Timothy"})   # a save that stopped wrote it; a later edit made revision 4
     _meal(db)[MARK] = {"hay_lbs": 5}
+    _meal(db)[FILL_IDS] = {"hay_lbs": "interrupted-save"}
+    template[FILL_IDS] = {"hay_lbs": "interrupted-save"}
     templates, find = db.task_templates, db.task_templates.find
 
     def read_before_the_edit(query=None, projection=None):
@@ -1054,6 +1069,8 @@ def test_a_horse_template_a_care_instruction_took_after_this_save_read_it_keeps_
     template.update({"payload_defaults": {**template["payload_defaults"], "hay_lbs": 5}, "description": "5 lb Timothy",
                      "care_instruction_binding_id": "binding-1"})   # a save that stopped wrote it; then it was bound
     _meal(db)[MARK] = {"hay_lbs": 5}
+    _meal(db)[FILL_IDS] = {"hay_lbs": "interrupted-save"}
+    template[FILL_IDS] = {"hay_lbs": "interrupted-save"}
     templates, find, find_one = db.task_templates, db.task_templates.find, db.task_templates.find_one
 
     def read_before_it_was_taken(query=None, projection=None):
@@ -1081,6 +1098,10 @@ def test_a_horse_with_its_own_amount_keeps_its_feedings_as_they_were_made(monkey
     client = _client(MANAGER, db)
     _on(client, "horse-1")
     template = _template(db, "horse-1")
+    # Even a template this save touched must keep a later, different ration.
+    _meal(db)[MARK] = {"hay_lbs": 5}
+    _meal(db)[FILL_IDS] = {"hay_lbs": "interrupted-save"}
+    template[FILL_IDS] = {"hay_lbs": "interrupted-save"}
     template["payload_defaults"]["hay_lbs"] = 7   # set for this horse on its own
     at = now_utc()
     _move(_feeding(db, "horse-1", "moved", at + timedelta(hours=5)), iso(at + timedelta(hours=7)))   # left as moved
@@ -1097,6 +1118,10 @@ def test_a_horse_on_another_hay_with_the_same_amount_of_its_own_keeps_its_feedin
     client = _client(MANAGER, db)
     _on(client, "horse-1")
     template = _template(db, "horse-1")
+    # Even a template this save touched must keep a later, different ration.
+    _meal(db)[MARK] = {"hay_lbs": 5}
+    _meal(db)[FILL_IDS] = {"hay_lbs": "interrupted-save"}
+    template[FILL_IDS] = {"hay_lbs": "interrupted-save"}
     template["payload_defaults"].update({"hay_type": "Alfalfa", "hay_lbs": 5})   # changed on this horse's own template
     at = now_utc()
     moved = _feeding(db, "horse-1", "moved", at + timedelta(hours=5))
