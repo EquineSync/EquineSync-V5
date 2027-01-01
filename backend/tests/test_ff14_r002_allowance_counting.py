@@ -2400,6 +2400,9 @@ def test_assigned_trainer_selects_current_source_before_completion(ctx, monkeypa
     purchase = c.package(credits=2)
     lesson = c.lesson("2026-03-02T10:00:00-06:00")
     path = f"/lessons/{lesson}/coverage-choice"
+    monkeypatch.setenv("TRAINING_FEATURES", ON)
+    assert c.call("GET", path).status_code == 404
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",lesson_extras")
     choices = ok(c.call("GET", path))
     assert choices["selected"] is None
     options = {row["source"]: row["token"] for row in choices["options"]}
@@ -2407,6 +2410,9 @@ def test_assigned_trainer_selects_current_source_before_completion(ctx, monkeypa
     payload = {"revision": choices["revision"], "token": options[selected]}
     assert c.call("POST", path, payload, role="rider").status_code in (403, 404)
     ok(c.call("POST", path, payload))
+    assert ok(c.call("GET", path))["selected"] == selected
+    stale = {"revision": choices["revision"], "token": options["allowance" if selected == "package" else "package"]}
+    assert c.call("POST", path, stale).status_code == 409
     assert ok(c.call("GET", path))["selected"] == selected
     assert not c.stored(lesson).get("completed")
     assert c.uses() == []

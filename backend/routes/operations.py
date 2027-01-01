@@ -1812,7 +1812,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         event = await choice.saved_event(db, user, lesson) if lesson.get("coverage_choice_ref") else None
         current = await _choice_lesson(user, lesson_id)
         if choice.revision(current) != choice.revision(lesson):
-            raise choice.changed()
+            raise choice.ChoiceChanged()
         response.headers["Cache-Control"] = "private, no-store"
         return choice.view(lesson, opts, choice.selected(event, opts))
 
@@ -1825,13 +1825,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         async def save(session):
             lesson = await _choice_lesson(user, lesson_id, session)
             if choice.revision(lesson) != body.revision:
-                raise choice.changed()
+                raise choice.ChoiceChanged()
             await coverage.bind_authority(db, user, lesson, session)
             decision = await allowance.decide(db, user, lesson, session)
             opts, _ = await choice.options(db, user, lesson, decision, session)
             source = next((name for name, token in opts.items() if token == body.token), None)
             if source is None:
-                raise choice.changed()
+                raise choice.ChoiceChanged()
             await db.lesson_training_events.insert_one({
                 "id": event_id, "barn_id": resolve_barn_id(user), "collection": "lessons", "record_id": lesson_id,
                 "event_type": "lesson.coverage_chosen", "created_at": now, "created_by_user_id": user["id"],
@@ -1841,7 +1841,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             result = await db.lessons.update_one(barn_filter(user, {"id": lesson_id, "updated_at": lesson.get("updated_at"),
                 "coverage_choice_ref": lesson.get("coverage_choice_ref")}), {"$set": updates}, session=session)
             if result.matched_count != 1:
-                raise choice.changed()
+                raise choice.ChoiceChanged()
             return choice.view({**lesson, **updates}, opts, source)
 
         return await coverage.transaction(db, user, user["id"], save)

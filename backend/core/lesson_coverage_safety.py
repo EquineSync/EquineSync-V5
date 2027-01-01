@@ -225,8 +225,7 @@ async def status(db,user,lesson):
             from core import lesson_coverage_choice as choice
             try:
                 _, purchase = await choice.for_completion(db, user, lesson, decision)
-            except HTTPException as error:
-                if error.detail != choice.changed().detail: raise
+            except choice.ChoiceChanged as error:
                 return error.detail
         else:
             purchase=await purchase_for(db,user,lesson) if allowance.package_used(decision) else None
