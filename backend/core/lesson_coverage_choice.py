@@ -63,10 +63,18 @@ async def saved_event(db, user, lesson, session=None):
     }), {"_id": 0, "metadata": 1}, session=session)
 
 
+def _stored_selection(event):
+    metadata = event.get("metadata") if isinstance(event, dict) else None
+    if isinstance(metadata, dict):
+        source, token = metadata.get("source"), metadata.get("token")
+        if source in ("allowance", "package") and isinstance(token, str):
+            return source, token
+    return None, None
+
+
 def selected(event, choices):
-    metadata = (event or {}).get("metadata") or {}
-    source = metadata.get("source")
-    return source if source in choices and choices[source] == metadata.get("token") else None
+    source, token = _stored_selection(event)
+    return source if source and choices.get(source) == token else None
 
 
 def view(lesson, choices, source):
@@ -76,12 +84,13 @@ def view(lesson, choices, source):
 
 async def for_completion(db, user, lesson, decision, session=None):
     event = await saved_event(db, user, lesson, session)
-    requested = ((event or {}).get("metadata") or {}).get("source")
-    choices, purchase = await options(db, user, lesson, decision, session, only=requested)
-    source = selected(event, choices)
-    if source is None:
+    requested, token = _stored_selection(event)
+    if requested is None:
         raise ChoiceChanged()
-    if source == "allowance":
+    choices, purchase = await options(db, user, lesson, decision, session, only=requested)
+    if choices.get(requested) != token:
+        raise ChoiceChanged()
+    if requested == "allowance":
         return decision, None
     # A selected credit supersedes an available allowance for this lesson. Keep a genuine exhaustion outcome.
     return (None if decision.state == "use" else decision), purchase
