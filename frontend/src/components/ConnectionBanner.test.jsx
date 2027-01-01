@@ -52,7 +52,8 @@ test("offline, it names the work that waits and says anything else needs a conne
   render(<ConnectionBanner />);
   offline();
   const banner = screen.getByTestId("connection-banner");
-  expect(banner).toHaveTextContent("Task completions, daily checks and incident reports you save here wait on this device");
+  expect(banner).toHaveTextContent(/task completions and skips/i);
+  expect(banner).toHaveTextContent("daily checks and incident reports you save here wait on this device");
   expect(banner).toHaveTextContent("Anything else needs a connection.");
   expect(banner).not.toHaveTextContent("Field work");
   expect(screen.queryByTestId("connection-last-press")).not.toBeInTheDocument();
