@@ -441,6 +441,14 @@ def _export_account_fields(
 def _account_export_row(user: Dict[str, Any]) -> Dict[str, Any]:
     """Allowlisted self-profile, independent of auth response redaction rules."""
     row = _export_account_fields(user, _ACCOUNT_EXPORT_FIELDS)
+    # FF-01-R006 clause 4: the person's own card order is a mapping, which the scalar copy above drops. Export a
+    # checked copy: each string key whose value is a list of strings. Anything else stays out of the export.
+    order = user.get("dashboard_order")
+    if isinstance(order, dict):
+        row["dashboard_order"] = {
+            kind: list(cards) for kind, cards in order.items()
+            if isinstance(kind, str) and isinstance(cards, list) and all(isinstance(card, str) for card in cards)
+        }
     for key, fields, list_fields in (
         ("profile", _ACCOUNT_PROFILE_EXPORT_FIELDS, _ACCOUNT_PROFILE_EXPORT_LIST_FIELDS),
         ("signup_consent", _ACCOUNT_CONSENT_EXPORT_FIELDS, ()),
@@ -1802,7 +1810,9 @@ async def anonymize_and_deactivate_user(
                 "deleted_at": now,
             },
             # Founder 21m (core/provider_brought_in): how owners and barns brought a provider in goes with them.
-            "$unset": {"app_look": "", "provider_brought_in": "", "_google_account_key": "", "_google_link_generation": ""},
+            # FF-01-R006 clause 4: the person's own dashboard card order goes with them too.
+            "$unset": {"app_look": "", "dashboard_order": "", "provider_brought_in": "", "_google_account_key": "",
+                       "_google_link_generation": ""},
         },
     )
     await db.guardian_links.update_many(
