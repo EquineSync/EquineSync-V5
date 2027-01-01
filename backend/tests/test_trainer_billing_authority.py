@@ -461,6 +461,7 @@ def named_terms(mode, **changes):
 
 @pytest.mark.parametrize('mode', ['shared', 'per_rider'])
 def test_named_riders_payer_reviews_and_accepts_exact_version(monkeypatch, mode):
+    monkeypatch.setenv('TRAINING_FEATURES', 'contract_parties')
     async def run(c, db, actors, holder):
         await named_rider_fixture(db)
         url = '/api/billing/trainer-bindings'
@@ -516,6 +517,7 @@ def test_named_riders_payer_reviews_and_accepts_exact_version(monkeypatch, mode)
 
 
 def test_named_riders_require_both_current_links_and_preserve_scalar_inputs(monkeypatch):
+    monkeypatch.setenv('TRAINING_FEATURES', 'contract_parties')
     async def run(c, db, actors, holder):
         await named_rider_fixture(db)
         url = '/api/billing/trainer-bindings'
@@ -545,4 +547,63 @@ def test_named_riders_require_both_current_links_and_preserve_scalar_inputs(monk
         scalar = (await db[tba.AGREEMENTS].find_one({'id': legacy['agreement_id']}))['versions'][0]
         assert scalar['beneficiary'] == {'kind': 'rider', 'id': 'rider'}
         assert 'allowance_mode' not in scalar and scalar['accepted_source_hash'] == scalar['source_hash']
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_named_agreement_switch_refuses_without_writes_and_keeps_scalar_working(monkeypatch):
+    async def run(c, db, actors, holder):
+        await named_rider_fixture(db)
+        base = '/api/billing/trainer-bindings'
+        body = named_terms('shared')
+
+        async def snapshot():
+            return {name: await db[name].find({}).sort('_id', 1).to_list(length=None)
+                    for name in await db.list_collection_names()}
+
+        monkeypatch.delenv('TRAINING_FEATURES', raising=False)
+        before = await snapshot()
+        assert (await c.post(base, json=body)).status_code == 404
+        assert await snapshot() == before
+
+        monkeypatch.setenv('TRAINING_FEATURES', 'contract_parties')
+        proposal = await c.post(base, json=body)
+        assert proposal.status_code == 200, proposal.text
+        identity = proposal.json()['agreement_id']
+        version_path = f'{base}/agreements/{identity}/versions/1'
+        holder['actor'] = actors['guardian']
+        reviewed = (await c.get(version_path)).json()
+        answer = {'version': 1, 'accept': True, 'confirmed': True, 'source_hash': reviewed['source_hash']}
+
+        # An unrelated enabled switch must not expose a saved named agreement.
+        monkeypatch.setenv('TRAINING_FEATURES', 'agreement_changes')
+        pending = await snapshot()
+        holder['actor'] = actors['trainer']
+        refused = [
+            await c.post(base, json=body),
+            await c.get(f"{base}/receipts/{body['request_id']}?operation=named_rider_proposal"),
+        ]
+        holder['actor'] = actors['guardian']
+        refused.extend([
+            await c.get(base + '?include_named_riders=true'),
+            await c.get(version_path),
+            await c.post(f'{base}/agreements/{identity}/respond', json=answer),
+        ])
+        for response in refused:
+            assert response.status_code == 404, response.text
+            assert response.json() == {'detail': 'Not found'}
+        assert await snapshot() == pending
+
+        holder['actor'] = actors['trainer']
+        legacy = await accepted(c, actors, holder, request_id='off-scalar-compat-001')
+        assert (await c.get(f"{base}/receipts/off-scalar-compat-001")).json()['agreement_id'] == legacy['agreement_id']
+        holder['actor'] = actors['payer']
+        workspace = (await c.get(base)).json()
+        assert 'named_rider_versions' not in workspace
+        saved = next(row for row in workspace['agreements'] if row['id'] == legacy['agreement_id'])
+        assert saved['versions'][0]['status'] == 'accepted'
+        assert saved['versions'][0]['beneficiary'] == {'kind': 'rider', 'id': 'rider'}
+
+        monkeypatch.setenv('TRAINING_FEATURES', 'contract_parties')
+        holder['actor'] = actors['guardian']
+        assert (await c.get(version_path)).json() == reviewed
     asyncio.run(scenario(run, monkeypatch))

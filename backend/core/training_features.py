@@ -21,6 +21,7 @@ GROUP_LESSONS = "group_lessons"
 RESULTS = "results"  # FF-17-R011 actual results; needs ``events`` too
 RIDER_PROGRAMS = "rider_programs"  # FF-16-R001; also requires practice
 PROGRAMS = "programs"  # FF-13 training programs and enrollment
+CONTRACT_PARTIES = "contract_parties"  # FF-14-R001-a: agreements naming multiple riders
 AGREEMENT_CHANGES = "agreement_changes"  # FF-14-R008-a: withdraw an unanswered trainer amendment
 PACKAGES = "packages"  # FF-14 lesson packages; expiring credits also need ``credit_expiry``
 # FF-14-R006 (lead, 16 Nov 2026): lesson credits expire only while this is on (core/package_terms.in_force), and then

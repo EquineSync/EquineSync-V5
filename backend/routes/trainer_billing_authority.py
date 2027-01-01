@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from core.lesson_allowance import valid_part_period_terms
 from core import trainer_billing_authority as tba, trainer_named_rider_agreements as named
 from core.tenancy import barn_filter, resolve_barn_id
-from core import barn_scope
+from core import barn_scope, training_features
 from core.trainer_program_commands import authority_lock
 from core.lesson_coverage_safety import agreement_write
 
@@ -120,12 +120,19 @@ class GrantIn(Strict):
         return self
 
 
+def require_contract_parties():
+    if not training_features.enabled(training_features.CONTRACT_PARTIES):
+        raise HTTPException(404, 'Not found')
+
+
 def build_router(*, db, get_current_user):
     router = APIRouter(prefix='/billing/trainer-bindings')
 
     @router.get('')
     async def workspace(response: Response, include_named_riders: bool = False, user=Depends(get_current_user)):
         response.headers['Cache-Control'] = 'no-store'
+        if include_named_riders:
+            require_contract_parties()
         data = await tba.workspace(db, user)
         if include_named_riders:
             data['named_rider_versions'] = await named.visible_versions(db, user)
@@ -137,6 +144,8 @@ def build_router(*, db, get_current_user):
         # On amendments only, an explicitly cleared rate is a different command from keeping the accepted rate.
         if body.agreement_id and 'group_lesson_quarters' in body.model_fields_set:
             payload['group_lesson_quarters'] = body.group_lesson_quarters
+        if isinstance(body.beneficiary, NamedRiders) or (body.agreement_id or '').startswith(named.PREFIX):
+            require_contract_parties()
         if isinstance(body.beneficiary, NamedRiders):
             return await named.propose(db, user, payload)
         if (body.agreement_id or '').startswith(named.PREFIX):
@@ -148,6 +157,7 @@ def build_router(*, db, get_current_user):
                       operation: Literal['create_binding', 'withdraw_proposal', 'named_rider_proposal'] = 'create_binding'):
         response.headers['Cache-Control'] = 'no-store'
         if operation == 'named_rider_proposal':
+            require_contract_parties()
             return await named.receipt(db, user, request_id)
         return await tba.receipt(db, user, request_id, operation=operation)
 
@@ -158,6 +168,7 @@ def build_router(*, db, get_current_user):
 
     @router.get('/agreements/{agreement_id}/versions/{version}')
     async def named_version(agreement_id: str, version: int, response: Response, user=Depends(get_current_user)):
+        require_contract_parties()
         if not agreement_id.startswith(named.PREFIX):
             raise HTTPException(404, 'Agreement unavailable')
         response.headers['Cache-Control'] = 'private, no-store'
@@ -165,6 +176,8 @@ def build_router(*, db, get_current_user):
 
     @router.post('/agreements/{agreement_id}/respond')
     async def respond(agreement_id: str, body: RespondIn, user=Depends(get_current_user)):
+        if agreement_id.startswith(named.PREFIX):
+            require_contract_parties()
         if not body.confirmed:
             raise HTTPException(422, 'Review this exact version and explicitly confirm your response')
         if agreement_id.startswith(named.PREFIX):
