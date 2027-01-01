@@ -2390,3 +2390,60 @@ def test_family_allowance_status_only_for_own_current_pending_request(ctx, monke
     ctx.db[requests.REQUESTS].update_one(key, {"$set": {
         "requested_by_user_id": original["requested_by_user_id"], "status": "withdrawn", "version": 2}})
     assert read() == {**ordinary, "status": "withdrawn", "version": 2}
+
+
+@pytest.mark.parametrize("selected", ["allowance", "package"])
+def test_assigned_trainer_selects_current_source_before_completion(ctx, monkeypatch, selected):
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",lesson_extras")
+    c.agreement(count=2)
+    purchase = c.package(credits=2)
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    path = f"/lessons/{lesson}/coverage-choice"
+    choices = ok(c.call("GET", path))
+    assert choices["selected"] is None
+    options = {row["source"]: row["token"] for row in choices["options"]}
+    assert list(options) == ["allowance", "package"]
+    payload = {"revision": choices["revision"], "token": options[selected]}
+    assert c.call("POST", path, payload, role="rider").status_code in (403, 404)
+    ok(c.call("POST", path, payload))
+    assert ok(c.call("GET", path))["selected"] == selected
+    assert not c.stored(lesson).get("completed")
+    assert c.uses() == []
+    packages = c.db.trainer_package_purchases
+    assert packages.find_one({"id": purchase})["lesson_credits_remaining"] == 2
+
+    command = {"request_id": "complete-" + c.key}
+    for _ in range(2):
+        result = ok(c.call("POST", f"/lessons/{lesson}/complete", command))
+        assert result["completed"] is True
+    spent = selected == "package"
+    row = packages.find_one({"id": purchase})
+    assert row["lesson_credits_remaining"] == 2 - int(spent)
+    assert [e["lesson_id"] for e in row["lesson_credit_events"]] == ([lesson] if spent else [])
+    assert len(c.uses(lesson_id=lesson)) == int(not spent)
+    assert c.db.lesson_training_events.count_documents({"record_id": lesson, "event_type": "lesson.completed"}) == 1
+
+
+def test_changed_package_cannot_replace_the_trainers_choice(ctx, monkeypatch):
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",lesson_extras")
+    c.agreement(count=2)
+    purchase = c.package(credits=1)
+    lesson = c.lesson("2026-03-03T10:00:00-06:00")
+    path = f"/lessons/{lesson}/coverage-choice"
+    choices = ok(c.call("GET", path))
+    token = next(o["token"] for o in choices["options"] if o["source"] == "package")
+    ok(c.call("POST", path, {"token": token, "revision": choices["revision"]}))
+    # Deplete the selected purchase and introduce another eligible purchase for this same rider.
+    c.db.trainer_package_purchases.update_one({"id": purchase}, {"$set": {"status": "depleted", "lesson_credits_remaining": 0}})
+    replacement = c.package(credits=2)
+    assert c.complete(lesson).status_code == 409
+    assert not c.stored(lesson).get("completed")
+    assert c.uses() == []
+    assert c.db.trainer_package_purchases.find_one({"id": replacement})["lesson_credits_remaining"] == 2
+    current = ok(c.call("GET", path))
+    assert current["selected"] is None
+    assert ok(c.call("POST", path, {"revision": current["revision"], "token": current["options"][0]["token"]}))["selected"] == "allowance"
+    ok(c.complete(lesson))
+    assert one_use(c, lesson)["kind"] == "completed"
