@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 let mockActor = { id: "staff", barn_id: "barn", role: "barn_manager" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
 jest.mock("../lib/api", () => ({ api: { post: jest.fn(), get: jest.fn() } }));
-jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), subscribe: () => () => {} }));
+jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), subscribe: () => () => {}, prepareDailyCheckKey: jest.fn() }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
 import { api } from "../lib/api";
 import { enqueue } from "../lib/writeQueue";
@@ -30,6 +30,28 @@ test("a failed daily-check queue handoff keeps input and never clears recovery",
   expect(useProtectedDraft).toHaveBeenLastCalledWith(expect.objectContaining({ adapter: "care_daily_check", subjectId: "horse", sourceVersion: "check_type:general" }));
   // A plain storage failure is not a command the queue already finished with: no held-check exit (#1700).
   expect(screen.queryByTestId("daily-check-held")).toBeNull();
+});
+// FF-39-R003: the queue stores a check encrypted, so its save can fail after a wait (no key). The drawer waits for it.
+test("a check the queue could not store encrypted keeps input and recovery, says so, and asked for the key on open", async () => {
+  enqueue.mockRejectedValue(new Error("This daily check was not saved. Keep the form open and try again."));
+  const saved = jest.fn();
+  const { prepareDailyCheckKey } = require("../lib/writeQueue");
+  render(<DailyCheckDrawer horseId="horse" mode="new" initialType="general" onClose={jest.fn()} onSaved={saved} />);
+  expect(prepareDailyCheckKey).toHaveBeenCalledWith("horse");
+  await userEvent.type(screen.getByTestId("daily-check-drawer-notes"), "Left hind warm");
+  await userEvent.click(screen.getByRole("button", { name: "Record Check" }));
+  await screen.findByText("This daily check was not saved. Keep the form open and try again.");
+  expect(screen.getByTestId("daily-check-drawer-notes")).toHaveValue("Left hind warm");
+  expect(recovery.complete).not.toHaveBeenCalled(); expect(saved).not.toHaveBeenCalled();
+});
+test("an amendment names its horse and check to the queue", async () => {
+  enqueue.mockResolvedValue("amend-id"); const saved = jest.fn();
+  render(<DailyCheckDrawer horseId="horse" mode="amend" check={{ id: "check-7", check_type: "general", status: "ok",
+    amended_at: "2026-12-27T06:00:00Z" }} onClose={jest.fn()} onSaved={saved} />);
+  await userEvent.click(screen.getByRole("button", { name: "Save Amendment" }));
+  await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+  expect(enqueue).toHaveBeenCalledWith("daily_check_amend", expect.objectContaining({ method: "patch",
+    path: "/horse-ledger/horse/daily-checks/check-7", meta: expect.objectContaining({ horse_id: "horse", check_id: "check-7" }) }));
 });
 test("a known care queue acknowledgment clears private recovery and closes once", async () => {
   enqueue.mockReturnValue("durable-submission-id"); const saved = jest.fn();

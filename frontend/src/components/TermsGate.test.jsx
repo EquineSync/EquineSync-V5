@@ -16,6 +16,10 @@ import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 import { TERMS_HOLD_EVENT, TERMS_HOLD_REFUSAL, TERMS_HOLD_WAITING } from "../lib/termsHold";
 import { api } from "../lib/api";
 import * as wq from "../lib/writeQueue";
+import { webcrypto } from "crypto";
+import { TextEncoder, TextDecoder } from "util";
+import { TaskCompletionProtection } from "../lib/taskCompletionProtection";
+import { importDraftKey } from "../lib/protectedDraftJournal";
 
 jest.mock("../context/AuthContext", () => {
   const R = require("react");
@@ -59,7 +63,17 @@ const agree = () => {
 };
 
 let store;
+// A daily check is stored encrypted under its horse's key (FF-39-R003); the key the server would release is stood in.
+Object.defineProperty(globalThis, "crypto", { value: webcrypto, configurable: true });
+globalThis.TextEncoder = TextEncoder;
+globalThis.TextDecoder = TextDecoder;
+let keyStub;
+afterEach(() => keyStub.mockRestore());
 beforeEach(() => {
+  keyStub = jest.spyOn(TaskCompletionProtection.prototype, "openKey").mockImplementation(async function (subject) {
+    return { key: await importDraftKey(Buffer.alloc(32, 5).toString("base64")),
+      binding: { draft_id: "fixture-" + subject, user_id: this.userId, barn_id: this.barnId, subject_id: subject } };
+  });
   api.post.mockReset(); api.get.mockReset(); logout.mockReset(); reread.mockReset(); mockNative.mockReturnValue(false);
   store = {};
   wq.__setStorageForTests(() => ({
@@ -138,7 +152,7 @@ test("work the device saved while the person was held sends once they agree (the
     if (!agreed) throw Object.assign(new Error("HTTP 403"), { response: { status: 403, data: { detail: TERMS_HOLD_REFUSAL } } });
     return { status: 200, data: { ok: true, id: "hdcl_9" } };
   });
-  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "water", status: "ok" } });
+  const id = await wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "water", status: "ok" }, meta: { horse_id: "h1" } });
   await act(async () => { await wq.processQueue(); });
   expect(wq.load().find((x) => x.id === id)).toMatchObject({ state: "queued", error: TERMS_HOLD_WAITING });
   open(HELD, { after: (u) => ({ ...u, terms_status: AGREED }) });
@@ -246,7 +260,9 @@ test("a hold found mid-session takes the page's place, an open dialog with it, a
   await waitFor(() => expect(screen.getByTestId("the-page")).toBeInTheDocument());
 });
 
-// Later than anything the queue wrote: its own order counter only grows, and by small steps.
+// Later than anything the queue wrote: its own order counter only grows, and by small steps. Shown on an incident, which
+// the queue stores readable: an older app's status counts for it, while one for an encrypted daily check would not.
+const INCIDENT = { path: "/incidents", body: { type: "injury", title: "Cut" }, meta: { horse_id: "h1" } };
 let olderAppOrder = 6e15;
 const storedByAnOlderApp = (id, change) => {
   olderAppOrder += 1e9;
@@ -258,7 +274,7 @@ const storedByAnOlderApp = (id, change) => {
 test("an app that opens with the account not held sends what an older app stored as refused by the hold", async () => {
   // The older app had no gate and said to agree on the web; once updated, this app never sees the hold lift.
   api.post.mockRejectedValueOnce(new Error("network"));
-  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "hay", status: "ok" } });
+  const id = wq.enqueue("incident", INCIDENT);
   await act(async () => { await wq.processQueue(); });
   storedByAnOlderApp(id, { state: "failed", error: TERMS_HOLD_REFUSAL, errorStatus: 403, authorityDenied: true });
   api.post.mockResolvedValueOnce({ status: 200, data: { ok: true, id: "hdcl_3" } });
@@ -268,7 +284,7 @@ test("an app that opens with the account not held sends what an older app stored
 
 test("with the hold switch off the gate leaves the queue alone", async () => {
   api.post.mockRejectedValueOnce(new Error("network"));
-  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "hay", status: "ok" } });
+  const id = wq.enqueue("incident", INCIDENT);
   await act(async () => { await wq.processQueue(); });
   storedByAnOlderApp(id, { state: "failed", error: TERMS_HOLD_REFUSAL, errorStatus: 403, authorityDenied: true });
   open({ state: "current", ...CURRENT });                                  // no "held": the hold switch is off
@@ -284,7 +300,7 @@ test("agreeing lifts the gate at once, even when reading the account again fails
     if (!agreed) throw Object.assign(new Error("HTTP 403"), { response: { status: 403, data: { detail: TERMS_HOLD_REFUSAL } } });
     return { status: 200, data: { ok: true, id: "hdcl_8" } };
   });
-  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "rug", status: "ok" } });
+  const id = await wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "rug", status: "ok" }, meta: { horse_id: "h1" } });
   await act(async () => { await wq.processQueue(); });
   reread.mockImplementation(() => Promise.reject(new Error("offline")));
   open(HELD, { after: (u) => u });                                       // the account read never comes back
@@ -321,7 +337,7 @@ test("agreeing elsewhere (another tab, another device, the web): coming back re-
     if (reread.mock.calls.length < 2) throw Object.assign(new Error("HTTP 403"), { response: { status: 403, data: { detail: TERMS_HOLD_REFUSAL } } });
     return { status: 200, data: { ok: true, id: "hdcl_7" } };
   });
-  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "feed", status: "ok" } });
+  const id = await wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "feed", status: "ok" }, meta: { horse_id: "h1" } });
   await act(async () => { await wq.processQueue(); });
   expect(wq.load().find((x) => x.id === id).state).toBe("queued");
   let reads = 0;

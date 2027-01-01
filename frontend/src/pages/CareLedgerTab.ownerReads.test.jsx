@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 let mockActor = { id: "staff", barn_id: "barn", role: "barn_manager" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
 jest.mock("../lib/api", () => ({ api: { post: jest.fn(), get: jest.fn() }, activeBarn: { get: () => "barn" }, fmtDateTime: (s) => s }));
-jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), subscribe: () => () => {} }));
+jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), subscribe: () => () => {}, prepareDailyCheckKey: jest.fn() }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
 jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: () => ({
   disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {},

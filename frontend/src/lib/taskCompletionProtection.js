@@ -3,16 +3,44 @@ import {decryptDraft, encryptDraft, importDraftKey} from "./protectedDraftJourna
 import {isTermsHoldRefusal} from "./termsHold";
 
 const ADAPTER = "care_editor_task_completion_queue";
+// FF-39-R003: the key a queued daily check or amendment is stored under, one per horse and person.
+const DAILY_CHECK_ADAPTER = "care_editor_daily_check_queue";
 const SOURCE = "everyday-editor:v1";
 export const UNSAVED_TASK = "This task outcome was not saved. Keep the form open and try again.";
+export const UNSAVED_DAILY_CHECK = "This daily check was not saved. Keep the form open and try again.";
 const protectedActions = new Map([
   ["task_complete", {path: "complete", purpose: "queued_task_completion"}],
   ["task_skip", {path: "skip", purpose: "queued_task_skip"}],
 ]);
 export const protectedTaskAction = kind => protectedActions.get(kind);
-const commandAAD = (binding, item) => ({
-  ...binding, purpose: protectedTaskAction(item.kind).purpose, command_id: item.id, queued_at: item.enqueuedAt,
-});
+const checkPath = item => `/horse-ledger/${item.meta.horse_id}/daily-checks`;
+// FF-39-R003: every kind the queue stores encrypted. `subject` names the meta field the key is asked for by, `ids` the
+// meta kept readable beside the ciphertext (identifiers only: what was entered, and the row's label, are inside it),
+// `id` the body field that must equal the queue item's id, `path` and `method` where it may be sent, and `bound` the
+// readable ids, other than the key's subject, that name where it goes: they are bound into the ciphertext.
+const protectedKinds = new Map([
+  ...[...protectedActions].map(([kind, action]) => [kind, {adapter: ADAPTER, purpose: action.purpose, subject: "task_id",
+    ids: ["task_id"], id: "client_completion_id", method: "post", path: item => `/tasks/${item.meta.task_id}/${action.path}`,
+    unsaved: UNSAVED_TASK}]),
+  ["daily_check", {adapter: DAILY_CHECK_ADAPTER, purpose: "queued_daily_check", subject: "horse_id", ids: ["horse_id"],
+    id: "client_write_id", method: "post", path: checkPath, unsaved: UNSAVED_DAILY_CHECK, label: true}],
+  ["daily_check_amend", {adapter: DAILY_CHECK_ADAPTER, purpose: "queued_daily_check_amendment", subject: "horse_id",
+    ids: ["horse_id", "check_id"], bound: ["check_id"], id: "client_write_id", method: "patch",
+    path: item => `${checkPath(item)}/${item.meta.check_id}`, unsaved: UNSAVED_DAILY_CHECK, label: true}],
+]);
+export const protectedKind = kind => protectedKinds.get(kind);
+export const unsavedFor = kind => protectedKind(kind)?.unsaved || UNSAVED_TASK;
+// A daily check stored before the queue encrypted it names its horse and check in its path alone.
+export const storedDailyCheckIds = item => {
+  const match = /^\/horse-ledger\/([^/]+)\/daily-checks(?:\/([^/]+))?$/.exec(item.path || "");
+  if (!match || Boolean(match[2]) !== (item.kind === "daily_check_amend")) return null;
+  return match[2] ? {horse_id: match[1], check_id: match[2]} : {horse_id: match[1]};
+};
+const commandAAD = (binding, item) => {
+  const spec = protectedKind(item.kind);
+  return {...binding, ...Object.fromEntries((spec.bound || []).map(field => [field, item.meta[field]])),
+    purpose: spec.purpose, command_id: item.id, queued_at: item.enqueuedAt};
+};
 // How long one key request may take. A connection that is up but passes nothing
 // would otherwise hold every later save, and the whole queue, until the browser gives up.
 const KEY_REQUEST_LIMIT = 10000;
@@ -79,6 +107,32 @@ export function minimalTaskBody(body, taskId, kind) {
   return result;
 }
 
+// FF-39-R003: the daily-check routes' own writable fields (routes/horse_ledger.py _CHECK_TOP_WRITABLE,
+// _CHECK_PATCH_WRITABLE) and payload sections (_CHECK_PAYLOAD_SUBKEYS). Anything else refuses the save.
+const CHECK_FIELDS = ["check_type", "status", "notes", "task_id", "checked_at", "client_write_id", "queued_at"];
+const AMEND_FIELDS = ["status", "notes", "client_write_id", "queued_at", "base_amended_at"];
+const CHECK_SECTIONS = {
+  hay_net: ["nets_checked", "nets_refilled", "hay_net_id"], hay_access: ["free_choice_available", "exception"],
+  water: ["bucket_ok", "automatic_waterer_ok", "refilled"], feed: ["given", "missed_reason", "amount_value", "amount_unit"],
+  bedding: ["condition", "top_off_needed", "full_strip_needed"], general: ["observation"],
+};
+export function minimalDailyCheckBody(body, kind) {
+  const result = entered(body, kind === "daily_check_amend" ? AMEND_FIELDS : CHECK_FIELDS, ["payload"]);
+  if (body.payload !== undefined) {
+    const payload = body.payload;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw unavailable();
+    result.payload = Object.fromEntries(Object.entries(payload).map(([section, values]) => {
+      if (!Object.hasOwn(CHECK_SECTIONS, section) || !values || typeof values !== "object" || Array.isArray(values)) {
+        throw unavailable();
+      }
+      return [section, entered(values, CHECK_SECTIONS[section])];
+    }));
+  }
+  return result;
+}
+export const minimalBody = item => (protectedTaskAction(item.kind)
+  ? minimalTaskBody(item.body, item.meta.task_id, item.kind) : minimalDailyCheckBody(item.body, item.kind));
+
 export class TaskCompletionProtection {
   constructor(userId, barnId) {
     this.userId = userId;
@@ -90,12 +144,13 @@ export class TaskCompletionProtection {
 
   close() { this.closed = true; this.keys.clear(); this.plain.clear(); }
 
-  async key(taskId, draftId) {
+  // The key for a task by default; a daily check's horse with its adapter (FF-39-R003).
+  async key(taskId, draftId, adapter = ADAPTER) {
     if (this.closed) throw unavailable();
-    const cacheKey = JSON.stringify([taskId, draftId || null]);
+    const cacheKey = JSON.stringify([adapter, taskId, draftId || null]);
     let request = this.keys.get(cacheKey);
     if (!request) {
-      request = this.openKey(taskId, draftId);
+      request = this.openKey(taskId, draftId, adapter);
       this.keys.set(cacheKey, request);
     }
     // Every caller gets the same answer, also one that joins a request already
@@ -108,12 +163,14 @@ export class TaskCompletionProtection {
       throw unavailable({keyStatus: error?.response?.status || null, termsHold: isTermsHoldRefusal(error)});
     }
     if (this.closed) throw unavailable();
-    this.keys.set(JSON.stringify([taskId, confirmed.binding.draft_id]), request);
+    this.keys.set(JSON.stringify([adapter, taskId, confirmed.binding.draft_id]), request);
     return confirmed;
   }
 
-  async openKey(taskId, draftId) {
-    const descriptor = {adapter: ADAPTER, subject_id: taskId, record_id: null, source_version: SOURCE};
+  keyFor(kind, subject, draftId) { return this.key(subject, draftId, protectedKind(kind).adapter); }
+
+  async openKey(taskId, draftId, adapter = ADAPTER) {
+    const descriptor = {adapter, subject_id: taskId, record_id: null, source_version: SOURCE};
     // Past the limit the request is given up and counts as no answer. An answer that
     // still arrives after that is dropped, and the key in it is not kept.
     const stop = new AbortController();
@@ -138,24 +195,27 @@ export class TaskCompletionProtection {
   }
 
   async seal(item) {
-    const taskId = item.meta.task_id;
-    const {key, binding} = await this.key(taskId);
-    const cipher = await encryptDraft(key, commandAAD(binding, item), 1, {body: item.body, turnout: Boolean(item.meta.turnout)});
+    const spec = protectedKind(item.kind);
+    const {key, binding} = await this.keyFor(item.kind, item.meta[spec.subject]);
+    const label = spec.label && typeof item.meta.label === "string" ? {label: item.meta.label} : {};
+    const cipher = await encryptDraft(key, commandAAD(binding, item), 1, {body: item.body, turnout: Boolean(item.meta.turnout), ...label});
     if (this.closed) throw unavailable();
     const envelope = {kind: item.kind, id: item.id, enqueuedAt: item.enqueuedAt,
-      meta: {task_id: taskId}, protectedBody: {draft_id: binding.draft_id, revision: 1, ...cipher},
-      state: "queued", attempts: 0, nextAttemptAt: 0};
-    this.remember(envelope, item.body, item.meta.turnout);
+      meta: Object.fromEntries(spec.ids.map(field => [field, item.meta[field]])),
+      protectedBody: {draft_id: binding.draft_id, revision: 1, ...cipher}, state: "queued", attempts: 0, nextAttemptAt: 0};
+    this.remember(envelope, item.body, item.meta.turnout, label.label);
     return envelope;
   }
 
-  remember(item, body, turnout) {
-    this.plain.set(this.cacheKey(item), {body, meta: {...item.meta, ...(turnout ? {turnout: true} : {})},
-      method: "post", path: `/tasks/${item.meta.task_id}/${protectedTaskAction(item.kind).path}`});
+  remember(item, body, turnout, label) {
+    const spec = protectedKind(item.kind);
+    this.plain.set(this.cacheKey(item), {body, meta: {...item.meta, ...(turnout ? {turnout: true} : {}),
+      ...(spec.label && typeof label === "string" ? {label} : {})}, method: spec.method, path: spec.path(item)});
   }
 
   cacheKey(item) {
-    return JSON.stringify([item.kind, item.id, item.enqueuedAt, item.meta.task_id, item.protectedBody]);
+    // A kind this version cannot open (a newer one stored it) has no subject here: it is kept, never read.
+    return JSON.stringify([item.kind, item.id, item.enqueuedAt, item.meta?.[protectedKind(item.kind)?.subject], item.protectedBody]);
   }
 
   // What an encrypted outcome says, where it goes and how come from its decrypted
@@ -172,12 +232,13 @@ export class TaskCompletionProtection {
   async unlock(item) {
     if (this.plain.has(this.cacheKey(item))) return false;
     const envelope = item.protectedBody;
-    const {key, binding} = await this.key(item.meta.task_id, envelope.draft_id);
+    const spec = protectedKind(item.kind);
+    const {key, binding} = await this.keyFor(item.kind, item.meta[spec.subject], envelope.draft_id);
     let value;
     try { value = await decryptDraft(key, commandAAD(binding, item), envelope); }
     catch { throw unavailable({unreadable: true}); }
-    if (this.closed || value.body?.client_completion_id !== item.id) throw unavailable();
-    this.remember(item, value.body, value.turnout);
+    if (this.closed || value.body?.[spec.id] !== item.id) throw unavailable();
+    this.remember(item, value.body, value.turnout, value.label);
     return true;
   }
 }

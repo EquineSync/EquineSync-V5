@@ -48,7 +48,7 @@ const httpError = (status, detail) => Object.assign(new Error(`HTTP ${status}`),
 
 test("a queued write is never silently lost: unsent state shown, retried, surfaced on a permanent failure", async () => {
   api.post.mockRejectedValueOnce(new Error("network"));
-  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "water", status: "ok" }, meta: { horse_id: "h1", label: "Water" } });
+  const id = await wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "water", status: "ok" }, meta: { horse_id: "h1", label: "Water" } });
   await flush();
   let item = wq.load().find((x) => x.id === id);
   expect(item.state).toBe("queued");                       // visible unsent state, retry scheduled
@@ -64,11 +64,13 @@ test("a queued write is never silently lost: unsent state shown, retried, surfac
   expect(item.result.id).toBe("hdcl_1");
   // a permanent failure stays visible with its reason until dismissed
   api.post.mockRejectedValueOnce(httpError(403, "Insufficient role for daily checks."));
-  const id2 = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "feed", status: "ok" }, meta: { horse_id: "h1" } });
+  const id2 = await wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "feed", status: "ok" }, meta: { horse_id: "h1" } });
   await flush();
   const failed = wq.load().find((x) => x.id === id2);
   expect(failed.state).toBe("failed");
-  expect(failed.error).toBe("Insufficient role for daily checks.");
+  // Stored encrypted (FF-39-R003): a server's words may quote what was entered, so only the status is kept.
+  expect(failed.error).toBe("The server returned HTTP 403.");
+  expect(failed).toMatchObject({ errorStatus: 403, authorityDenied: true });
   expect(wq.getQueueSummary().failed).toBe(1);
   wq.dismiss(id2);
   expect(wq.load().find((x) => x.id === id2)).toBeUndefined();
@@ -92,13 +94,14 @@ test("a queued write is idempotent on the client key across retries", async () =
 
 test("a held duplicate surfaces for review and is never a second record on the device either", async () => {
   api.post.mockResolvedValueOnce({ status: 202, data: { ok: false, conflict: true, code: "sync_conflict_review_required",
-    sync_conflict_id: "sc_1", kind: "medication_log", existing_id: "ml_0", differences: ["notes"] } });
-  const id = wq.enqueue("medication_log", { path: "/medication-logs", body: { medication_id: "m1", scheduled_time: "2026-09-22T07:00:00Z", status: "given" }, meta: { horse_id: "h1" } });
+    sync_conflict_id: "sc_1", kind: "incident", existing_id: "inc_0", differences: ["description"] } });
+  // FF-39-R003: a new medication note is not queued, so the held duplicate is an incident's.
+  const id = wq.enqueue("incident", { path: "/incidents", body: { type: "injury", title: "Cut", description: "Left fore" }, meta: { horse_id: "h1" } });
   await flush();
   const item = wq.load().find((x) => x.id === id);
   expect(item.state).toBe("held");
   expect(item.conflictId).toBe("sc_1");
-  expect(item.result.differences).toEqual(["notes"]);
+  expect(item.result.differences).toEqual(["description"]);
   expect(api.post).toHaveBeenCalledTimes(1);                // no retry of a held write
   await wq.processQueue();
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -123,9 +126,12 @@ test("task completions ride the same queue and keep their shape for Today", asyn
 });
 
 
-test("failed storage never acknowledges a queued submission or starts a request", () => {
+test("failed storage never acknowledges a queued submission or starts a request", async () => {
   wq.__setStorageForTests(() => ({ getItem: () => "[]", setItem: () => { throw new Error("quota"); } }));
-  expect(() => wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { notes: "keep me" } })).toThrow("quota");
+  expect(() => wq.enqueue("incident", { path: "/incidents", body: { title: "keep me" } })).toThrow("quota");
+  // An encrypted daily check (FF-39-R003) says it was not saved, and nothing is sent either.
+  await expect(wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { notes: "keep me" },
+    meta: { horse_id: "h1" } })).rejects.toThrow("This daily check was not saved");
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -269,12 +275,13 @@ test("a storage write without matching readback cannot acknowledge handoff", () 
 
 test("queue requires a real facility scope and retains prior work while scope is unavailable", async () => {
   api.post.mockRejectedValue(new Error("offline"));
-  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "water", status: "ok" } });
+  const id = await wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "water", status: "ok" }, meta: { horse_id: "h1" } });
   await flush();
   const persisted = { ...store };
   wq.setWriteQueueContext({ id: "author" });
   expect(wq.load()).toEqual([]);
-  expect(() => wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: {} })).toThrow();
+  expect(() => wq.enqueue("incident", { path: "/incidents", body: {} })).toThrow();
+  await expect(wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: {}, meta: { horse_id: "h1" } })).rejects.toThrow();
   expect(store).toEqual(persisted);
   wq.setWriteQueueContext({ id: "author", primary_barn_id: "barn" });
   expect(wq.load().map((item) => item.id)).toEqual([id]);
@@ -363,7 +370,7 @@ test('a mixed Today bulk confirmation isolates turnout receipts while retaining 
 // FF-39-R005/R007/R008: current authority decides; retry is per eligible item.
 test("a refusal by current authority is never retried automatically or by a bulk retry", async () => {
   api.post.mockRejectedValueOnce(httpError(403, "You are not a member of that barn"));
-  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "water" }, meta: { horse_id: "h1" } });
+  const id = await wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "water" }, meta: { horse_id: "h1" } });
   await flush();
   const item = wq.load().find((x) => x.id === id);
   expect(item).toMatchObject({ state: "failed", errorStatus: 403, authorityDenied: true, outcomeUnknown: false });
@@ -399,7 +406,7 @@ test("rejected input is not retried in bulk; an ended session is retried only fo
 
 test("retry now sends a waiting item immediately with its original identity", async () => {
   api.post.mockRejectedValueOnce(new Error("network"));
-  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "feed" } }); await flush();
+  const id = await wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "feed" }, meta: { horse_id: "h1" } }); await flush();
   expect(wq.load().find((x) => x.id === id).nextAttemptAt).toBeGreaterThan(Date.now());
   api.post.mockResolvedValueOnce({ status: 200, data: { id: "hdcl_2" } });
   expect(wq.retryItem(id)).toBe(true); await flush(); await wq.processQueue();
@@ -502,14 +509,14 @@ test("a command the queue already finished with is retired, and sending it again
   async () => {
   const body = { check_type: "water", status: "ok", client_write_id: "held-check-1" };
   api.post.mockResolvedValueOnce({ status: 200, data: { ok: true, id: "hdcl_held" } });
-  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body, meta: { horse_id: "h1" } });
+  const id = await wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body, meta: { horse_id: "h1" } });
   expect(wq.retired(id)).toBe(false);   // still in the queue: Record check finds it there
   await flush();
   wq.dismiss(id);   // as the 60-second purge of a synced item retires it
   expect(wq.retired(id)).toBe(true);
   expect(wq.retired("never-queued")).toBe(false);
   let refused;
-  try { wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body, meta: { horse_id: "h1" } }); }
+  try { await wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body, meta: { horse_id: "h1" } }); }
   catch (error) { refused = error; }
   expect(refused?.code).toBe(wq.SUBMISSION_RETIRED);
   expect(refused?.message).toMatch(/already completed or dismissed/);
