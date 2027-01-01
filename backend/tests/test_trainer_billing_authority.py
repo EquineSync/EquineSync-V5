@@ -475,7 +475,11 @@ def test_named_riders_payer_reviews_and_accepts_exact_version(monkeypatch, mode)
         view = f'{url}/agreements/{identity}/versions/1'
         answer = f'{url}/agreements/{identity}/respond'
         holder['actor'] = actors['guardian']
-        pending = (await c.get(view)).json()
+        locators = (await c.get(url + '?include_named_riders=true')).json()['named_rider_versions']
+        assert locators == [{'agreement_id': identity, 'version': 1}]
+        fresh = await c.get(view)
+        assert fresh.status_code == 200 and 'no-store' in fresh.headers['cache-control']
+        pending = fresh.json()
         assert pending['beneficiary'] == body['beneficiary']
         assert pending['rider_names'] == ['Ada', 'Bea']
         assert (pending['allowance_count'], pending['allowance_period'], pending['version']) == (2, 'weekly', 1)
@@ -528,6 +532,7 @@ def test_named_riders_require_both_current_links_and_preserve_scalar_inputs(monk
         version = (await c.get(view)).json()
         reviewed = {'version': 1, 'accept': True, 'confirmed': True, 'source_hash': version['source_hash']}
         await db.guardian_links.update_one({'id': 'link-bea'}, {'$set': {'status': 'revoked'}})
+        assert (await c.get(url + '?include_named_riders=true')).json()['named_rider_versions'] == []
         for response in [await c.get(view), await c.post(f'{url}/agreements/{identity}/respond', json=reviewed)]:
             assert response.status_code in (403, 404, 409)
             assert 'Bea' not in response.text and version['source_hash'] not in response.text

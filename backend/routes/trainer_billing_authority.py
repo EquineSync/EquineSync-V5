@@ -6,7 +6,7 @@ from pymongo.errors import DuplicateKeyError
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from core.lesson_allowance import valid_part_period_terms
-from core import trainer_billing_authority as tba
+from core import trainer_billing_authority as tba, trainer_named_rider_agreements as named
 from core.tenancy import barn_filter, resolve_barn_id
 from core import barn_scope
 from core.trainer_program_commands import authority_lock
@@ -22,13 +22,26 @@ class Beneficiary(Strict):
     id: str = Field(min_length=1, max_length=100)
 
 
+class NamedRiders(Strict):
+    kind: Literal['named_riders']
+    rider_ids: list[str] = Field(min_length=2, max_length=2)
+    allowance_mode: Literal['shared', 'per_rider']
+
+    @model_validator(mode='after')
+    def distinct_riders(self):
+        if len(set(self.rider_ids)) != 2 or any(not i or len(i) > 100 for i in self.rider_ids):
+            raise ValueError('Choose two distinct named riders')
+        self.rider_ids.sort()
+        return self
+
+
 class BindingIn(Strict):
     request_id: str = Field(min_length=12, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
     program_id: Optional[str] = Field(None, max_length=100)
     program_name: str = Field(min_length=2, max_length=150)
     agreement_id: Optional[str] = Field(None, max_length=100)
     payer_user_id: str = Field(min_length=1, max_length=100)
-    beneficiary: Beneficiary
+    beneficiary: Beneficiary | NamedRiders = Field(discriminator="kind")
     source_reference: str = Field(min_length=3, max_length=500)
     source_version: str = Field(min_length=1, max_length=100)
     reviewed_terms: str = Field(min_length=20, max_length=6000)
@@ -55,6 +68,8 @@ class BindingIn(Strict):
             raise ValueError('The end date cannot precede the start')
         if self.agreement_id and not self.program_id:
             raise ValueError('Amendments require their existing program')
+        if isinstance(self.beneficiary, NamedRiders) and not self.allowance_count:
+            raise ValueError('Choose an allowance for the named riders')
         if (self.allowance_period == 'not_included') != (self.allowance_count == 0):
             raise ValueError('Specify the allowance or explicitly record none')
         if self.group_lesson_quarters is not None and (not self.allowance_count or self.beneficiary.kind == 'horse'):
@@ -65,6 +80,7 @@ class BindingIn(Strict):
 
 
 class RespondIn(Strict):
+    source_hash: Optional[str] = Field(None, pattern=r"^[0-9a-f]{64}$")
     version: int = Field(gt=0)
     accept: bool
     confirmed: bool
@@ -108,9 +124,12 @@ def build_router(*, db, get_current_user):
     router = APIRouter(prefix='/billing/trainer-bindings')
 
     @router.get('')
-    async def workspace(response: Response, user=Depends(get_current_user)):
+    async def workspace(response: Response, include_named_riders: bool = False, user=Depends(get_current_user)):
         response.headers['Cache-Control'] = 'no-store'
-        return await tba.workspace(db, user)
+        data = await tba.workspace(db, user)
+        if include_named_riders:
+            data['named_rider_versions'] = await named.visible_versions(db, user)
+        return data
 
     @router.post('')
     async def create(body: BindingIn, user=Depends(get_current_user)):
@@ -118,6 +137,10 @@ def build_router(*, db, get_current_user):
         # On amendments only, an explicitly cleared rate is a different command from keeping the accepted rate.
         if body.agreement_id and 'group_lesson_quarters' in body.model_fields_set:
             payload['group_lesson_quarters'] = body.group_lesson_quarters
+        if isinstance(body.beneficiary, NamedRiders):
+            return await named.propose(db, user, payload)
+        if (body.agreement_id or '').startswith(named.PREFIX):
+            raise HTTPException(422, 'Use a new agreement for different parties')
         return await tba.create_binding(db, user, payload)
 
     @router.get('/receipts/{request_id}')
@@ -131,10 +154,21 @@ def build_router(*, db, get_current_user):
         response.headers['Cache-Control'] = 'no-store'
         return await tba.legacy_review(db, user, after=after, limit=limit)
 
+    @router.get('/agreements/{agreement_id}/versions/{version}')
+    async def named_version(agreement_id: str, version: int, response: Response, user=Depends(get_current_user)):
+        if not agreement_id.startswith(named.PREFIX):
+            raise HTTPException(404, 'Agreement unavailable')
+        response.headers['Cache-Control'] = 'private, no-store'
+        return await named.read_version(db, user, agreement_id, version)
+
     @router.post('/agreements/{agreement_id}/respond')
     async def respond(agreement_id: str, body: RespondIn, user=Depends(get_current_user)):
         if not body.confirmed:
             raise HTTPException(422, 'Review this exact version and explicitly confirm your response')
+        if agreement_id.startswith(named.PREFIX):
+            return await named.respond(db, user, agreement_id, body)
+        if body.source_hash is not None:
+            raise HTTPException(422, 'Unexpected source hash for this agreement')
         answer = await tba.respond(db, user, agreement_id, body.version, body.accept)
         if body.accept and answer.get('status') == 'accepted':
             # Turning 18 PR 3 (#1672): the rider's own acceptance may end a guardian link (IDENTITY_FEATURES=
