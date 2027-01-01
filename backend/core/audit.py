@@ -192,6 +192,11 @@ def context_enabled(env: Optional[Dict[str, str]] = None) -> bool:
 
 # A version is stored as a BSON integer, so it must fit in 64 bits.
 _VERSION_RANGE = range(-(2 ** 63), 2 ** 63)
+# FF-43-R004 (1): a context's ``before`` and ``after`` version is also read in the admin audit drawer, where a
+# browser holds a number exactly only up to 2^53 - 1, so a larger one would show as a different number with nothing
+# to say so. A reference's version is kept to that range; a larger one is refused, as any version that isn't a whole
+# number is. ``_VERSION_RANGE`` stays 64-bit: ``core/corrections.py`` reuses it for whole numbers that aren't shown.
+_REFERENCE_VERSION_RANGE = range(-(2 ** 53 - 1), 2 ** 53)
 
 
 def _text(value: Any) -> bool:
@@ -212,7 +217,7 @@ def _reference_problem(part: str, ref: Any) -> Optional[str]:
         return f"{part}: resource_type and id must be at most {_MAX_STR} characters"
     version = ref.get("version")
     if "version" in ref and (isinstance(version, bool) or not isinstance(version, int)
-                             or version not in _VERSION_RANGE):
+                             or version not in _REFERENCE_VERSION_RANGE):
         return f"{part}: version must be a whole number"
     fields = ref.get("fields")
     if not isinstance(fields, list) or not fields or not all(_text(f) for f in fields):
