@@ -420,11 +420,13 @@ test("a legacy refusal that identifies the amended check survives publication an
   legacyCheck(id);
   const command = JSON.parse(store[commandKey]);
   Object.assign(command.item, {kind: "daily_check_amend", method: "patch", path,
+    body: {client_write_id: id, status: "ok"},
     meta: {horse_id: "horse-a", check_id: "check-a"}});
   store[commandKey] = JSON.stringify(command);
   let appended = false;
   wq.__setStorageForTests(() => ({
     ...storageAdapter(),
+    get length() { return Object.keys(store).length; },
     setItem(key, value) {
       if (key === commandKey && JSON.parse(value).item.protectedBody && !appended) {
         appended = true;
