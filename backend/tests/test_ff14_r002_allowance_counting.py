@@ -2518,3 +2518,39 @@ def test_next_booking_preview_follows_saved_source_through_package_completion(ct
     assert [entry["lesson_id"] for entry in spent["lesson_credit_events"]] == [lesson]
     assert purchases.find_one({"id": purchase})["lesson_credit_events"] == []
     assert ctx.uses() == []
+
+
+def test_unreadable_saved_choice_is_scoped_to_its_booking_period(ctx, monkeypatch):
+    from core import lesson_booking_requests as requests
+
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",lesson_extras")
+    monkeypatch.setattr(requests, "_now", lambda: datetime(2026, 3, 4, 18, tzinfo=timezone.utc))
+    ctx.agreement(count=1, period="weekly")
+    purchase = ctx.package(credits=2)
+    lesson = ctx.lesson("2026-03-05T10:00:00-06:00")
+    choice_path = f"/lessons/{lesson}/coverage-choice"
+    choices = ok(ctx.call("GET", choice_path))
+    credit = next(o for o in choices["options"] if o["source"] == "package")
+    ok(ctx.call("POST", choice_path, {"revision": choices["revision"], "token": credit["token"]}))
+    ref = ctx.stored(lesson)["coverage_choice_ref"]
+    family = "/my-lessons/booking-requests"
+
+    def extra(start):
+        return ok(ctx.call("POST", family, {"kind": "extra", "request_id": uuid4().hex, "rider_id": ctx.rider,
+            "trainer_user_id": ctx.trainer, "start_time": start, "duration_min": 45}, role="rider"))["id"]
+
+    affected = extra("2026-03-06T10:00:00-06:00")
+    independent = extra("2026-03-12T10:00:00-05:00")
+    for malformed in ("unreadable", {"source": ["package"], "token": credit["token"]}):
+        ctx.db.lesson_training_events.update_one({"id": ref}, {"$set": {"metadata": malformed}})
+        staff = {r["id"]: r for r in ok(ctx.call("GET", "/lesson-booking-requests"))["requests"]}
+        assert staff[affected]["allowance_preview"] == {"status": "unavailable"}
+        assert staff[independent]["allowance_preview"]["status"] == "available"
+        own = {r["id"]: r for r in ok(ctx.call("GET", family, role="rider"))["requests"]}
+        assert own[affected]["allowance_status"] == "unavailable" and own[independent]["allowance_status"] == "available"
+        assert all("allowance_preview" not in r for r in own.values())
+        fresh = ok(ctx.call("GET", choice_path))
+        assert fresh["selected"] is None and fresh["needs_review"]
+        refused(ctx.complete(lesson), "lesson_coverage_choice_changed")
+    assert not ctx.stored(lesson).get("completed")
+    assert ctx.uses() == [] and ctx.db.trainer_package_purchases.find_one({"id": purchase})["lesson_credits_remaining"] == 2
